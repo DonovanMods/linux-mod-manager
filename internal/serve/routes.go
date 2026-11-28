@@ -73,6 +73,9 @@ func (s *Server) routes() {
 	// #667: the same skip for every offered update at once, and its undo.
 	s.mux.Handle("POST /api/v1/updates/skip-all", s.wrap(s.handleAPIUpdatesSkipAll))
 	s.mux.Handle("POST /api/v1/updates/unskip-all", s.wrap(s.handleAPIUpdatesUnskipAll))
+	// #679: Dismiss on the Updates card's informational notices - forgets
+	// the server's in-memory notice, no DB write (api_notices.go).
+	s.mux.Handle("POST /api/v1/updates/notices/dismiss", s.wrap(s.handleAPIUpdatesNoticesDismiss))
 	// The profiles modal's write half (api_profiles.go). Each is a
 	// sanctioned single-step mutation answering with the same
 	// core.ProfileResult document its `lmm profile ...` twin emits; the

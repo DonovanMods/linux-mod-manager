@@ -326,6 +326,14 @@ export const skipAllUpdates = (updates, context) =>
 export const unskipAllUpdates = (context) =>
   post(scoped("/api/v1/updates/unskip-all", context), {});
 
+/** Dismisses the Updates card's informational notices (issue 679): one,
+ * named {kind, source_id, mod_id} - kind "manual_only_cleared" (issue 627)
+ * or "relinked" (issue 590, mod_id its from_mod_id) - or {all: true}. The
+ * server forgets its in-memory notice and writes nothing else. Returns
+ * {dismissed}. */
+export const dismissUpdateNotices = (notice, context) =>
+  post(scoped("/api/v1/updates/notices/dismiss", context), notice);
+
 // profilePath builds one profile's /api/v1/profiles/{name} base path -
 // shared by every named-profile route below (api_profiles.go's own doc
 // comment: the profile is named in the PATH, never ?profile=).

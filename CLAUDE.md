@@ -226,6 +226,7 @@ internal/
     ├── api_source_index.go # the local-index routes (#410): GET/POST /api/v1/sources/{id}/index, GET /api/v1/indexes, POST /api/v1/indexes/prune
     ├── api_loadorders.go  # GET/POST /api/v1/profiles/{name}/load-orders: the reorder modal's load-order tabs (#620)
     ├── api_mod_settings.go # mod lock/unlock/update-policy/convert - single DB writes, no job
+    ├── api_notices.go     # POST /api/v1/updates/notices/dismiss (#679): forgets a remembered #627/#590 Updates-card notice (manual_only_cleared.go, auto_relink.go), in memory only
     ├── api_fomod_images.go # GET /api/v1/fomod/images: a FOMOD question's kept option images, read-only (#615)
     ├── api_mod_files.go   # GET /api/v1/mods/{source}/{id}/{files,versions}
     ├── uploads.go         # streamed archive uploads into the real staging dir (2 GiB cap, 30-min TTL)

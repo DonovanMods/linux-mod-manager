@@ -538,6 +538,20 @@ func TestServeJSONGoldens(t *testing.T) {
 			updatesSkipAllRequest{Updates: []core.UpdateSkipItem{{SourceID: "nexusmods", ModID: "42", NewVersion: "2.0"}}},
 		},
 		{
+			// #679: the Updates card's Dismiss on one notice...
+			"notices_dismiss_request",
+			noticesDismissRequest{Kind: noticeManualOnlyCleared, SourceID: "curseforge", ModID: "42"},
+		},
+		{
+			// ...and its Dismiss all.
+			"notices_dismiss_request_all",
+			noticesDismissRequest{All: true},
+		},
+		{
+			"notices_dismiss_result",
+			noticesDismissResult{Dismissed: 1},
+		},
+		{
 			"mod_update_policy_request",
 			modUpdatePolicyRequest{Policy: domain.UpdatePinned},
 		},

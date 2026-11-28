@@ -26,7 +26,7 @@ import {
   writeCollapsedGroups,
 } from "../libraryprefs.js";
 import { TopBar } from "./topbar.js";
-import { AttentionCards } from "./cards.js";
+import { AttentionCards, NoticeAnnouncer } from "./cards.js";
 import { Library } from "./library.js";
 import { ModPanel } from "./modpanel.js";
 import { OmnibarResults } from "./omnibarresults.js";
@@ -273,6 +273,7 @@ export function MissionControl({ state, onThemeChange, actions }) {
           nothing until the slowest has answered. */ ""
         }
         <${PendingReads} state=${state} mods=${mods} />
+        <${NoticeAnnouncer} state=${state} />
         <${AttentionCards}
           state=${state}
           updates=${updates}

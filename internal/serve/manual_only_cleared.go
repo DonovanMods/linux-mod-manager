@@ -6,9 +6,10 @@
 // a notice carried by one report alone would flash and vanish. The server
 // therefore remembers each one per game and profile, as it remembers #590's
 // re-links (auto_relink.go), and puts it on every report until the user's
-// explicit "check for updates" (?refresh=1) - or until the mod is recorded
-// manual-only again, or is no longer installed, when the notice would be
-// stale. Process-lifetime: a restart forgets them, and the database holds
+// explicit "check for updates" (?refresh=1), until the user dismisses it
+// (#679, api_notices.go) - or until the mod is recorded manual-only again,
+// or is no longer installed, when the notice would be stale.
+// Process-lifetime: a restart forgets them, and the database holds
 // the truth (the record is gone).
 package serve
 
@@ -62,4 +63,31 @@ func (n *manualOnlyNotices) remember(key string, fresh []core.ManualOnlyCleared,
 	}
 	n.byKey[key] = kept
 	return slices.Clone(kept)
+}
+
+// dismiss forgets key's notice for sourceID/modID (#679) and returns how
+// many it forgot: 0 or 1. Nothing brings it back but a later check clearing
+// the mod afresh, which needs the mod recorded manual-only again first.
+func (n *manualOnlyNotices) dismiss(key, sourceID, modID string) int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	before := len(n.byKey[key])
+	kept := slices.DeleteFunc(n.byKey[key], func(c core.ManualOnlyCleared) bool {
+		return c.SourceID == sourceID && c.ModID == modID
+	})
+	if len(kept) == 0 {
+		delete(n.byKey, key)
+	} else {
+		n.byKey[key] = kept
+	}
+	return before - len(kept)
+}
+
+// dismissAll forgets every notice of key's (#679) and returns how many.
+func (n *manualOnlyNotices) dismissAll(key string) int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	count := len(n.byKey[key])
+	delete(n.byKey, key)
+	return count
 }
