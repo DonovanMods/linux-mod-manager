@@ -1358,12 +1358,30 @@ summary + .form-section {
  * across, from about 1330px three, and from about 1760px - which includes
  * the 1080p baseline - all four. Below one card's minimum a card takes the
  * full width (the min() with 100%) rather than overflowing the page.
+ *
+ * The grid holds only cards (issue 682). The quiet one-liners under them
+ * (skipped updates, known conflicts, the unchanged line, the quiet
+ * collection note) are a sibling after it: as full-row grid items
+ * (grid-column: 1 / -1) they kept every auto-fit track alive, so a lone
+ * card beside one got a single track instead of the row.
  */
 .attention-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin-bottom: var(--space-6);
+}
+
+.attention-cards__grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(26rem, 100%), 1fr));
   gap: var(--space-4);
-  margin-bottom: var(--space-6);
+}
+
+.attention-cards__quiet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
 }
 
 /* Issue 583: Mission Control's slow reads, named while they are out
@@ -1574,11 +1592,10 @@ summary + .form-section {
 }
 
 /* issue 542: the quiet "N skipped updates" line under the attention cards.
- * Not a card - nothing in it needs attention - so it spans the whole grid
- * row rather than taking a column, in secondary text, collapsed until
- * opened. */
+ * Not a card - nothing in it needs attention - so it sits after the cards'
+ * grid (issue 682) rather than taking a column, in secondary text,
+ * collapsed until opened. */
 .skipped-updates {
-  grid-column: 1 / -1;
   color: var(--text-secondary);
   font-size: 0.9em;
 }
@@ -1609,10 +1626,9 @@ summary + .form-section {
 }
 
 /* issue 668: the quiet "N known conflicts" line - conflicts marked as
- * intended. Like the skipped updates above it is not a card, so it spans
- * the grid row in secondary text, collapsed until opened. */
+ * intended. Like the skipped updates above it is not a card, so it sits
+ * after the cards' grid in secondary text, collapsed until opened. */
 .known-conflicts {
-  grid-column: 1 / -1;
   color: var(--text-secondary);
   font-size: 0.9em;
 }
