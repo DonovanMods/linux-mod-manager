@@ -647,8 +647,15 @@ function autoUpdateNote(auto) {
 }
 
 /** RelinkedNotes says each automatic re-link (issue 590) in core's own
- * words: "<name> moved to a new ID in <source>; re-linked (<old> -> <new>)". */
-function RelinkedNotes({ relinked, testID = "updates-auto-relinked" }) {
+ * words: "<name> moved to a new ID in <source>; re-linked (<old> -> <new>)".
+ * With actions, each carries its Dismiss (issue 679) - the Updates card's
+ * copy; the Health card repeats the line without one, and loses it with
+ * the Updates card's, since both read the one report. */
+function RelinkedNotes({
+  relinked,
+  testID = "updates-auto-relinked",
+  actions = null,
+}) {
   return relinked.map(
     (r) =>
       html`<p
@@ -657,9 +664,51 @@ function RelinkedNotes({ relinked, testID = "updates-auto-relinked" }) {
         data-testid=${testID}
         data-mod=${r.from_mod_id}
       >
-        ${r.message}
+        ${r.message}${
+          actions &&
+          html`${" "}<${DismissNoticeButton}
+              notice=${{
+                kind: "relinked",
+                source_id: r.source_id,
+                mod_id: r.from_mod_id,
+              }}
+              name=${r.name || r.from_mod_id}
+              actions=${actions}
+            />`
+        }
       </p>`,
   );
+}
+
+/** runDismiss is issue 679's Dismiss call: like a skip, its failure has no
+ * inline place to land once the notice is gone, so it becomes a toast. */
+async function runDismiss(actions, notice, what) {
+  try {
+    await actions.dismissUpdateNotices(notice);
+  } catch (err) {
+    actions.pushToast({
+      tone: "failure",
+      title: `Couldn't dismiss ${what}`,
+      detail: err?.message ?? String(err),
+    });
+  }
+}
+
+/** DismissNoticeButton acknowledges one informational notice on the
+ * Updates card (issue 679): the server forgets it for this game and
+ * profile, so it stays gone through every later re-read. Its name starts
+ * with the visible "Dismiss" (WCAG 2.5.3) and says which notice. */
+function DismissNoticeButton({ notice, name, actions }) {
+  return html`<button
+    type="button"
+    class="button button--small"
+    data-action="dismiss-notice"
+    aria-label=${`Dismiss the notice about ${name}`}
+    title="Got it: stop showing this notice"
+    onClick=${() => runDismiss(actions, notice, `the notice about ${name}`)}
+  >
+    Dismiss
+  </button>`;
 }
 
 function UpdatesCard({
@@ -776,10 +825,14 @@ function UpdatesCard({
   // issue 673 review: a newer collection revision is an update too, so a
   // card brought up by it alone never reads "Updates (0)".
   const updateCount = rows.length + (revision?.available ? 1 : 0);
+  // issue 679: a card with no update on it - only notices, a gone mod, a
+  // source wanting a key - names no count, so it never reads "Updates (0)"
+  // as if there were a list to work through.
+  const title = updateCount > 0 ? `⬆ Updates (${updateCount})` : "⬆ Updates";
 
   return html`
     <div class="card card--updates">
-      <h2 class="card__title">${`⬆ Updates (${updateCount})`}</h2>
+      <h2 class="card__title">${title}</h2>
       ${
         ((skips?.locked ?? 0) > 0 || revision) &&
         html`<${CollectionLockNote}
@@ -841,7 +894,10 @@ function UpdatesCard({
           ${`Re-linking ${countOf(autoRelink.mods.length, "moved mod")} to ${autoRelink.mods.length === 1 ? "its" : "their"} new ID…`}
         </p>`
       }
-      <${RelinkedNotes} relinked=${autoRelink?.relinked ?? []} />
+      <${RelinkedNotes}
+        relinked=${autoRelink?.relinked ?? []}
+        actions=${actions}
+      />
       ${restored.map(
         (r) =>
           html`<p
@@ -850,7 +906,16 @@ function UpdatesCard({
             data-testid="updates-downloads-available"
             data-mod=${`${r.source_id}:${r.mod_id}`}
           >
-            ${r.message}
+            ${r.message}${" "}
+            <${DismissNoticeButton}
+              notice=${{
+                kind: "manual_only_cleared",
+                source_id: r.source_id,
+                mod_id: r.mod_id,
+              }}
+              name=${r.name || r.mod_id}
+              actions=${actions}
+            />
           </p>`,
       )}
       ${
@@ -899,146 +964,10 @@ function UpdatesCard({
               detail=${error}
               onRetry=${onRetry}
             />`
-          : html`
-              <div class="card__toolbar">
-                <label class="form-check card__select-all">
-                  <input
-                    type="checkbox"
-                    data-testid="select-all"
-                    checked=${allTaken}
-                    indeterminate=${taken.length > 0 && !allTaken}
-                    disabled=${applicable.length === 0}
-                    aria-label=${
-                      // Both names START with the visible "Select all"
-                      // (WCAG 2.5.3, label in name): someone who says what
-                      // they see must be able to reach the box. The checked
-                      // state already says the selection is full; the rest
-                      // says what a press does from here.
-                      allTaken
-                        ? `Select all: all ${countOf(applicable.length, "mod")} selected, press to clear`
-                        : `Select all ${countOf(applicable.length, "mod")} with an update lmm can apply`
-                    }
-                    onChange=${toggleSelectAll}
-                  />
-                  Select all
-                </label>
-              </div>
-              <ul class="card__list">
-                ${rows.map((u) => {
-                  const key = modKey(u.installed_mod);
-                  // issue 269: an EXTERNAL row is one ApplyUpdateBatch declines
-                  // outright, and no choice available in this UI can change
-                  // that - so it is rendered, marked, and given no checkbox.
-                  // It therefore never enters `selected`, never reaches the
-                  // count on the button, and never reaches the batch. (A
-                  // LOCKED row keeps its checkbox: a lock is the user's own
-                  // reversible choice, so ticking it is a coherent thing to
-                  // do once the lock is lifted.)
-                  const external = Boolean(u.installed_mod.external);
-                  const manual = isManualOnly(u);
-                  const im = u.installed_mod;
-                  // ONE string, not adjacent interpolations: htm collapses
-                  // the whitespace between those, and at this indent Prettier
-                  // is free to break the line in the middle of the arrow -
-                  // which puts a real newline into the rendered text (the trap
-                  // conflictLabel below documents). Both halves go through
-                  // version.js, so an external row reads as its revision date
-                  // and an honest "newer" rather than two 19-digit Steam
-                  // content ids (issue 269's version DISPLAY rule).
-                  const detail = `${displayVersion(u.installed_mod)} → ${displayUpdateTarget(u)}`;
-                  return html`
-                    <li key=${key} class="card__row">
-                      ${
-                        external || manual
-                          ? html`<span
-                              class="card__row-spacer"
-                              aria-hidden="true"
-                            ></span>`
-                          : html`<input
-                              type="checkbox"
-                              aria-label=${`Select ${u.installed_mod.name} for update`}
-                              checked=${selected.has(key)}
-                              onChange=${() => toggle(key)}
-                            />`
-                      }
-                      <span class="card__row-name" title=${u.installed_mod.name}
-                        >${u.installed_mod.name}</span
-                      >
-                      <span class="mono card__row-detail" title=${detail}
-                        >${detail}</span
-                      >
-                      ${
-                        // Owner item 3, unit 8 gate review: a locked row was
-                        // rendered as a plain checkbox like any other, so
-                        // ticking it promised an update the engine will
-                        // refuse. The mark is here, on the control the user
-                        // actually ticks, and again on the confirm modal.
-                        u.locked &&
-                        html`<span
-                          class="card__row-lock"
-                          data-testid="update-lock"
-                          title=${`This update will be skipped: ${lockedNote(u)}`}
-                          >${`🔒 ${lockedNote(u)}`}</span
-                        >`
-                      }
-                      ${
-                        external &&
-                        html`<span
-                          class="card__row-lock"
-                          data-testid="update-external"
-                          title=${`This update will be skipped: ${EXTERNAL_UPDATE_NOTE}`}
-                          >${`will be skipped — ${EXTERNAL_UPDATE_NOTE}`}</span
-                        >`
-                      }
-                      ${
-                        // issue 543: no batch downloads this one, so the row
-                        // carries the two things that do update it - the
-                        // mod's page to fetch the file from, and the control
-                        // that takes the file.
-                        manual &&
-                        html`<${ManualBadge} testid="update-manual" />
-                          <${ModPageLink}
-                            url=${im.source_url}
-                            sourceID=${im.source_id}
-                            modName=${im.name}
-                          />
-                          <${InlineJob}
-                            origin=${updateFromFileOrigin(im.source_id, im.id)}
-                            state=${state}
-                            actions=${actions}
-                          >
-                            <${UpdateFromFileButton}
-                              mod=${{ source_id: im.source_id, id: im.id, name: im.name }}
-                              origin=${updateFromFileOrigin(im.source_id, im.id)}
-                              actions=${actions}
-                              locked=${u.locked}
-                            />
-                          <//>`
-                      }
-                      <button
-                        type="button"
-                        class="button button--small"
-                        data-action="skip-update"
-                        aria-label=${`Skip this update for ${u.installed_mod.name}`}
-                        title="Hide this update until a newer version appears"
-                        onClick=${() =>
-                          // issue 542: the row's own new_version, so the
-                          // skip names exactly the update on screen.
-                          runSkip(actions, "skip", u.installed_mod, () =>
-                            actions.skipModUpdate(
-                              u.installed_mod.source_id,
-                              u.installed_mod.id,
-                              u.new_version,
-                            ),
-                          )}
-                      >
-                        Skip
-                      </button>
-                    </li>
-                  `;
-                })}
-              </ul>
-              <div class="card__actions">
+          : rows.length === 0
+            ? // issue 679: no update rows, so nothing to select, skip or
+              // update - the card keeps only its explicit check.
+              html`<div class="card__actions">
                 <button
                   type="button"
                   class="button"
@@ -1047,56 +976,207 @@ function UpdatesCard({
                 >
                   Check again
                 </button>
-                <button
-                  type="button"
-                  class="button"
-                  data-action="skip-all"
-                  title="Hide every update listed here until a newer version appears"
-                  disabled=${skippable.length === 0 || skipping}
-                  onClick=${skipAll}
-                >
-                  Skip all
-                </button>
-                <${InlineJob}
-                  origin=${UPDATES_ALL_ORIGIN}
-                  state=${state}
-                  actions=${actions}
-                  keepControl
-                >
-                  <button
-                    type="button"
-                    class="button button--primary"
-                    data-action="update-all"
-                    disabled=${applicable.length === 0}
-                    onClick=${updateAll}
-                  >
-                    ${`Update all (${applicable.length})`}
-                  </button>
-                <//>
-                <${InlineJob}
-                  origin=${UPDATES_BATCH_ORIGIN}
-                  state=${state}
-                  actions=${actions}
-                  keepControl
-                >
+              </div>`
+            : html`
+                <div class="card__toolbar">
+                  <label class="form-check card__select-all">
+                    <input
+                      type="checkbox"
+                      data-testid="select-all"
+                      checked=${allTaken}
+                      indeterminate=${taken.length > 0 && !allTaken}
+                      disabled=${applicable.length === 0}
+                      aria-label=${
+                        // Both names START with the visible "Select all"
+                        // (WCAG 2.5.3, label in name): someone who says what
+                        // they see must be able to reach the box. The checked
+                        // state already says the selection is full; the rest
+                        // says what a press does from here.
+                        allTaken
+                          ? `Select all: all ${countOf(applicable.length, "mod")} selected, press to clear`
+                          : `Select all ${countOf(applicable.length, "mod")} with an update lmm can apply`
+                      }
+                      onChange=${toggleSelectAll}
+                    />
+                    Select all
+                  </label>
+                </div>
+                <ul class="card__list">
+                  ${rows.map((u) => {
+                    const key = modKey(u.installed_mod);
+                    // issue 269: an EXTERNAL row is one ApplyUpdateBatch declines
+                    // outright, and no choice available in this UI can change
+                    // that - so it is rendered, marked, and given no checkbox.
+                    // It therefore never enters `selected`, never reaches the
+                    // count on the button, and never reaches the batch. (A
+                    // LOCKED row keeps its checkbox: a lock is the user's own
+                    // reversible choice, so ticking it is a coherent thing to
+                    // do once the lock is lifted.)
+                    const external = Boolean(u.installed_mod.external);
+                    const manual = isManualOnly(u);
+                    const im = u.installed_mod;
+                    // ONE string, not adjacent interpolations: htm collapses
+                    // the whitespace between those, and at this indent Prettier
+                    // is free to break the line in the middle of the arrow -
+                    // which puts a real newline into the rendered text (the trap
+                    // conflictLabel below documents). Both halves go through
+                    // version.js, so an external row reads as its revision date
+                    // and an honest "newer" rather than two 19-digit Steam
+                    // content ids (issue 269's version DISPLAY rule).
+                    const detail = `${displayVersion(u.installed_mod)} → ${displayUpdateTarget(u)}`;
+                    return html`
+                      <li key=${key} class="card__row">
+                        ${
+                          external || manual
+                            ? html`<span
+                                class="card__row-spacer"
+                                aria-hidden="true"
+                              ></span>`
+                            : html`<input
+                                type="checkbox"
+                                aria-label=${`Select ${u.installed_mod.name} for update`}
+                                checked=${selected.has(key)}
+                                onChange=${() => toggle(key)}
+                              />`
+                        }
+                        <span
+                          class="card__row-name"
+                          title=${u.installed_mod.name}
+                          >${u.installed_mod.name}</span
+                        >
+                        <span class="mono card__row-detail" title=${detail}
+                          >${detail}</span
+                        >
+                        ${
+                          // Owner item 3, unit 8 gate review: a locked row was
+                          // rendered as a plain checkbox like any other, so
+                          // ticking it promised an update the engine will
+                          // refuse. The mark is here, on the control the user
+                          // actually ticks, and again on the confirm modal.
+                          u.locked &&
+                          html`<span
+                            class="card__row-lock"
+                            data-testid="update-lock"
+                            title=${`This update will be skipped: ${lockedNote(u)}`}
+                            >${`🔒 ${lockedNote(u)}`}</span
+                          >`
+                        }
+                        ${
+                          external &&
+                          html`<span
+                            class="card__row-lock"
+                            data-testid="update-external"
+                            title=${`This update will be skipped: ${EXTERNAL_UPDATE_NOTE}`}
+                            >${`will be skipped — ${EXTERNAL_UPDATE_NOTE}`}</span
+                          >`
+                        }
+                        ${
+                          // issue 543: no batch downloads this one, so the row
+                          // carries the two things that do update it - the
+                          // mod's page to fetch the file from, and the control
+                          // that takes the file.
+                          manual &&
+                          html`<${ManualBadge} testid="update-manual" />
+                            <${ModPageLink}
+                              url=${im.source_url}
+                              sourceID=${im.source_id}
+                              modName=${im.name}
+                            />
+                            <${InlineJob}
+                              origin=${updateFromFileOrigin(im.source_id, im.id)}
+                              state=${state}
+                              actions=${actions}
+                            >
+                              <${UpdateFromFileButton}
+                                mod=${{ source_id: im.source_id, id: im.id, name: im.name }}
+                                origin=${updateFromFileOrigin(im.source_id, im.id)}
+                                actions=${actions}
+                                locked=${u.locked}
+                              />
+                            <//>`
+                        }
+                        <button
+                          type="button"
+                          class="button button--small"
+                          data-action="skip-update"
+                          aria-label=${`Skip this update for ${u.installed_mod.name}`}
+                          title="Hide this update until a newer version appears"
+                          onClick=${() =>
+                            // issue 542: the row's own new_version, so the
+                            // skip names exactly the update on screen.
+                            runSkip(actions, "skip", u.installed_mod, () =>
+                              actions.skipModUpdate(
+                                u.installed_mod.source_id,
+                                u.installed_mod.id,
+                                u.new_version,
+                              ),
+                            )}
+                        >
+                          Skip
+                        </button>
+                      </li>
+                    `;
+                  })}
+                </ul>
+                <div class="card__actions">
                   <button
                     type="button"
                     class="button"
-                    data-action="update-selected"
-                    disabled=${taken.length === 0}
-                    onClick=${updateSelected}
+                    data-action="check-updates"
+                    onClick=${onRefresh}
                   >
-                    ${
-                      // issue 434: the count, so the size of the batch is
-                      // known before the confirm modal states it.
-                      taken.length === 0
-                        ? "Update selected"
-                        : `Update ${countOf(taken.length, "mod")}`
-                    }
+                    Check again
                   </button>
-                <//>
-              </div>
-            `
+                  <button
+                    type="button"
+                    class="button"
+                    data-action="skip-all"
+                    title="Hide every update listed here until a newer version appears"
+                    disabled=${skippable.length === 0 || skipping}
+                    onClick=${skipAll}
+                  >
+                    Skip all
+                  </button>
+                  <${InlineJob}
+                    origin=${UPDATES_ALL_ORIGIN}
+                    state=${state}
+                    actions=${actions}
+                    keepControl
+                  >
+                    <button
+                      type="button"
+                      class="button button--primary"
+                      data-action="update-all"
+                      disabled=${applicable.length === 0}
+                      onClick=${updateAll}
+                    >
+                      ${`Update all (${applicable.length})`}
+                    </button>
+                  <//>
+                  <${InlineJob}
+                    origin=${UPDATES_BATCH_ORIGIN}
+                    state=${state}
+                    actions=${actions}
+                    keepControl
+                  >
+                    <button
+                      type="button"
+                      class="button"
+                      data-action="update-selected"
+                      disabled=${taken.length === 0}
+                      onClick=${updateSelected}
+                    >
+                      ${
+                        // issue 434: the count, so the size of the batch is
+                        // known before the confirm modal states it.
+                        taken.length === 0
+                          ? "Update selected"
+                          : `Update ${countOf(taken.length, "mod")}`
+                      }
+                    </button>
+                  <//>
+                </div>
+              `
       }
     </div>
   `;

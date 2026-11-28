@@ -116,7 +116,12 @@ SomeMod: automatic downloads are available again - CurseForge serves it through 
 ```
 
 In the browser the same line appears on the **Updates** card until you
-next click **Check for updates**. From then on the mod is updated like any
+click its **Dismiss** button, or until you next click **Check for
+updates**. If the line is the only thing on the card, the card offers no
+update buttons, and once you dismiss the line the card goes away. A
+dismissed line stays gone when the page reloads. The terminal has nothing
+to dismiss: `lmm update` prints the line only on the check that found the
+change, and keeps no record of it afterwards. From then on the mod is updated like any
 other, including automatically if its update setting is **Auto**. If the
 site refuses a download again later, lmm marks the mod **Manual** again.
 

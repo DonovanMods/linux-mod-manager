@@ -32,6 +32,7 @@ import {
   unskipModUpdate as apiUnskipModUpdate,
   skipAllUpdates as apiSkipAllUpdates,
   unskipAllUpdates as apiUnskipAllUpdates,
+  dismissUpdateNotices as apiDismissUpdateNotices,
   clearModLock as apiClearModLock,
   setModUpdatePolicy as apiSetModUpdatePolicy,
   setModConvert as apiSetModConvert,
@@ -2576,6 +2577,61 @@ async function unskipAllUpdates() {
   return result;
 }
 
+/** withoutNotices is the updates report with notice - one
+ * {kind, source_id, mod_id}, or {all: true} - taken off (issue 679): what
+ * the server's next report says once it has forgotten it. An auto_relink
+ * left with no job and no re-link is dropped, as the server drops it. */
+function withoutNotices(updates, notice) {
+  if (!updates) return updates;
+  const named = (kind, sourceID, modID) =>
+    notice.all ||
+    (notice.kind === kind &&
+      notice.source_id === sourceID &&
+      notice.mod_id === modID);
+  const cleared = (updates.manual_only_cleared ?? []).filter(
+    (c) => !named("manual_only_cleared", c.source_id, c.mod_id),
+  );
+  let autoRelink = updates.auto_relink ?? null;
+  if (autoRelink) {
+    const relinked = (autoRelink.relinked ?? []).filter(
+      (r) => !named("relinked", r.source_id, r.from_mod_id),
+    );
+    autoRelink = { ...autoRelink, relinked };
+    if (!autoRelink.job_id && relinked.length === 0) autoRelink = null;
+  }
+  return {
+    ...updates,
+    manual_only_cleared: cleared,
+    auto_relink: autoRelink,
+  };
+}
+
+/** dismissUpdateNotices is issue 679's Dismiss on the Updates card's
+ * informational notices. The server only forgets its in-memory notice, so
+ * the report on screen is patched to match rather than re-read - a re-read
+ * is a whole update check. The patch lands only while the route it was
+ * made on is still on screen; there it claims the slice, so a read already
+ * in flight, which may still carry the notice, cannot land after it - and
+ * since that read may also carry news, it is asked again. A failure is the
+ * caller's to show. */
+async function dismissUpdateNotices(notice) {
+  const seq = hydrateSeq;
+  const { game, profile } = store.get().route;
+  const result = await apiDismissUpdateNotices(notice, { game, profile });
+  // A route change while the request ran: its own hydrate reads the
+  // report afresh, and a claim here would fence that read out.
+  if (!isCurrentHydration(seq)) return result;
+  const inFlight = Boolean(store.get().loading?.updates);
+  const claim = slices.claim(["updates"]);
+  slices.commit(
+    claim,
+    { updates: withoutNotices(store.get().updates, notice) },
+    {},
+  );
+  if (inFlight) reload("updates", "/api/v1/updates");
+  return result;
+}
+
 async function refreshAfterUpdateSkip(sourceID, modID) {
   const route = store.get().route;
   if (route.view === "mod") {
@@ -3526,6 +3582,7 @@ const actions = {
   unskipModUpdate,
   skipAllUpdates,
   unskipAllUpdates,
+  dismissUpdateNotices,
   clearOrigin,
   dismissToast,
   // pushToast is exposed directly (I1, unit 6 fix wave): the row menu's own

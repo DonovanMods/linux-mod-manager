@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The Updates card's notices can be dismissed (#679).** Two lines stayed
+  on the Updates card until the next **Check for updates**: "automatic
+  downloads are available again" (#627) and an automatic re-link
+  (#590). Each now has a **Dismiss** button, which forgets the line for
+  that game and profile, so a page reload doesn't bring it back. A card
+  with no updates on it, only notes like these, no longer reads "Updates
+  (0)" or offers Select all, Skip all, **Update all (0)** or Update
+  selected. It keeps **Check again**. Under it is `POST
+/api/v1/updates/notices/dismiss`, which takes `{kind, source_id,
+mod_id}` (kind `manual_only_cleared` or `relinked`; a re-link is named
+  by its old mod id) or `{all: true}`. It forgets only the server's
+  in-memory notice and writes nothing to the database. The CLI needs no
+  counterpart: `lmm update` prints these lines on the check that produced
+  them and keeps nothing.
 - **lmm prunes old mod versions from its cache (#678).** The cache kept
   every version of every mod forever; a mod that updates weekly filled it
   with versions nobody goes back to. Per mod, lmm now keeps every

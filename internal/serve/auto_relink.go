@@ -9,7 +9,8 @@
 // (PlanAutoRelink: one successor, not locked, the active profile, the game
 // not running). The server remembers what it re-linked, so the Updates card
 // goes on saying so after the job's own re-check no longer lists the mod as
-// gone, until the user's explicit "check for updates" (?refresh=1). A
+// gone, until the user's explicit "check for updates" (?refresh=1) or
+// until the user dismisses the notice (#679, api_notices.go). A
 // re-link that failed is held back the same way, so the check the job's
 // completion causes does not try it again, and again, for ever.
 package serve
@@ -145,4 +146,33 @@ func (s *Server) autoRelinkGone(ctx context.Context, game *domain.Game, profile 
 	// Entered under mu before the job can end: recordOutcome takes mu too.
 	a.running[key] = autoUpdateJob{id: id, mods: planned}
 	return a.status(key)
+}
+
+// dismiss forgets key's re-link notice for the gone mod sourceID/fromModID
+// (#679) - the identity the card keys it by - and returns how many it
+// forgot: 0 or 1. The re-link itself, and the failures held back, are
+// untouched; only a later re-link job can add a notice again.
+func (a *autoRelinker) dismiss(key, sourceID, fromModID string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	before := len(a.relinked[key])
+	kept := slices.DeleteFunc(a.relinked[key], func(r core.CatalogRelinked) bool {
+		return r.SourceID == sourceID && r.FromModID == fromModID
+	})
+	if len(kept) == 0 {
+		delete(a.relinked, key)
+	} else {
+		a.relinked[key] = kept
+	}
+	return before - len(kept)
+}
+
+// dismissAll forgets every re-link notice of key's (#679) and returns how
+// many.
+func (a *autoRelinker) dismissAll(key string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	count := len(a.relinked[key])
+	delete(a.relinked, key)
+	return count
 }

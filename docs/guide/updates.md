@@ -111,6 +111,11 @@ re-link as an automatic job:
 Bear Mount moved to a new ID in Icarus (Project Daedalus); re-linked (dLs3nvmWj5uOPnXxezGe -> 8m1z04vNo2CCdKcD2C0H)
 ```
 
+In the browser the line stays on the Updates card until you click its
+**Dismiss** button or click **Check for updates**. The terminal keeps no
+such line: `lmm update` prints it only on the run that re-linked the mod,
+so there is nothing to dismiss there.
+
 The mod keeps its files and its version. If the new id has a newer
 version, it shows up as an ordinary update. lmm leaves a locked mod
 alone, and it waits while another job is running or the game is running.

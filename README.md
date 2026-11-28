@@ -2133,6 +2133,8 @@ POST   /api/v1/mods/{source}/{id}/category {"category"}
 POST   /api/v1/updates/skip-all?game=&profile= {"updates"?}
                                  -> {game_id, profile, mods: [...], applied, not_applied}
 POST   /api/v1/updates/unskip-all?game=&profile= -> the same document
+POST   /api/v1/updates/notices/dismiss?game=&profile= {"kind","source_id","mod_id"} | {"all": true}
+                                 -> {"dismissed": n}
 GET    /api/v1/categories?game=&profile=   -> {"categories": [...]}
 ```
 
@@ -2145,6 +2147,14 @@ runs no update check; a row whose mod is gone, or that names the installed
 version, is counted in `not_applied` and left alone. Without `updates` it
 skips whatever its own check offers, refusing a check that did not
 complete. `unskip-all` takes no body.
+
+`notices/dismiss` (#679) is the Updates card's **Dismiss**: it forgets one
+of the notes the server keeps showing until the next explicit check - kind
+`manual_only_cleared` (#627, named by its `mod_id`) or `relinked` (#590,
+named by the re-link's old `from_mod_id`) - or, with `{"all": true}`, every
+one for the game and profile. It writes nothing to the database, and a
+note already gone answers `{"dismissed": 0}`. It has no CLI twin: `lmm
+update` prints these notes on the check that produced them and keeps none.
 
 The first seven are `lmm mod lock`/`unlock`/`set-update`/`convert`/
 `skip-update`/`unskip-update`/`set-category`, each answering the `core.ModSettingResult`

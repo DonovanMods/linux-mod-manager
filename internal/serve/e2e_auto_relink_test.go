@@ -12,6 +12,7 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
 
+	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -74,5 +75,21 @@ func TestE2E_UpdatesCard_ReLinksAMovedModOnItsOwn(t *testing.T) {
 	assert.Equal(t, "Re-linking automatically", tray, "the tray row names the job in words (mutationLabel), not its wire kind")
 	assert.Contains(t, notes, "re-linked ("+oldID+" -> "+newID+")")
 	relinkedTo(t, f, newID)
+
+	// #679: the note carries a Dismiss; dismissed, the card - up for the
+	// note alone - goes, and a reload, once its update report has arrived,
+	// does not bring it back.
+	var afterReload bool
+	f.runInBrowser(t,
+		clickWhenSettled(`.activity-bell__trigger`),
+		waitGone(`.tray`),
+		clickWhenSettled(relinked+` [data-action="dismiss-notice"]`),
+		waitGone(`.card--updates`),
+		chromedp.Reload(),
+		pollUntil(`performance.getEntriesByType("resource").some((e) => e.name.includes("/api/v1/updates?"))`),
+		chromedp.Evaluate(`new Promise((done) => setTimeout(() => done(Boolean(document.querySelector('[data-testid$="auto-relinked"]'))), 250))`, &afterReload,
+			func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }),
+	)
+	assert.False(t, afterReload, "the server forgot the re-link's note")
 	assert.Empty(t, f.BrowserErrors())
 }
