@@ -57,6 +57,10 @@ export function initialState() {
     games: null,
     mods: null,
     updates: null,
+    // noticeAnnouncement is the sentence Mission Control's live region says
+    // after a Dismiss on the Updates card (issue 679): {text, game,
+    // profile}, the route it was said on, or null.
+    noticeAnnouncement: null,
     health: null,
     conflicts: null,
     profiles: null,

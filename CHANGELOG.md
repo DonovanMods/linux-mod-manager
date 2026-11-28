@@ -13,7 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on the Updates card until the next **Check for updates**: "automatic
   downloads are available again" (#627) and an automatic re-link
   (#590). Each now has a **Dismiss** button, which forgets the line for
-  that game and profile, so a page reload doesn't bring it back. A card
+  that game and profile, so a page reload doesn't bring it back. Focus
+  then moves to the next note's Dismiss, the card's Check again, or, when
+  the card goes away, the library toolbar, and a screen reader hears
+  "Dismissed the notice about" and the mod's name. A card
   with no updates on it, only notes like these, no longer reads "Updates
   (0)" or offers Select all, Skip all, **Update all (0)** or Update
   selected. It keeps **Check again**. Under it is `POST

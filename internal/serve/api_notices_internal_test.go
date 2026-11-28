@@ -182,3 +182,20 @@ func TestAutoRelinker_DismissedStaysGone(t *testing.T) {
 	defer a.mu.Unlock()
 	assert.Nil(t, a.status(key))
 }
+
+// An unknown game or profile is the selection's 404 - the scoped routes'
+// own refusal - and forgets nothing, not even a notice of the same mod in
+// the selection that does exist.
+func TestAPINoticesDismiss_RefusesAnUnknownSelection(t *testing.T) {
+	s, game, updatesPath := newNoticesFixtureServer(t)
+	for name, target := range map[string]string{
+		"unknown game":    "/api/v1/updates/notices/dismiss?" + gameParam + "=nosuchgame&" + profileParam + "=default",
+		"unknown profile": "/api/v1/updates/notices/dismiss?" + gameParam + "=" + game.ID + "&" + profileParam + "=nosuchprofile",
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := doAPI(s, http.MethodPost, target, `{"all":true}`)
+			assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+		})
+	}
+	assert.Len(t, getUpdates(t, s, updatesPath).ManualOnlyCleared, 1, "the real selection's notice is untouched")
+}

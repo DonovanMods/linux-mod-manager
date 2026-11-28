@@ -2612,9 +2612,10 @@ function withoutNotices(updates, notice) {
  * is a whole update check. The patch lands only while the route it was
  * made on is still on screen; there it claims the slice, so a read already
  * in flight, which may still carry the notice, cannot land after it - and
- * since that read may also carry news, it is asked again. A failure is the
+ * since that read may also carry news, it is asked again. name is the
+ * notice's mod, for the sentence the live region says. A failure is the
  * caller's to show. */
-async function dismissUpdateNotices(notice) {
+async function dismissUpdateNotices(notice, name = "") {
   const seq = hydrateSeq;
   const { game, profile } = store.get().route;
   const result = await apiDismissUpdateNotices(notice, { game, profile });
@@ -2628,6 +2629,17 @@ async function dismissUpdateNotices(notice) {
     { updates: withoutNotices(store.get().updates, notice) },
     {},
   );
+  // issue 679 review: said in Mission Control's live region, since the
+  // button - and often the card - that was pressed is gone.
+  store.set({
+    noticeAnnouncement: {
+      text: notice.all
+        ? "Dismissed the notices."
+        : `Dismissed the notice about ${name || notice.mod_id}.`,
+      game,
+      profile,
+    },
+  });
   if (inFlight) reload("updates", "/api/v1/updates");
   return result;
 }

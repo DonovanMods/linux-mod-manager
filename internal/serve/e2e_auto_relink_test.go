@@ -7,33 +7,37 @@ package serve_test
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
 
-	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // unstableGoneSource is a fakeSource declaring unstable IDs, whose catalog
-// no longer has the one id in gone.
+// no longer has the one id in gone - nor lost, when set: a mod gone with
+// nothing like it left in the catalog.
 type unstableGoneSource struct {
 	*fakeSource
 	gone string
+	lost string
 }
 
 func (unstableGoneSource) UnstableIDs() bool { return true }
 
 func (s unstableGoneSource) CheckUpdates(_ context.Context, installed []domain.InstalledMod) ([]domain.Update, error) {
+	var missing []error
 	for _, im := range installed {
-		if im.ID == s.gone {
-			return nil, &source.ModNotFoundError{ModID: im.ID, Err: domain.ErrModNotFound}
+		if im.ID == s.gone || (s.lost != "" && im.ID == s.lost) {
+			missing = append(missing, &source.ModNotFoundError{ModID: im.ID, Err: domain.ErrModNotFound})
 		}
 	}
-	return nil, nil
+	return nil, errors.Join(missing...)
 }
 
 func TestE2E_UpdatesCard_ReLinksAMovedModOnItsOwn(t *testing.T) {
@@ -44,7 +48,10 @@ func TestE2E_UpdatesCard_ReLinksAMovedModOnItsOwn(t *testing.T) {
 		Mod:   domain.Mod{ID: newID, SourceID: "gonecat", Name: "Bear Mount", Author: "Donovan", Version: "1.0", GameID: f.Game.ID},
 		Files: []domain.DownloadableFile{{ID: "f1", FileName: "bear.zip", Version: "1.0", IsPrimary: true}},
 	})
-	f.Svc.RegisterSource(unstableGoneSource{fakeSource: src, gone: oldID})
+	// #679: Old Saddle is gone with nothing like it left, so its note keeps
+	// the Updates card up once the re-link's is dismissed.
+	const lostID = "q7Wc2lostSaddle00000"
+	f.Svc.RegisterSource(unstableGoneSource{fakeSource: src, gone: oldID, lost: lostID})
 	f.Game.SourceIDs["gonecat"] = ""
 	require.NoError(t, f.Svc.SaveGame(t.Context(), f.Game))
 	require.NoError(t, f.Svc.SaveInstalledMod(t.Context(), &domain.InstalledMod{
@@ -53,6 +60,12 @@ func TestE2E_UpdatesCard_ReLinksAMovedModOnItsOwn(t *testing.T) {
 	}))
 	require.NoError(t, f.Svc.NewProfileManager().UpsertMod(t.Context(), f.Game.ID, f.Profile,
 		domain.ModReference{SourceID: "gonecat", ModID: oldID, Version: "1.0"}))
+	require.NoError(t, f.Svc.SaveInstalledMod(t.Context(), &domain.InstalledMod{
+		Mod:         domain.Mod{ID: lostID, SourceID: "gonecat", Name: "Old Saddle", Author: "Someone", Version: "1.0", GameID: f.Game.ID},
+		ProfileName: f.Profile, UpdatePolicy: domain.UpdateNotify, Enabled: true, FileIDs: []string{"s1"},
+	}))
+	require.NoError(t, f.Svc.NewProfileManager().UpsertMod(t.Context(), f.Game.ID, f.Profile,
+		domain.ModReference{SourceID: "gonecat", ModID: lostID, Version: "1.0"}))
 
 	const relinked = `.card--updates [data-testid="updates-auto-relinked"]`
 	var note, tray, notes string
@@ -76,20 +89,26 @@ func TestE2E_UpdatesCard_ReLinksAMovedModOnItsOwn(t *testing.T) {
 	assert.Contains(t, notes, "re-linked ("+oldID+" -> "+newID+")")
 	relinkedTo(t, f, newID)
 
-	// #679: the note carries a Dismiss; dismissed, the card - up for the
-	// note alone - goes, and a reload, once its update report has arrived,
-	// does not bring it back.
+	// #679: the note carries a Dismiss. Dismissed, it goes and focus moves
+	// to the card's Check again - the card stays, for Old Saddle - and the
+	// live region says so. Once a reload's report is on screen (Old
+	// Saddle's note), the re-link's note is still gone.
+	const missing = `.card--updates [data-testid="updates-catalog-missing"]`
+	var focused, announced string
 	var afterReload bool
 	f.runInBrowser(t,
 		clickWhenSettled(`.activity-bell__trigger`),
 		waitGone(`.tray`),
 		clickWhenSettled(relinked+` [data-action="dismiss-notice"]`),
-		waitGone(`.card--updates`),
+		waitGone(relinked),
+		chromedp.Evaluate(`document.activeElement?.closest(".card--updates") ? document.activeElement.dataset.action ?? "" : document.activeElement?.tagName ?? ""`, &focused),
+		textContent(`[data-testid="notice-announcer"]`, &announced),
 		chromedp.Reload(),
-		pollUntil(`performance.getEntriesByType("resource").some((e) => e.name.includes("/api/v1/updates?"))`),
-		chromedp.Evaluate(`new Promise((done) => setTimeout(() => done(Boolean(document.querySelector('[data-testid$="auto-relinked"]'))), 250))`, &afterReload,
-			func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }),
+		chromedp.WaitVisible(missing, chromedp.ByQuery),
+		chromedp.Evaluate(`Boolean(document.querySelector('[data-testid$="auto-relinked"]'))`, &afterReload),
 	)
+	assert.Equal(t, "check-updates", focused, "focus lands on the card's Check again, never on <body>")
+	assert.Equal(t, "Dismissed the notice about Bear Mount.", strings.TrimSpace(announced))
 	assert.False(t, afterReload, "the server forgot the re-link's note")
 	assert.Empty(t, f.BrowserErrors())
 }

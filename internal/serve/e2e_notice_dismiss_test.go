@@ -69,14 +69,23 @@ func TestE2E_UpdatesCard_DismissesAnInformationalNotice(t *testing.T) {
 	assert.False(t, view.UpdateSelected, "nothing to update")
 	assert.True(t, view.CheckAgain, "the explicit check stays")
 
+	// The button and the whole card go, so focus moves to the library
+	// toolbar's first control rather than dropping to <body>, and the live
+	// region outside the card says what happened.
+	var focusedInToolbar bool
+	var announced string
 	var cardAfterReload bool
 	f.runInBrowser(t,
 		clickWhenSettled(dismiss),
 		waitGone(`.card--updates`),
+		chromedp.Evaluate(`Boolean(document.activeElement?.closest(".library__toolbar"))`, &focusedInToolbar),
+		textContent(`[data-testid="notice-announcer"]`, &announced),
 		chromedp.Reload(),
 		chromedp.WaitVisible(`[data-testid="skipped-updates"]`, chromedp.ByQuery),
 		chromedp.Evaluate(`Boolean(document.querySelector(".card--updates"))`, &cardAfterReload),
 	)
+	assert.True(t, focusedInToolbar, "focus lands on the library toolbar, never on <body>")
+	assert.Equal(t, "Dismissed the notice about Manual Up.", strings.TrimSpace(announced))
 	assert.False(t, cardAfterReload, "the server forgot the notice, so a reload does not bring it back")
 	assert.False(t, manualUpRow(t, f).ManualOnly, "dismissing changes nothing recorded")
 	assertNoUncaughtErrors(t, f.BrowserErrors())
