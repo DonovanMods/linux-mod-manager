@@ -111,6 +111,12 @@ type DownloadableFile struct {
 	Category    string `json:"category,omitempty"`    // Category: "MAIN", "OPTIONAL", "UPDATE", etc.
 	Description string `json:"description,omitempty"` // File description
 	SHA256      string `json:"sha256,omitempty"`      // Expected SHA-256 of the download (hex); empty = source declares no checksum
+	// MD5 and SHA1 are the other checksums a source may declare for the
+	// file (lowercase hex; CurseForge's hashes), empty when it declares
+	// none (#680). They identify an archive in hand among files that share
+	// its name; a download is verified against SHA256 alone.
+	MD5  string `json:"md5,omitempty"`
+	SHA1 string `json:"sha1,omitempty"`
 	// UploadedAt is when the source published this file (or, for a source
 	// whose "files" are versions, that version), for the install picker's
 	// date column (#433). Zero when the source reports none; omitzero, so

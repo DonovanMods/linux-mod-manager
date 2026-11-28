@@ -92,6 +92,17 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #680: the MD5 and SHA-1 a source declares beside SHA-256
+			// (CurseForge's hashes), omitted when it declares none.
+			"downloadable_file_hashes",
+			domain.DownloadableFile{
+				ID: "file-3", Name: "Main File", FileName: "TradeSkillMaster.zip",
+				Version: "4.15.9", Size: 4200, IsPrimary: true, Category: "Release",
+				MD5:  "098f6bcd4621d373cade4e832627b4f6",
+				SHA1: "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3",
+			},
+		},
+		{
 			"mod_reference",
 			domain.ModReference{
 				SourceID: "nexusmods",

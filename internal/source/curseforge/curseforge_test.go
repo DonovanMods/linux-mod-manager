@@ -261,6 +261,55 @@ func TestCurseForge_GetModFiles(t *testing.T) {
 	assert.Equal(t, "Beta", files[1].Category)
 }
 
+// #680: a file's declared checksums - CurseForge's hashes, algo 1 SHA-1
+// and algo 2 MD5 - are carried on the generic DownloadableFile, so an
+// archive whose name several files share is told apart by its content. An
+// algorithm lmm does not know is ignored, and a file without hashes
+// declares none.
+func TestCurseForge_GetModFilesMapsHashes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{
+			"data": [
+				{
+					"id": 5001,
+					"displayName": "v4.15.9",
+					"fileName": "TradeSkillMaster.zip",
+					"fileLength": 4200,
+					"releaseType": 1,
+					"hashes": [
+						{"value": "A94A8FE5CCB19BA61C4C0873D391E987982FBBD3", "algo": 1},
+						{"value": "098F6BCD4621D373CADE4E832627B4F6", "algo": 2},
+						{"value": "ignored", "algo": 9}
+					]
+				},
+				{
+					"id": 5000,
+					"displayName": "v4.15.8",
+					"fileName": "TradeSkillMaster.zip",
+					"fileLength": 4100,
+					"releaseType": 1
+				}
+			],
+			"pagination": {"index": 0, "pageSize": 50, "resultCount": 2, "totalCount": 2}
+		}`))
+	}))
+	defer server.Close()
+
+	cf := New(server.Client(), "test-api-key")
+	cf.client.SetBaseURL(server.URL)
+
+	files, err := cf.GetModFiles(context.Background(), &domain.Mod{ID: "4000", GameID: "1"})
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+	assert.Equal(t, "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3", files[0].SHA1)
+	assert.Equal(t, "098f6bcd4621d373cade4e832627b4f6", files[0].MD5)
+	assert.Empty(t, files[0].SHA256, "CurseForge declares no SHA-256")
+	assert.Empty(t, files[1].SHA1)
+	assert.Empty(t, files[1].MD5)
+}
+
 func TestCurseForge_GetDownloadURL(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
