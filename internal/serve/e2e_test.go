@@ -3838,6 +3838,7 @@ func TestE2E_LibraryBatchBar_UninstallSequencesOneJobAtATime(t *testing.T) {
 
 	stop := make(chan struct{})
 	var samples, maxRunning int64
+	client := e2eClient(t)
 	go func() {
 		for {
 			select {
@@ -3852,7 +3853,7 @@ func TestE2E_LibraryBatchBar_UninstallSequencesOneJobAtATime(t *testing.T) {
 			// more than once or twice", not tens of thousands of samples a
 			// second.
 			time.Sleep(5 * time.Millisecond)
-			resp, err := http.Get(f.BaseURL + "/api/v1/jobs")
+			resp, err := client.Get(f.BaseURL + "/api/v1/jobs")
 			if err != nil {
 				continue
 			}

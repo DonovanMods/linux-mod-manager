@@ -421,7 +421,7 @@ func newToggleWireFixture(t *testing.T, src *fakeSource, pass int64) (e2eFixture
 	backendURL, err := url.Parse(backend)
 	require.NoError(t, err)
 
-	transport := e2eProxyTransport(t)
+	transport := e2eTransport(t)
 	w := &toggleWire{
 		backend:  backendURL,
 		client:   &http.Client{Transport: transport},

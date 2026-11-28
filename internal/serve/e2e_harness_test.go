@@ -486,10 +486,11 @@ func startE2EServerWithOptions(t *testing.T, svc *core.Service, edit func(*serve
 	return "http://" + addr.String()
 }
 
-// e2eProxyTransport returns a private http.Transport for one fixture's
-// reverse proxy, whose idle connections are closed by a cleanup registered
-// HERE - which is to say after startE2EServer's own shutdown cleanup and
-// therefore, cleanups being LIFO, before it.
+// e2eTransport returns a private http.Transport for one fixture's
+// reverse proxy or test client, whose idle connections are closed by a
+// cleanup registered HERE - which is to say after startE2EServer's own
+// shutdown cleanup and therefore, cleanups being LIFO, before it. So call
+// it AFTER the server is started.
 //
 // This is the fix for the Unit 5 flake
 // (TestE2E_OverlappingInstallAndToggleBothTrackCorrectly failing ~1 in 10
@@ -513,11 +514,27 @@ func startE2EServerWithOptions(t *testing.T, svc *core.Service, edit func(*serve
 // timer. A private Transport (rather than DefaultTransport.CloseIdle
 // Connections()) keeps one fixture's teardown from disturbing another's
 // in-flight connections when tests run in parallel.
-func e2eProxyTransport(t *testing.T) *http.Transport {
+func e2eTransport(t *testing.T) *http.Transport {
 	t.Helper()
 	tr := &http.Transport{}
 	t.Cleanup(tr.CloseIdleConnections)
 	return tr
+}
+
+// e2eClient is an http.Client over e2eTransport, for a test that sends its
+// own requests to an E2E server - call it after startE2EServer, like
+// e2eTransport. #681: TestAPIHealth_RefreshAsksEveryModsSourceAgain sent
+// two sequential GETs through http.DefaultClient, and under -race the
+// second one sometimes asked for a connection before the first had gone
+// back to the idle pool. The Transport dialed a spare, the pooled one won,
+// and the spare sat unused in DefaultTransport's pool - StateNew on the
+// server, so Shutdown waited out the same five seconds as above. Two
+// sequential requests are enough; nothing needs to be in flight at once.
+// TestServeTestsUseAPrivateHTTPClient keeps the shared client out of the
+// package.
+func e2eClient(t *testing.T) *http.Client {
+	t.Helper()
+	return &http.Client{Transport: e2eTransport(t)}
 }
 
 // startE2EServerWithFailingPath is startE2EServer plus a reverse proxy in
@@ -554,7 +571,7 @@ func startE2EFailingPathProxy(t *testing.T, backend, failPath string) (baseURL s
 	require.NoError(t, err)
 
 	proxy := &httputil.ReverseProxy{
-		Transport: e2eProxyTransport(t),
+		Transport: e2eTransport(t),
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(backendURL)
 			r.Out.Host = backendURL.Host
@@ -1152,7 +1169,8 @@ var csrfMetaPattern = regexp.MustCompile(`name="csrf-token" content="([^"]+)"`)
 func postAsAnotherClient(t *testing.T, f e2eFixture) func(path, payload string) map[string]any {
 	t.Helper()
 
-	shell, err := http.Get(f.BaseURL + "/")
+	client := e2eClient(t)
+	shell, err := client.Get(f.BaseURL + "/")
 	require.NoError(t, err)
 	defer func() { require.NoError(t, shell.Body.Close()) }()
 	body, err := io.ReadAll(shell.Body)
@@ -1169,7 +1187,7 @@ func postAsAnotherClient(t *testing.T, f e2eFixture) func(path, payload string) 
 		req.Header.Set("X-CSRF-Token", token)
 		req.Header.Set("Origin", f.BaseURL)
 
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := client.Do(req)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, resp.Body.Close()) }()
 		raw, err := io.ReadAll(resp.Body)
@@ -1866,7 +1884,7 @@ func startE2EServerWithGatedJobStart(t *testing.T, svc *core.Service) (baseURL s
 	jobs, toggles = newE2EJobStartGate(t), newE2EJobStartGate(t)
 
 	proxy := &httputil.ReverseProxy{
-		Transport: e2eProxyTransport(t),
+		Transport: e2eTransport(t),
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(backendURL)
 			r.Out.Host = backendURL.Host
@@ -2625,7 +2643,7 @@ func startE2EDelayingProxy(t *testing.T, backend string, delay time.Duration, sh
 	require.NoError(t, err)
 
 	proxy := &httputil.ReverseProxy{
-		Transport: e2eProxyTransport(t),
+		Transport: e2eTransport(t),
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(backendURL)
 			r.Out.Host = backendURL.Host

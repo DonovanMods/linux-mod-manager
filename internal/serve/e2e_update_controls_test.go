@@ -42,7 +42,7 @@ func startE2EServerCountingUpdateRefreshes(t *testing.T, svc *core.Service) (bas
 
 	var count atomic.Int64
 	proxy := &httputil.ReverseProxy{
-		Transport: e2eProxyTransport(t),
+		Transport: e2eTransport(t),
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(backendURL)
 			r.Out.Host = backendURL.Host

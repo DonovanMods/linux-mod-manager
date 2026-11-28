@@ -1515,6 +1515,21 @@ conflicts`, `lmm mod files`, snapshots, and a profile override on such a
 
 ### Fixed
 
+- **The web UI's server tests no longer flake on shutdown (#681,
+  test-only).** `TestAPIHealth_RefreshAsksEveryModsSourceAgain` failed
+  about one run in 25 under `-race` with "shutting down: context deadline
+  exceeded". Nothing lmm started was still running. The test sent two
+  GETs through Go's shared default HTTP client, which sometimes dialed a
+  spare connection and left it unused in its pool. A graceful shutdown
+  waits up to five seconds for a connection that has not sent its first
+  request, which is the whole of the test server's grace. Every test in
+  `internal/serve` now sends through a client of its own and closes its
+  idle connections before the server shuts down. A new ratchet,
+  `TestServeTestsUseAPrivateHTTPClient`, keeps the shared client out of
+  the package. The server itself is unaffected: it waits up to 10 seconds
+  by default, so a stray connection like this one is closed at the
+  five-second mark.
+
 - **A file many releases share a name with is identified by its content
   (#680).** TradeSkillMaster names every release `TradeSkillMaster.zip`, so
   installing it from a downloaded file asked for the version and then
