@@ -29,8 +29,14 @@ package core
 
 import (
 	"context"
+	"crypto/md5"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -84,9 +90,28 @@ const (
 	// the source lists. Its version and file ID are adopted.
 	ArchiveMatchListed ArchiveMatch = "listed"
 	// ArchiveMatchNone: nothing is advertised and the source lists no file
-	// of this name (or there is no source to ask). The version comes from
+	// of this name (or there is no source to ask), or several share it and
+	// the archive's content is none of them. The version comes from
 	// --version or the archive's name, and no file ID is recorded.
 	ArchiveMatchNone ArchiveMatch = "none"
+	// ArchiveMatchAmbiguous: several of the source's files share the
+	// archive's name, and what the source declares about their content
+	// (exact size, checksums) cannot tell which one it is - or declares
+	// nothing to compare (#680). It is not a mismatch: Apply needs no
+	// answer for it. The version comes from --version or the archive's
+	// name, and no file ID is recorded - a guessed one is worse than none.
+	ArchiveMatchAmbiguous ArchiveMatch = "ambiguous"
+)
+
+// The ways content identified an archive among same-named files
+// (UpdateFromArchivePlan.MatchedBy, #680).
+const (
+	// MatchedByChecksum: a checksum the source declares (SHA-256, SHA-1
+	// or MD5) is the archive's, and nothing it declares contradicts it.
+	MatchedByChecksum = "checksum"
+	// MatchedBySize: no same-named file's checksum matched, and exactly
+	// one has the archive's exact size, none being unknown.
+	MatchedBySize = "size"
 )
 
 // ArchiveFileRef names one file on the mod's source.
@@ -124,6 +149,21 @@ type UpdateFromArchivePlan struct {
 	// MatchNormalized reports that MatchedFile matched only once the
 	// download-duplicate suffix was ignored.
 	MatchNormalized bool `json:"match_normalized,omitzero"`
+	// SameName lists the source's files that share the archive's name,
+	// when several do (#680) - the files its content was compared with.
+	// Absent when the name is one file's, or none's. MatchedFile is then
+	// the one the content identified (MatchedBy says how); nil when it
+	// could not tell (Match ambiguous) or the content is none of them.
+	SameName []ArchiveFileRef `json:"same_name,omitempty"`
+	// MatchedBy is MatchedByChecksum or MatchedBySize when the content
+	// picked MatchedFile among SameName; empty when the name alone did.
+	MatchedBy string `json:"matched_by,omitempty"`
+	// MatchNote is core's sentence for a name several files share
+	// (SameName): which file the content identified, that it could not
+	// tell, or that it matches none of them - for a mismatch, the
+	// mismatch's own sentence (ArchiveMismatchError.Sentence). Empty when
+	// SameName is. A frontend shows it as is.
+	MatchNote string `json:"match_note,omitempty"`
 	// Advertised is the file the update check advertised for this mod, or
 	// nil when it advertised none (no update, a pinned or local mod, or a
 	// check that failed - that failure is in Warnings).
@@ -181,6 +221,11 @@ type ArchiveMismatchError struct {
 	Matched *ArchiveFileRef
 	// Install reports an install from a file rather than an update.
 	Install bool
+	// SameName and MatchedBy are the plan's (#680): the listed files that
+	// share the archive's name, and what identified Matched among them -
+	// nil Matched with SameName is content that matches none of them.
+	SameName  []ArchiveFileRef
+	MatchedBy string
 }
 
 // Error names both files and the way to proceed anyway.
@@ -194,6 +239,9 @@ func (e *ArchiveMismatchError) Error() string {
 // Sentence is the refusal without its remedy, for a frontend that words its
 // own way to proceed beside it - the CLI's plan warning.
 func (e *ArchiveMismatchError) Sentence() string {
+	if len(e.SameName) > 0 {
+		return e.sameNameSentence()
+	}
 	is := "a file the source does not list"
 	if e.Matched != nil {
 		is = fmt.Sprintf("the source's file %s", e.Matched.FileName)
@@ -206,16 +254,43 @@ func (e *ArchiveMismatchError) Sentence() string {
 		e.ArchiveName, is, expected, e.Advertised.FileName)
 }
 
+// sameNameSentence is Sentence for a name several listed files share
+// (#680): the names are the same, so it says which file by version, and
+// how the content told.
+func (e *ArchiveMismatchError) sameNameSentence() string {
+	expected := expectedPhrase(e.Install)
+	if e.Matched == nil {
+		return fmt.Sprintf("%s is named like %d of the source's files, but its content matches none of them - it is not %s, %s, but a different build",
+			e.ArchiveName, len(e.SameName), describeFileRef(e.Advertised), expected)
+	}
+	return fmt.Sprintf("%s is the source's %s, identified by its %s among %d files named %s - not %s, %s; it may be another flavor or loader's build",
+		e.ArchiveName, describeFileRef(*e.Matched), e.MatchedBy, len(e.SameName), e.SameName[0].FileName, describeFileRef(e.Advertised), expected)
+}
+
 // Details implements the --json error envelope's extension point.
 func (e *ArchiveMismatchError) Details() any {
-	return archiveMismatchDetails{ArchiveName: e.ArchiveName, Advertised: e.Advertised, Matched: e.Matched, Install: e.Install}
+	return archiveMismatchDetails{ArchiveName: e.ArchiveName, Advertised: e.Advertised, Matched: e.Matched, Install: e.Install,
+		SameName: e.SameName, MatchedBy: e.MatchedBy}
 }
 
 type archiveMismatchDetails struct {
-	ArchiveName string          `json:"archive_name"`
-	Advertised  ArchiveFileRef  `json:"advertised"`
-	Matched     *ArchiveFileRef `json:"matched,omitempty"`
-	Install     bool            `json:"install,omitzero"`
+	ArchiveName string           `json:"archive_name"`
+	Advertised  ArchiveFileRef   `json:"advertised"`
+	Matched     *ArchiveFileRef  `json:"matched,omitempty"`
+	Install     bool             `json:"install,omitzero"`
+	SameName    []ArchiveFileRef `json:"same_name,omitempty"`
+	MatchedBy   string           `json:"matched_by,omitempty"`
+}
+
+// MismatchError is the refusal ApplyUpdateFromArchive returns for this
+// plan when it is a mismatch, for a frontend that words it beforehand;
+// nil when it is not.
+func (p *UpdateFromArchivePlan) MismatchError() *ArchiveMismatchError {
+	if p.Match != ArchiveMatchMismatch || p.Advertised == nil {
+		return nil
+	}
+	return &ArchiveMismatchError{ArchiveName: p.ArchiveName, Advertised: *p.Advertised, Matched: p.MatchedFile,
+		SameName: p.SameName, MatchedBy: p.MatchedBy}
 }
 
 // ErrArchiveIsInstalledVersion is PlanUpdateFromArchive's refusal of an
@@ -231,24 +306,36 @@ type ArchiveVersionRequiredError struct {
 	ArchiveName string
 	SourceID    string
 	ModID       string
+	// SameName and Note are set when several listed files share the
+	// archive's name (#680): those files, and the plan's MatchNote - lmm
+	// could not tell which one the archive is, or its content is none of
+	// them.
+	SameName []ArchiveFileRef
+	Note     string
 }
 
-// Error names the archive and the remedy.
+// Error names the archive, why nothing names its version, and the remedy.
 func (e *ArchiveVersionRequiredError) Error() string {
+	if e.Note != "" {
+		return fmt.Sprintf("cannot tell which version %s is: %s; its name carries no version - give it with --version", e.ArchiveName, e.Note)
+	}
 	return fmt.Sprintf("cannot tell which version %s is: it is no file the source lists and its name carries no version - give it with --version", e.ArchiveName)
 }
 
 // Details implements the --json error envelope's extension point; the web
-// UI reads version_required to ask for the version.
+// UI reads version_required to ask for the version, and shows note.
 func (e *ArchiveVersionRequiredError) Details() any {
-	return archiveVersionRequiredDetails{ArchiveName: e.ArchiveName, SourceID: e.SourceID, ModID: e.ModID, VersionRequired: true}
+	return archiveVersionRequiredDetails{ArchiveName: e.ArchiveName, SourceID: e.SourceID, ModID: e.ModID, VersionRequired: true,
+		SameName: e.SameName, Note: e.Note}
 }
 
 type archiveVersionRequiredDetails struct {
-	ArchiveName     string `json:"archive_name"`
-	SourceID        string `json:"source_id"`
-	ModID           string `json:"mod_id"`
-	VersionRequired bool   `json:"version_required"`
+	ArchiveName     string           `json:"archive_name"`
+	SourceID        string           `json:"source_id"`
+	ModID           string           `json:"mod_id"`
+	VersionRequired bool             `json:"version_required"`
+	SameName        []ArchiveFileRef `json:"same_name,omitempty"`
+	Note            string           `json:"note,omitempty"`
 }
 
 // PlanUpdateFromArchive computes what updating (sourceID, modID) in
@@ -303,7 +390,7 @@ func (s *Service) PlanUpdateFromArchive(ctx context.Context, game *domain.Game, 
 	// A mismatch is not repeated here: Match/Advertised/MatchedFile state
 	// it, and each frontend words it beside its own way to proceed.
 	if plan.Match != ArchiveMatchMismatch && len(plan.FileIDs) == 0 && mod.SourceID != domain.SourceLocal {
-		warn("%s", noFileIDWarning(plan.ArchiveName))
+		warn("%s", noFileIDWarning(plan.ArchiveName, plan.Match, plan.SameName))
 	}
 
 	contents, err := s.planArchiveContents(ctx, game, archivePath, plan.ToVersion)
@@ -388,35 +475,64 @@ func (s *Service) identifyUpdateArchive(ctx context.Context, game *domain.Game, 
 			}
 		}
 	}
-	m := classifyArchive(files, plan.ArchiveName, plan.Advertised)
+	m := classifyArchive(files, plan.Archive, plan.ArchiveName, plan.Advertised, false)
 	plan.Match, plan.MatchedFile, plan.MatchNormalized = m.match, m.ref, m.normalized
+	plan.SameName, plan.MatchedBy, plan.MatchNote = m.sameName, m.matchedBy, m.note
 }
 
-// archiveClassification is how an archive's name relates to a mod's listed
-// files and the one file expected of it - see classifyArchive.
+// archiveClassification is how an archive relates to a mod's listed files
+// and the one file expected of it - see classifyArchive.
 type archiveClassification struct {
 	match ArchiveMatch
-	// ref is the listed file the name matched, nil for none; file is the
+	// ref is the listed file the archive is, nil for none; file is the
 	// listing's own entry for it.
 	ref        *ArchiveFileRef
 	file       *domain.DownloadableFile
 	normalized bool
+	// sameName, matchedBy and note are the plan's SameName, MatchedBy and
+	// MatchNote (#680).
+	sameName  []ArchiveFileRef
+	matchedBy string
+	note      string
 }
 
-// classifyArchive matches archiveName against files (matchArchiveName) and
-// says how that relates to expected - the advertised update (#530) or the
-// file an install would download (#535), nil when nothing is expected:
-// expected itself is ArchiveMatchAdvertised (the matched file then carries
+// classifyArchive finds the listed file the archive at archivePath is - by
+// its name (archiveName, nameCandidates), and among several files sharing
+// that name by its content (identifyByContent, #680) - and says how that
+// relates to expected: the advertised update (#530) or the file an install
+// would download (#535, install), nil when nothing is expected. expected
+// itself is ArchiveMatchAdvertised (the matched file then carries
 // expected's version, which may be one the listing does not label), any
-// other name is ArchiveMatchMismatch, and with nothing expected a listed
-// file is ArchiveMatchListed and anything else ArchiveMatchNone.
-func classifyArchive(files []domain.DownloadableFile, archiveName string, expected *ArchiveFileRef) archiveClassification {
+// other file or name is ArchiveMatchMismatch, and with nothing expected a
+// listed file is ArchiveMatchListed and anything else ArchiveMatchNone.
+// Same-named files the content cannot tell apart are ArchiveMatchAmbiguous,
+// whatever is expected.
+func classifyArchive(files []domain.DownloadableFile, archivePath, archiveName string, expected *ArchiveFileRef, install bool) archiveClassification {
 	c := archiveClassification{match: ArchiveMatchNone}
-	matched, normalized := matchArchiveName(files, archiveName)
+	candidates, normalized := nameCandidates(files, archiveName)
+	var matched *domain.DownloadableFile
+	ambiguous := false
+	switch len(candidates) {
+	case 0:
+	case 1:
+		matched = candidates[0]
+	default:
+		for _, f := range candidates {
+			ref := fileRef(f)
+			if expected != nil && f.ID == expected.ID {
+				ref.Version = expected.Version
+			}
+			c.sameName = append(c.sameName, *ref)
+		}
+		digest, err := digestArchive(archivePath)
+		matched, c.matchedBy, ambiguous = identifyByContent(candidates, digest, err == nil)
+	}
 	if matched != nil {
 		c.ref, c.file, c.normalized = fileRef(matched), matched, normalized
 	}
 	switch {
+	case ambiguous:
+		c.match = ArchiveMatchAmbiguous
 	case expected != nil && matched != nil && matched.ID == expected.ID:
 		c.match = ArchiveMatchAdvertised
 		c.ref.Version = expected.Version
@@ -425,7 +541,134 @@ func classifyArchive(files []domain.DownloadableFile, archiveName string, expect
 	case matched != nil:
 		c.match = ArchiveMatchListed
 	}
+	if len(c.sameName) > 0 {
+		c.note = sameNameNote(c, archiveName, expected, install)
+	}
 	return c
+}
+
+// sameNameNote is the plan's MatchNote for c, whose name several listed
+// files share (#680).
+func sameNameNote(c archiveClassification, archiveName string, expected *ArchiveFileRef, install bool) string {
+	n, listedName := len(c.sameName), c.sameName[0].FileName
+	switch c.match {
+	case ArchiveMatchMismatch:
+		e := &ArchiveMismatchError{ArchiveName: archiveName, Advertised: *expected, Matched: c.ref, Install: install,
+			SameName: c.sameName, MatchedBy: c.matchedBy}
+		return e.Sentence()
+	case ArchiveMatchAmbiguous:
+		note := fmt.Sprintf("%d of the source's files are named %s, and lmm could not tell which one this is from what the source declares about them", n, listedName)
+		if expected != nil && slices.ContainsFunc(c.sameName, func(r ArchiveFileRef) bool { return r.ID == expected.ID }) {
+			note += fmt.Sprintf(" - it may be %s, %s", describeFileRef(*expected), expectedPhrase(install))
+		}
+		return note
+	case ArchiveMatchAdvertised:
+		return fmt.Sprintf("%d of the source's files are named %s, and this archive's %s identifies it as %s, %s",
+			n, listedName, c.matchedBy, describeFileRef(*c.ref), expectedPhrase(install))
+	case ArchiveMatchListed:
+		return fmt.Sprintf("%d of the source's files are named %s, and this archive's %s identifies it as %s",
+			n, listedName, c.matchedBy, describeFileRef(*c.ref))
+	default:
+		return fmt.Sprintf("%s is named like %d of the source's files, but its content matches none of them, so it is a different build", archiveName, n)
+	}
+}
+
+// expectedPhrase names the file an archive was expected to be.
+func expectedPhrase(install bool) string {
+	if install {
+		return "the file lmm would install"
+	}
+	return "the update the source advertised"
+}
+
+// describeFileRef names a listed file by version and ID - the way to tell
+// apart files that share a name: "v4.15.9 (file 5001)", or "file 5001"
+// when it has no version.
+func describeFileRef(r ArchiveFileRef) string {
+	if r.Version == "" {
+		return "file " + r.ID
+	}
+	return fmt.Sprintf("v%s (file %s)", strings.TrimPrefix(r.Version, "v"), r.ID)
+}
+
+// archiveDigest is an archive's exact size and checksums (lowercase hex),
+// for telling apart listed files that share its name (#680).
+type archiveDigest struct {
+	size              int64
+	md5, sha1, sha256 string
+}
+
+// digestArchive reads path once for its size and its MD5, SHA-1 and
+// SHA-256 - every checksum a source may declare for a file.
+func digestArchive(path string) (archiveDigest, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return archiveDigest{}, err
+	}
+	defer func() { _ = f.Close() }()
+	m, s1, s256 := md5.New(), sha1.New(), sha256.New()
+	n, err := io.Copy(io.MultiWriter(m, s1, s256), f)
+	if err != nil {
+		return archiveDigest{}, err
+	}
+	return archiveDigest{size: n, md5: hex.EncodeToString(m.Sum(nil)), sha1: hex.EncodeToString(s1.Sum(nil)),
+		sha256: hex.EncodeToString(s256.Sum(nil))}, nil
+}
+
+// identifyByContent picks, among candidates that share an archive's name,
+// the one its content is (#680), using only what the source declares:
+//
+//   - a file whose declared size or any declared checksum differs from the
+//     archive's is not it;
+//   - of the rest, exactly one whose declared checksum matches is it
+//     (MatchedByChecksum) - a checksum match is preferred;
+//   - with no checksum match, exactly one whose declared size matches is it
+//     (MatchedBySize), unless some remaining file declares neither size nor
+//     checksum and so cannot be ruled out.
+//
+// Nothing left is a different build (nil, not ambiguous); several left, or
+// nothing to compare (ok false: the archive could not be read), is
+// ambiguous. No positive evidence is never a match: a file is not
+// identified by eliminating the others alone.
+func identifyByContent(candidates []*domain.DownloadableFile, d archiveDigest, ok bool) (file *domain.DownloadableFile, by string, ambiguous bool) {
+	if !ok {
+		return nil, "", true
+	}
+	var bySum, bySize []*domain.DownloadableFile
+	unknown := 0
+	for _, f := range candidates {
+		declared, contradicted := false, f.Size > 0 && f.Size != d.size
+		for _, pair := range [][2]string{{f.SHA256, d.sha256}, {f.SHA1, d.sha1}, {f.MD5, d.md5}} {
+			if pair[0] == "" {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(pair[0]), pair[1]) {
+				declared = true
+			} else {
+				contradicted = true
+			}
+		}
+		switch {
+		case contradicted:
+		case declared:
+			bySum = append(bySum, f)
+		case f.Size > 0:
+			bySize = append(bySize, f)
+		default:
+			unknown++
+		}
+	}
+	switch {
+	case len(bySum) == 1:
+		return bySum[0], MatchedByChecksum, false
+	case len(bySum) > 1:
+		return nil, "", true
+	case len(bySize) == 1 && unknown == 0:
+		return bySize[0], MatchedBySize, false
+	case len(bySize) == 0 && unknown == 0:
+		return nil, "", false
+	}
+	return nil, "", true
 }
 
 // advertisedFile is the listed file upd advertises: the file its
@@ -467,7 +710,7 @@ func advertisedFile(files []domain.DownloadableFile, upd domain.Update) *domain.
 // resolveUpdateArchiveVersion sets plan's ToVersion and FileIDs from its
 // Match (#530) - see resolveArchiveVersion.
 func resolveUpdateArchiveVersion(plan *UpdateFromArchivePlan, override string) error {
-	version, fileID, err := resolveArchiveVersion(plan.MatchedFile, plan.ArchiveName, override, plan.Mod.SourceID, plan.Mod.ID)
+	version, fileID, err := resolveArchiveVersion(plan.MatchedFile, plan.ArchiveName, override, plan.Mod.SourceID, plan.Mod.ID, plan.SameName, plan.MatchNote)
 	if err != nil {
 		return err
 	}
@@ -490,8 +733,9 @@ func resolveUpdateArchiveVersion(plan *UpdateFromArchivePlan, override string) e
 // A mismatch records the matched file's identity too - what Apply records if
 // the user accepts it. override (--version) replaces the version in every
 // case, never the ID. A version nothing names is
-// *ArchiveVersionRequiredError.
-func resolveArchiveVersion(matched *ArchiveFileRef, archiveName, override, sourceID, modID string) (version, fileID string, err error) {
+// *ArchiveVersionRequiredError, carrying sameName and note (#680) when
+// several listed files share the archive's name.
+func resolveArchiveVersion(matched *ArchiveFileRef, archiveName, override, sourceID, modID string, sameName []ArchiveFileRef, note string) (version, fileID string, err error) {
 	if matched != nil && cache.VerifiableFileID(matched.ID) {
 		fileID = matched.ID
 	}
@@ -505,15 +749,23 @@ func resolveArchiveVersion(matched *ArchiveFileRef, archiveName, override, sourc
 		version = override
 	}
 	if version == "" {
-		return "", "", &ArchiveVersionRequiredError{ArchiveName: archiveName, SourceID: sourceID, ModID: modID}
+		return "", "", &ArchiveVersionRequiredError{ArchiveName: archiveName, SourceID: sourceID, ModID: modID, SameName: sameName, Note: note}
 	}
 	return version, fileID, nil
 }
 
 // noFileIDWarning is the plan warning for an archive that records no file
-// ID, shared by the update and the install from a file.
-func noFileIDWarning(archiveName string) string {
-	return archiveName + " is no file the source lists, so no file ID is recorded: future update checks compare versions only"
+// ID, shared by the update and the install from a file: match and
+// sameName say why (#680).
+func noFileIDWarning(archiveName string, match ArchiveMatch, sameName []ArchiveFileRef) string {
+	const tail = ", so no file ID is recorded: future update checks compare versions only"
+	switch {
+	case match == ArchiveMatchAmbiguous:
+		return fmt.Sprintf("lmm could not tell which of the source's %d files named %s this is%s", len(sameName), sameName[0].FileName, tail)
+	case len(sameName) > 0:
+		return archiveName + " matches none of the source's files by content" + tail
+	}
+	return archiveName + " is no file the source lists" + tail
 }
 
 // fileRef is f as an ArchiveFileRef.
@@ -525,46 +777,46 @@ func fileRef(f *domain.DownloadableFile) *ArchiveFileRef {
 // already saved once: " (1)" / "(1)" (Chrome, Firefox) or "-1" / "_1".
 var downloadDuplicateSuffix = regexp.MustCompile(`(?: ?\(\d+\)|[-_]\d+)$`)
 
-// matchArchiveName finds the listed file an archive's name names (#530).
-// In order, the first rule that names exactly one file wins:
+// nameCandidates finds the listed files an archive's name names (#530).
+// In order, the first rule that names any file wins:
 //
-//  1. the name exactly;
+//  1. the name exactly, when exactly one file has it;
 //  2. the name, case-insensitively;
 //  3. the name without a download-duplicate suffix before its extension,
 //     case-insensitively (normalized reports this rule).
 //
 // Because the raw name is tried first, normalisation can never move a match
 // from one listed file to another: "Mod-1.2-1.zip" stays itself when it is
-// listed, and is read as "Mod-1.2.zip" only when it is not. Several files
-// sharing a name match nothing - a guessed file ID is worse than none.
-func matchArchiveName(files []domain.DownloadableFile, name string) (file *domain.DownloadableFile, normalized bool) {
-	unique := func(eq func(string) bool) *domain.DownloadableFile {
-		var found *domain.DownloadableFile
+// listed, and is read as "Mod-1.2.zip" only when it is not. Several
+// distinct files of one name are all returned, for identifyByContent to
+// tell apart (#680) - never one guessed by name.
+func nameCandidates(files []domain.DownloadableFile, name string) (candidates []*domain.DownloadableFile, normalized bool) {
+	collect := func(eq func(string) bool) []*domain.DownloadableFile {
+		var found []*domain.DownloadableFile
 		for i := range files {
 			if files[i].FileName == "" || !eq(files[i].FileName) {
 				continue
 			}
-			if found != nil && found.ID != files[i].ID {
-				return nil
+			if !slices.ContainsFunc(found, func(f *domain.DownloadableFile) bool { return f.ID == files[i].ID }) {
+				found = append(found, &files[i])
 			}
-			found = &files[i]
 		}
 		return found
 	}
-	if f := unique(func(n string) bool { return n == name }); f != nil {
-		return f, false
+	if c := collect(func(n string) bool { return n == name }); len(c) == 1 {
+		return c, false
 	}
-	if f := unique(func(n string) bool { return strings.EqualFold(n, name) }); f != nil {
-		return f, false
+	if c := collect(func(n string) bool { return strings.EqualFold(n, name) }); len(c) > 0 {
+		return c, false
 	}
-	candidates := undupedNames(name)
-	if len(candidates) == 0 {
+	stems := undupedNames(name)
+	if len(stems) == 0 {
 		return nil, false
 	}
-	f := unique(func(n string) bool {
-		return slices.ContainsFunc(candidates, func(c string) bool { return strings.EqualFold(n, c) })
+	c := collect(func(n string) bool {
+		return slices.ContainsFunc(stems, func(c string) bool { return strings.EqualFold(n, c) })
 	})
-	return f, f != nil
+	return c, len(c) > 0
 }
 
 // undupedNames is name with its download-duplicate suffix removed, once per
@@ -658,8 +910,8 @@ func (s *Service) applyUpdateFromArchive(ctx context.Context, game *domain.Game,
 	if err := s.refuseLockedUpdate(ctx, game, profileName, &mod); err != nil {
 		return result, err
 	}
-	if plan.Match == ArchiveMatchMismatch && !opts.AcceptMismatch {
-		return result, &ArchiveMismatchError{ArchiveName: plan.ArchiveName, Advertised: *plan.Advertised, Matched: plan.MatchedFile}
+	if e := plan.MismatchError(); e != nil && !opts.AcceptMismatch {
+		return result, e
 	}
 
 	autoName, autoWarn := s.autoSnapshot(ctx, game, profileName, OpUpdate)

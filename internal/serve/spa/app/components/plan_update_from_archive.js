@@ -11,7 +11,9 @@
 //
 // VersionPrompt is the other half: a plan refused because nothing says
 // which version the archive is (core.ArchiveVersionRequiredError) asks for
-// it, and re-plans with it, instead of leaving the user at a dead end.
+// it, and re-plans with it, instead of leaving the user at a dead end. When
+// several of the source's files share the archive's name (issue 680), it
+// says so - the refusal's note - rather than "nothing says".
 
 import { html, useState } from "../render.js";
 import { PlanAdvanced, ApplyOption } from "./planoptions.js";
@@ -22,6 +24,11 @@ import { useSourceName } from "../sourcenames.js";
 function matchSentence(plan, sourceName) {
   const f = plan.matched_file;
   const name = f ? html`<span class="mono">${f.file_name}</span>` : null;
+  // Issue 680: among files that share the name, core's sentence says which
+  // version the content identified (or, below, that it could not tell).
+  if (plan.matched_by && plan.match !== "mismatch")
+    return `${plan.match_note}.`;
+  if (plan.match_note) return null;
   switch (plan.match) {
     case "advertised":
       return html`It is the update ${sourceName} advertised:${" "} ${name}.`;
@@ -67,10 +74,24 @@ export function UpdateFromArchivePlanView({ plan, modal, actions }) {
           class="plan__note plan__note--warn"
           data-testid="archive-mismatch"
         >
-          This is not the update ${sourceName} advertised${" "} (<span
-            class="mono"
-            >${plan.advertised?.file_name}</span
-          >). Update anyway only if it is the build you want.
+          ${
+            plan.match_note
+              ? html`${plan.match_note}.`
+              : html`This is not the update ${sourceName} advertised${" "}
+                  (<span class="mono">${plan.advertised?.file_name}</span>).`
+          }${" "}Update
+          anyway only if it is the build you want.
+        </p>`
+      }
+      ${
+        plan.match !== "mismatch" &&
+        plan.match_note &&
+        !plan.matched_by &&
+        html`<p
+          class="plan__note plan__note--warn"
+          data-testid="archive-same-name"
+        >
+          ${plan.match_note}.
         </p>`
       }
       ${
@@ -163,11 +184,17 @@ export function VersionPrompt({ details, actions }) {
       data-testid="version-prompt"
       onSubmit=${submit}
     >
-      <p class="plan__note">
-        Nothing says which version${" "}
-        <span class="mono">${details.archive_name}</span> is. Enter it to
-        continue.
-      </p>
+      ${
+        details.note
+          ? html`<p class="plan__note" data-testid="version-prompt-note">
+              ${details.note}. Enter its version to continue.
+            </p>`
+          : html`<p class="plan__note">
+              Nothing says which version${" "}
+              <span class="mono">${details.archive_name}</span> is. Enter it to
+              continue.
+            </p>`
+      }
       <div class="form-row">
         <label class="form-field">
           Version

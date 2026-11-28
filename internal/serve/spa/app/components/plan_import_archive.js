@@ -22,7 +22,10 @@
 // archive is the file the install tried. That case reads as an install -
 // which file the archive was recognised as, a mismatch as a warning beside
 // Confirm's "Install anyway" (confirmplan.js), and the dependencies it does
-// not install, by name.
+// not install, by name. A name several of the source's files share (issue
+// 680) is identified by the archive's content; the plan's match_note is
+// core's sentence for how that went - identified, "ambiguous" (lmm could
+// not tell which, and nothing is gated), or a different build.
 
 import { deployedKey, deployedPath } from "../deploypath.js";
 import { html } from "../render.js";
@@ -31,10 +34,14 @@ import { useSourceName } from "../sourcenames.js";
 
 /** installMatchNote is what the archive was recognised as, for an install
  * from a file - nothing for a mismatch (its warning says it) or a name the
- * source does not list (a plan warning says what that means). */
+ * source does not list (a plan warning says what that means). Among files
+ * that share its name (issue 680) it is core's sentence, which says by
+ * which version and how the content told. */
 function installMatchNote(plan, sourceName) {
   const f = plan.matched_file;
   if (!f) return null;
+  if (plan.matched_by && plan.match !== "mismatch")
+    return `${plan.match_note}.`;
   const name = html`<span class="mono">${f.file_name}</span>`;
   switch (plan.match) {
     case "advertised":
@@ -69,9 +76,26 @@ function InstallFromFileFacts({ plan }) {
         class="plan__note plan__note--warn"
         data-testid="archive-mismatch"
       >
-        This is not the file lmm tried to download${" "}(<span class="mono"
-          >${plan.expected?.file_name}</span
-        >). Install anyway only if it is the build you want.
+        ${
+          plan.match_note
+            ? html`${plan.match_note}.`
+            : html`This is not the file lmm tried to download${" "}(<span
+                  class="mono"
+                  >${plan.expected?.file_name}</span
+                >).`
+        }${" "}Install
+        anyway only if it is the build you want.
+      </p>`
+    }
+    ${
+      plan.match !== "mismatch" &&
+      plan.match_note &&
+      !plan.matched_by &&
+      html`<p
+        class="plan__note plan__note--warn"
+        data-testid="archive-same-name"
+      >
+        ${plan.match_note}.
       </p>`
     }
     ${

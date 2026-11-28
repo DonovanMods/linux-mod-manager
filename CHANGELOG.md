@@ -1515,6 +1515,31 @@ conflicts`, `lmm mod files`, snapshots, and a profile override on such a
 
 ### Fixed
 
+- **A file many releases share a name with is identified by its content
+  (#680).** TradeSkillMaster names every release `TradeSkillMaster.zip`, so
+  installing it from a downloaded file asked for the version and then
+  warned that `TradeSkillMaster.zip` was "not the file lmm tried to download
+  (TradeSkillMaster.zip)". When several of the source's files share the
+  archive's name, install from a file and update from a file (`lmm install
+--from-file`, `lmm update --from-file`, and both in the web UI) now
+  compare the archive's exact size and checksums with what the source
+  declares for each of them. Exactly one match is that file: its version
+  and file ID are recorded and no version is asked. The expected file is
+  `advertised` as before; another release (an older one, or a Classic build
+  of the same name) is still a mismatch you confirm with "Install anyway" /
+  `--accept-mismatch`, and the warning names both by version. Several
+  matches, or nothing to compare, is a new `ambiguous` match: the plan says
+  lmm could not tell which file it is (and that it may be the expected
+  one), asks for the version, records no file ID and needs no
+  confirmation of a mismatch. Content that matches none of them is said to
+  be a different build. A checksum match is preferred; a size counts only
+  when one file alone has it. Source files carry two more declared
+  checksums, additive `md5` and `sha1` fields, which CurseForge fills from
+  its file hashes (NexusMods' file lists declare sizes, not checksums). The
+  plans gain additive `same_name`, `matched_by` and `match_note` fields;
+  the mismatch and version-required errors' `--json` details gain
+  `same_name` (and `matched_by`, or `note`).
+
 - **A verify of a large profile is fast again, and says what it is doing
   (#677).** Checking the files a profile deployed looked up each path's
   records with a query the database could answer only by reading every

@@ -73,9 +73,12 @@ func applyUpdateFromFile(ctx context.Context, service *core.Service, game *domai
 		if line := archiveMatchLine(plan); line != "" {
 			fmt.Printf("  %s\n", line)
 		}
-		if plan.Match == core.ArchiveMatchMismatch {
-			mismatch := &core.ArchiveMismatchError{ArchiveName: plan.ArchiveName, Advertised: *plan.Advertised, Matched: plan.MatchedFile}
+		if mismatch := plan.MismatchError(); mismatch != nil {
 			fmt.Fprintf(os.Stderr, "Warning: %s\n", mismatch.Sentence())
+		} else if plan.MatchNote != "" && plan.MatchedBy == "" {
+			// #680: several files share the name, and lmm could not tell
+			// which this is, or it is none of them.
+			fmt.Fprintf(os.Stderr, "Warning: %s\n", plan.MatchNote)
 		}
 		for _, w := range plan.Warnings {
 			fmt.Fprintf(os.Stderr, "Warning: %s\n", w)
@@ -115,12 +118,16 @@ func applyUpdateFromFile(ctx context.Context, service *core.Service, game *domai
 	return nil
 }
 
-// archiveMatchLine says which source file the archive was recognised as,
-// or nothing when it is none (the plan's warnings then say what that means).
+// archiveMatchLine says which source file the archive was recognised as -
+// by its content, when several files share its name (#680) - or nothing
+// when it is none (the plan's warnings then say what that means).
 func archiveMatchLine(plan *core.UpdateFromArchivePlan) string {
 	f := plan.MatchedFile
 	if f == nil || plan.Match == core.ArchiveMatchMismatch {
 		return ""
+	}
+	if plan.MatchedBy != "" {
+		return plan.MatchNote
 	}
 	what := "Matches"
 	if plan.Match == core.ArchiveMatchAdvertised {

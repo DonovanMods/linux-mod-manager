@@ -1,0 +1,50 @@
+{
+  "archive": "/downloads/TradeSkillMaster.zip",
+  "mod": {
+    "id": "42",
+    "source_id": "nexusmods",
+    "name": "Sample Mod",
+    "version": "1.2.3",
+    "author": "",
+    "summary": "",
+    "description": "",
+    "game_id": "skyrim-se",
+    "category": "",
+    "downloads": 0,
+    "picture_url": "",
+    "source_url": "",
+    "files": [],
+    "dependencies": [],
+    "updated_at": "2026-08-27T12:00:00Z"
+  },
+  "linked_source": "curseforge",
+  "auto_detected": false,
+  "files": [
+    "TradeSkillMaster/TradeSkillMaster.lua"
+  ],
+  "conflicts": [],
+  "hooks": [],
+  "entry_pre_exists": false,
+  "match": "ambiguous",
+  "expected": {
+    "id": "5001",
+    "file_name": "TradeSkillMaster.zip",
+    "version": "4.15.9"
+  },
+  "same_name": [
+    {
+      "id": "5001",
+      "file_name": "TradeSkillMaster.zip",
+      "version": "4.15.9"
+    },
+    {
+      "id": "5000",
+      "file_name": "TradeSkillMaster.zip",
+      "version": "4.15.8"
+    }
+  ],
+  "match_note": "2 of the source's files are named TradeSkillMaster.zip, and lmm could not tell which one this is from what the source declares about them - it may be v4.15.9 (file 5001), the file lmm would install",
+  "warnings": [
+    "lmm could not tell which of the source's 2 files named TradeSkillMaster.zip this is, so no file ID is recorded: future update checks compare versions only"
+  ]
+}

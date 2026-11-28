@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
@@ -149,10 +148,18 @@ func doInstallFromFile(ctx context.Context, service *core.Service, game *domain.
 
 // renderInstallArchiveMatch says which source file the archive was
 // recognised as (or, on stderr, that it is not the file the install would
-// download), and prints the command that installs each dependency an
-// install from a file leaves out.
+// download, or that several share its name and lmm could not tell which -
+// #680), and prints the command that installs each dependency an install
+// from a file leaves out.
 func renderInstallArchiveMatch(plan *core.ImportArchivePlan) {
-	if f := plan.MatchedFile; f != nil && plan.Match != core.ArchiveMatchMismatch {
+	switch {
+	case plan.MatchNote == "" || plan.Match == core.ArchiveMatchMismatch:
+	case plan.MatchedBy != "":
+		fmt.Printf("  %s\n", plan.MatchNote)
+	default:
+		fmt.Fprintf(os.Stderr, "Warning: %s\n", plan.MatchNote)
+	}
+	if f := plan.MatchedFile; f != nil && plan.MatchedBy == "" && plan.Match != core.ArchiveMatchMismatch {
 		what := "Matches"
 		if plan.Match == core.ArchiveMatchAdvertised {
 			what = "Matches the file lmm would install"
@@ -163,8 +170,7 @@ func renderInstallArchiveMatch(plan *core.ImportArchivePlan) {
 			fmt.Printf("  %s: %s (file %s)\n", what, f.FileName, f.ID)
 		}
 	}
-	if plan.Match == core.ArchiveMatchMismatch {
-		mismatch := &core.ArchiveMismatchError{ArchiveName: filepath.Base(plan.Archive), Advertised: *plan.Expected, Matched: plan.MatchedFile, Install: true}
+	if mismatch := plan.MismatchError(); mismatch != nil {
 		fmt.Fprintf(os.Stderr, "Warning: %s\n", mismatch.Sentence())
 	}
 	if len(plan.UnmetDependencies) == 0 {
