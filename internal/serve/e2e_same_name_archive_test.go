@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,7 +142,7 @@ func TestE2E_InstallFromFile_SameName_AmbiguousAsksAndSaysWhy(t *testing.T) {
 	files[0].Size, files[1].Size = size, size
 	f := newE2EFixtureWithSameNameReleases(t, files)
 
-	var promptNote, note, confirm string
+	var promptNote, note, confirm, planText string
 	var mismatches int
 	f.runInBrowser(t,
 		failTSMInstall(f, archive),
@@ -151,13 +152,15 @@ func TestE2E_InstallFromFile_SameName_AmbiguousAsksAndSaysWhy(t *testing.T) {
 		clickWhenSettled(`.modal [data-action="replan-version"]`),
 		chromedp.WaitVisible(`.modal[data-kind="import_archive"] .plan[data-match="ambiguous"]`, chromedp.ByQuery),
 		textContent(`.modal [data-testid="archive-same-name"]`, &note),
+		textContent(`.modal .plan`, &planText),
 		chromedp.Evaluate(`document.querySelectorAll('.modal [data-testid="archive-mismatch"]').length`, &mismatches),
 		textContent(`.modal [data-action="confirm"]`, &confirm),
 		clickWhenSettled(`.modal [data-action="confirm"]`),
 		waitGone(`.modal`),
 	)
-	assert.Equal(t, "3 of the source's files are named TradeSkillMaster.zip, and lmm could not tell which one this is from what the source declares about them - it may be v4.15.9 (file tsm9), the file lmm would install. Enter its version to continue.", promptNote)
-	assert.Equal(t, "3 of the source's files are named TradeSkillMaster.zip, and lmm could not tell which one this is from what the source declares about them - it may be v4.15.9 (file tsm9), the file lmm would install.", note)
+	assert.Equal(t, "3 of the source's files are named TradeSkillMaster.zip; this archive's content rules out 1 of them, and lmm could not tell which of the other 2 this is - it may be v4.15.9 (file tsm9), the file lmm would install. Enter its version to continue.", promptNote)
+	assert.Equal(t, "3 of the source's files are named TradeSkillMaster.zip; this archive's content rules out 1 of them, and lmm could not tell which of the other 2 this is - it may be v4.15.9 (file tsm9), the file lmm would install; no file ID is recorded, so future update checks compare versions only.", note)
+	assert.Equal(t, 1, strings.Count(planText, "no file ID is recorded"), "said once, not again among the warnings: %s", planText)
 	assert.Zero(t, mismatches, "ambiguous is not a mismatch")
 	assert.NotEqual(t, "Install anyway", confirm)
 	require.Eventually(t, func() bool { return tsmInstalled(t, f) != nil }, e2eTimeout, 50*time.Millisecond)
@@ -230,7 +233,7 @@ func TestE2E_UpdateFromFile_SameName_AmbiguousAsksAndSaysWhy(t *testing.T) {
 	}
 	f := newE2EFixtureWithSameNameUpdate(t, files)
 
-	var promptNote, note, confirm string
+	var promptNote, note, confirm, planText string
 	f.runInBrowser(t,
 		openTSMUpdateFromFile(f, archive),
 		chromedp.WaitVisible(`.modal [data-testid="version-prompt"]`, chromedp.ByQuery),
@@ -239,12 +242,14 @@ func TestE2E_UpdateFromFile_SameName_AmbiguousAsksAndSaysWhy(t *testing.T) {
 		clickWhenSettled(`.modal [data-action="replan-version"]`),
 		chromedp.WaitVisible(`.modal[data-kind="update_from_archive"] .plan[data-match="ambiguous"]`, chromedp.ByQuery),
 		textContent(`.modal [data-testid="archive-same-name"]`, &note),
+		textContent(`.modal .plan`, &planText),
 		textContent(`.modal [data-action="confirm"]`, &confirm),
 		clickWhenSettled(`.modal [data-action="confirm"]`),
 		waitGone(`.modal`),
 	)
 	assert.Contains(t, promptNote, "lmm could not tell which one this is")
-	assert.Equal(t, "3 of the source's files are named TradeSkillMaster.zip, and lmm could not tell which one this is from what the source declares about them - it may be v4.15.9 (file tsm9), the update the source advertised.", note)
+	assert.Equal(t, "3 of the source's files are named TradeSkillMaster.zip, and lmm could not tell which one this is from what the source declares about them - it may be v4.15.9 (file tsm9), the update the source advertised; no file ID is recorded, so future update checks compare versions only.", note)
+	assert.Equal(t, 1, strings.Count(planText, "no file ID is recorded"), "said once, not again among the warnings: %s", planText)
 	assert.NotEqual(t, "Update anyway", confirm)
 	require.Eventually(t, func() bool { return tsmInstalled(t, f).Version == "4.15.9" }, e2eTimeout, 50*time.Millisecond)
 	assert.Empty(t, tsmInstalled(t, f).FileIDs)

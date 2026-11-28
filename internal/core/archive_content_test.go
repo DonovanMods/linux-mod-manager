@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
@@ -195,17 +196,18 @@ func TestInstallFromArchive_SharedName_EqualSizesNoChecksums_IsAmbiguous(t *test
 	_, err := f.svc.PlanImportArchive(context.Background(), f.game, "default", archive, installFromFileOpts(core.ImportArchiveOptions{ExpectedFileID: "500"}))
 	var need *core.ArchiveVersionRequiredError
 	require.ErrorAs(t, err, &need)
-	assert.Contains(t, need.Error(), "3 of the source's files are named TradeSkillMaster.zip, and lmm could not tell which one this is")
+	assert.Contains(t, need.Error(), "3 of the source's files are named TradeSkillMaster.zip; this archive's content rules out 1 of them, and lmm could not tell which of the other 2 this is")
 	assert.Contains(t, need.Error(), "it may be v4.15.9")
+	assert.NotContains(t, need.Error(), "no file ID", "the consequence is the plan's, not the question's")
 
 	plan := f.plan(t, archive, core.ImportArchiveOptions{ExpectedFileID: "500", Version: "4.15.9"})
 	assert.Equal(t, core.ArchiveMatchAmbiguous, plan.Match)
 	assert.Nil(t, plan.MatchedFile)
 	assert.Len(t, plan.SameName, 3)
-	assert.Contains(t, plan.MatchNote, "could not tell which one this is")
+	assert.Equal(t, []string{"500", "499"}, refIDs(plan.Candidates), "the files the content did not rule out")
 	assert.Contains(t, plan.MatchNote, "it may be v4.15.9")
-	require.Len(t, plan.Warnings, 1)
-	assert.Contains(t, plan.Warnings[0], "no file ID is recorded")
+	assert.True(t, strings.HasSuffix(plan.MatchNote, "; no file ID is recorded, so future update checks compare versions only"))
+	assert.Empty(t, plan.Warnings, "the note says it once - no second warning")
 
 	result, err := f.apply(t, plan, core.ImportArchiveOptions{})
 	require.NoError(t, err, "ambiguous is not a mismatch")
@@ -339,8 +341,8 @@ func TestUpdateFromArchive_SharedName_NothingAdvertised_ContentMatchesNone(t *te
 	plan := f.plan(t, archive, core.UpdateFromArchiveOptions{Version: "4.16-beta"})
 	assert.Equal(t, core.ArchiveMatchNone, plan.Match)
 	assert.Contains(t, plan.MatchNote, "content matches none of them")
-	require.Len(t, plan.Warnings, 1)
-	assert.Contains(t, plan.Warnings[0], "matches none of the source's files")
+	assert.Contains(t, plan.MatchNote, "no file ID is recorded")
+	assert.Empty(t, plan.Warnings, "the note says it once - no second warning")
 }
 
 func TestUpdateFromArchive_SharedName_EqualSizesNoChecksums_IsAmbiguous(t *testing.T) {
@@ -360,10 +362,163 @@ func TestUpdateFromArchive_SharedName_EqualSizesNoChecksums_IsAmbiguous(t *testi
 	plan := f.plan(t, archive, core.UpdateFromArchiveOptions{Version: "4.15.9"})
 	assert.Equal(t, core.ArchiveMatchAmbiguous, plan.Match)
 	assert.Empty(t, plan.FileIDs)
-	require.Len(t, plan.Warnings, 1)
-	assert.Contains(t, plan.Warnings[0], "no file ID is recorded")
+	assert.Contains(t, plan.MatchNote, "no file ID is recorded")
+	assert.Empty(t, plan.Warnings, "the note says it once - no second warning")
 
 	_, err = f.svc.ApplyUpdateFromArchive(context.Background(), f.game, plan, core.UpdateFromArchiveOptions{}, nil)
 	require.NoError(t, err, "ambiguous is not a mismatch")
 	assert.Equal(t, "4.15.9", f.row(t).Version)
+}
+
+func refIDs(refs []core.ArchiveFileRef) []string {
+	var ids []string
+	for _, r := range refs {
+		ids = append(ids, r.ID)
+	}
+	return ids
+}
+
+// --- review cases: the content rules the expected file out ---
+
+// (a) The expected file's declared size contradicts the archive, and two
+// other releases tie on size: the archive is one of those, so it is not
+// the expected file - a mismatch, gated, never "it may be v4.15.9".
+func TestInstallFromArchive_SharedName_ExpectedRuledOut_OthersTie_IsAMismatch(t *testing.T) {
+	archive, size, _, _ := tsmArchive(t)
+	files := tsmFiles(size)
+	for i := range files {
+		files[i].MD5 = ""
+	}
+	tsmFile(files, "499").Size, tsmFile(files, "498").Size = size, size
+	f := tsmInstallFixture(t, files)
+
+	plan := f.plan(t, archive, core.ImportArchiveOptions{ExpectedFileID: "500", Version: "4.15.8"})
+	assert.Equal(t, core.ArchiveMatchMismatch, plan.Match)
+	assert.Nil(t, plan.MatchedFile)
+	assert.Equal(t, []string{"499", "498"}, refIDs(plan.Candidates))
+	assert.Equal(t, "TradeSkillMaster.zip is one of 2 of the source's files named TradeSkillMaster.zip that its content cannot tell apart, and none of them is v4.15.9 (file 500), the file lmm would install - it may be another flavor or loader's build", plan.MatchNote)
+	assert.NotContains(t, plan.MatchNote, "may be v4.15.9")
+
+	_, err := f.apply(t, plan, core.ImportArchiveOptions{Version: "4.15.8"})
+	var mismatch *core.ArchiveMismatchError
+	require.ErrorAs(t, err, &mismatch)
+	assert.Equal(t, []string{"499", "498"}, refIDs(mismatch.Candidates))
+}
+
+// (b) The expected file has another name; two older releases share the
+// archive's and tie: still a mismatch, as on develop.
+func TestInstallFromArchive_SharedName_ExpectedNamedOtherwise_IsAMismatch(t *testing.T) {
+	archive, size, _, _ := tsmArchive(t)
+	files := tsmFiles(size)
+	for i := range files {
+		files[i].MD5, files[i].Size = "", size
+	}
+	tsmFile(files, "500").FileName = "TradeSkillMaster-4.15.9.zip"
+	f := tsmInstallFixture(t, files)
+
+	plan := f.plan(t, archive, core.ImportArchiveOptions{ExpectedFileID: "500", Version: "4.15.8"})
+	assert.Equal(t, core.ArchiveMatchMismatch, plan.Match)
+	assert.Len(t, plan.SameName, 2)
+	assert.Equal(t, []string{"499", "498"}, refIDs(plan.Candidates))
+
+	_, err := f.apply(t, plan, core.ImportArchiveOptions{Version: "4.15.8"})
+	var mismatch *core.ArchiveMismatchError
+	require.ErrorAs(t, err, &mismatch)
+}
+
+// Identical bytes listed under several file IDs, the expected one among
+// them: the archive IS the expected file's bytes, so it is advertised.
+func TestInstallFromArchive_SharedName_IdenticalCopiesIncludingTheExpected_IsAdvertised(t *testing.T) {
+	archive, size, md5sum, _ := tsmArchive(t)
+	files := tsmFiles(size)
+	for _, id := range []string{"500", "499"} {
+		tsmFile(files, id).Size, tsmFile(files, id).MD5 = size, md5sum
+	}
+	f := tsmInstallFixture(t, files)
+
+	plan := f.plan(t, archive, core.ImportArchiveOptions{ExpectedFileID: "500"})
+	assert.Equal(t, core.ArchiveMatchAdvertised, plan.Match)
+	require.NotNil(t, plan.MatchedFile)
+	assert.Equal(t, "500", plan.MatchedFile.ID)
+	assert.Equal(t, "4.15.9", plan.Mod.Version)
+}
+
+// Identical copies, none of them expected: lmm cannot tell which of them
+// it is, and none is the expected file - a mismatch.
+func TestInstallFromArchive_SharedName_IdenticalCopiesWithoutTheExpected_IsAMismatch(t *testing.T) {
+	archive, size, md5sum, _ := tsmArchive(t)
+	files := tsmFiles(size)
+	for _, id := range []string{"499", "498"} {
+		tsmFile(files, id).Size, tsmFile(files, id).MD5 = size, md5sum
+	}
+	f := tsmInstallFixture(t, files)
+
+	plan := f.plan(t, archive, core.ImportArchiveOptions{ExpectedFileID: "500", Version: "4.15.8"})
+	assert.Equal(t, core.ArchiveMatchMismatch, plan.Match)
+	assert.Equal(t, []string{"499", "498"}, refIDs(plan.Candidates))
+}
+
+func TestUpdateFromArchive_SharedName_ExpectedRuledOut_OthersTie_IsAMismatch(t *testing.T) {
+	archive, size, _, _ := tsmArchive(t)
+	files := tsmFiles(size)
+	for i := range files {
+		files[i].MD5 = ""
+	}
+	tsmFile(files, "499").Size, tsmFile(files, "498").Size = size, size
+	f := tsmUpdateFixture(t, files)
+
+	_, err := f.svc.PlanUpdateFromArchive(context.Background(), f.game, "default", "msrc", "42", archive, core.UpdateFromArchiveOptions{})
+	var need *core.ArchiveVersionRequiredError
+	require.ErrorAs(t, err, &need)
+	assert.Contains(t, need.Error(), "none of them is v4.15.9 (file 500), the update the source advertised")
+
+	plan := f.plan(t, archive, core.UpdateFromArchiveOptions{Version: "4.15.8"})
+	assert.Equal(t, core.ArchiveMatchMismatch, plan.Match)
+	assert.Equal(t, []string{"499", "498"}, refIDs(plan.Candidates))
+	assert.NotContains(t, plan.MatchNote, "may be v4.15.9")
+	_, err = f.svc.ApplyUpdateFromArchive(context.Background(), f.game, plan, core.UpdateFromArchiveOptions{}, nil)
+	var mismatch *core.ArchiveMismatchError
+	require.ErrorAs(t, err, &mismatch)
+}
+
+func TestUpdateFromArchive_SharedName_ExpectedNamedOtherwise_IsAMismatch(t *testing.T) {
+	archive, size, _, _ := tsmArchive(t)
+	files := tsmFiles(size)
+	for i := range files {
+		files[i].MD5, files[i].Size = "", size
+	}
+	tsmFile(files, "500").FileName = "TradeSkillMaster-4.15.9.zip"
+	f := tsmUpdateFixture(t, files)
+
+	plan := f.plan(t, archive, core.UpdateFromArchiveOptions{Version: "4.15.8"})
+	assert.Equal(t, core.ArchiveMatchMismatch, plan.Match)
+	assert.Equal(t, []string{"499", "498"}, refIDs(plan.Candidates))
+	_, err := f.svc.ApplyUpdateFromArchive(context.Background(), f.game, plan, core.UpdateFromArchiveOptions{}, nil)
+	var mismatch *core.ArchiveMismatchError
+	require.ErrorAs(t, err, &mismatch)
+}
+
+func TestUpdateFromArchive_SharedName_IdenticalCopiesIncludingTheAdvertised_IsAdvertised(t *testing.T) {
+	archive, size, md5sum, _ := tsmArchive(t)
+	files := tsmFiles(size)
+	for _, id := range []string{"500", "499"} {
+		tsmFile(files, id).Size, tsmFile(files, id).MD5 = size, md5sum
+	}
+	f := tsmUpdateFixture(t, files)
+
+	plan := f.plan(t, archive, core.UpdateFromArchiveOptions{})
+	assert.Equal(t, core.ArchiveMatchAdvertised, plan.Match)
+	assert.Equal(t, []string{"500"}, plan.FileIDs)
+}
+
+// A cancelled plan stops reading the archive and says so.
+func TestUpdateFromArchive_SharedName_CancelledWhileReading(t *testing.T) {
+	archive, size, md5sum, _ := tsmArchive(t)
+	files := tsmFiles(size)
+	tsmFile(files, "500").Size, tsmFile(files, "500").MD5 = size, md5sum
+	f := tsmUpdateFixture(t, files)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := f.svc.PlanUpdateFromArchive(ctx, f.game, "default", "msrc", "42", archive, core.UpdateFromArchiveOptions{})
+	assert.ErrorIs(t, err, context.Canceled)
 }

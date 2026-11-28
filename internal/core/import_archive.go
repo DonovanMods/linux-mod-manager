@@ -258,13 +258,16 @@ type ImportArchivePlan struct {
 	// duplicate-download suffix was ignored (UpdateFromArchivePlan's rule).
 	MatchedFile     *ArchiveFileRef `json:"matched_file,omitempty"`
 	MatchNormalized bool            `json:"match_normalized,omitzero"`
-	// SameName, MatchedBy and MatchNote are UpdateFromArchivePlan's (#680):
-	// the listed files that share the archive's name when several do, what
-	// identified MatchedFile among them, and core's sentence for it -
-	// "ambiguous" is the Match for files the content cannot tell apart.
-	SameName  []ArchiveFileRef `json:"same_name,omitempty"`
-	MatchedBy string           `json:"matched_by,omitempty"`
-	MatchNote string           `json:"match_note,omitempty"`
+	// SameName, MatchedBy, Candidates and MatchNote are
+	// UpdateFromArchivePlan's (#680): the listed files that share the
+	// archive's name when several do, what identified MatchedFile among
+	// them, the ones the content could not tell apart, and core's sentence
+	// for it - "ambiguous" is the Match for files the content cannot tell
+	// apart while the expected one may be among them.
+	SameName   []ArchiveFileRef `json:"same_name,omitempty"`
+	MatchedBy  string           `json:"matched_by,omitempty"`
+	Candidates []ArchiveFileRef `json:"candidates,omitempty"`
+	MatchNote  string           `json:"match_note,omitempty"`
 	// UnmetDependencies names the dependencies of an install from a file
 	// that are not installed: installing from a file installs the one mod,
 	// so a frontend says what else to install, and by what. A dependency

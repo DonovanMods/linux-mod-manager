@@ -1,12 +1,16 @@
 package core
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestNameCandidates pins #530's name rules: exact first, then
@@ -61,32 +65,31 @@ func TestNameCandidates(t *testing.T) {
 }
 
 // TestIdentifyByContent pins #680's content rule over files that share a
-// name: a contradiction rules a file out, one checksum match wins, a size
-// match counts only when it is unique and nothing is unknown, and nothing
-// left is a different build rather than ambiguous.
+// name: a contradiction rules a file out, checksum matches are preferred,
+// a size match counts only when it is unique and nothing is unknown, and
+// the files not ruled out otherwise all survive, undecided.
 func TestIdentifyByContent(t *testing.T) {
 	d := archiveDigest{size: 100, md5: "aa", sha1: "bb", sha256: "cc"}
 	tests := []struct {
 		name      string
 		files     []domain.DownloadableFile
 		ok        bool
-		wantID    string
-		wantBy    string
-		ambiguous bool
+		survivors string
+		by        string
 	}{
-		{"one md5 match", []domain.DownloadableFile{{ID: "1", MD5: "AA", Size: 100}, {ID: "2", MD5: "zz", Size: 100}}, true, "1", MatchedByChecksum, false},
-		{"sha256 match", []domain.DownloadableFile{{ID: "1", SHA256: "cc"}, {ID: "2", SHA256: "dd"}}, true, "1", MatchedByChecksum, false},
-		{"a checksum match with a wrong size is ruled out", []domain.DownloadableFile{{ID: "1", MD5: "aa", Size: 99}, {ID: "2", Size: 100}}, true, "2", MatchedBySize, false},
-		{"one checksum right and one wrong is ruled out", []domain.DownloadableFile{{ID: "1", MD5: "aa", SHA1: "xx"}, {ID: "2", Size: 100}}, true, "2", MatchedBySize, false},
-		{"checksum preferred over size", []domain.DownloadableFile{{ID: "1", Size: 100}, {ID: "2", SHA1: "bb", Size: 100}}, true, "2", MatchedByChecksum, false},
-		{"two checksum matches", []domain.DownloadableFile{{ID: "1", MD5: "aa"}, {ID: "2", MD5: "aa"}}, true, "", "", true},
-		{"unique size", []domain.DownloadableFile{{ID: "1", Size: 100}, {ID: "2", Size: 101}}, true, "1", MatchedBySize, false},
-		{"equal sizes", []domain.DownloadableFile{{ID: "1", Size: 100}, {ID: "2", Size: 100}}, true, "", "", true},
-		{"a size match beside an unknown", []domain.DownloadableFile{{ID: "1", Size: 100}, {ID: "2"}}, true, "", "", true},
-		{"nothing declared", []domain.DownloadableFile{{ID: "1"}, {ID: "2"}}, true, "", "", true},
-		{"one unknown left is not identified by elimination", []domain.DownloadableFile{{ID: "1", Size: 5}, {ID: "2"}}, true, "", "", true},
-		{"everything contradicted is a different build", []domain.DownloadableFile{{ID: "1", Size: 5}, {ID: "2", MD5: "zz"}}, true, "", "", false},
-		{"an unreadable archive is ambiguous", []domain.DownloadableFile{{ID: "1", Size: 100}, {ID: "2", Size: 5}}, false, "", "", true},
+		{"one md5 match", []domain.DownloadableFile{{ID: "1", MD5: "AA", Size: 100}, {ID: "2", MD5: "zz", Size: 100}}, true, "1", MatchedByChecksum},
+		{"sha256 match", []domain.DownloadableFile{{ID: "1", SHA256: "cc"}, {ID: "2", SHA256: "dd"}}, true, "1", MatchedByChecksum},
+		{"a checksum match with a wrong size is ruled out", []domain.DownloadableFile{{ID: "1", MD5: "aa", Size: 99}, {ID: "2", Size: 100}}, true, "2", MatchedBySize},
+		{"one checksum right and one wrong is ruled out", []domain.DownloadableFile{{ID: "1", MD5: "aa", SHA1: "xx"}, {ID: "2", Size: 100}}, true, "2", MatchedBySize},
+		{"checksum preferred over size", []domain.DownloadableFile{{ID: "1", Size: 100}, {ID: "2", SHA1: "bb", Size: 100}}, true, "2", MatchedByChecksum},
+		{"identical copies all survive by checksum", []domain.DownloadableFile{{ID: "1", MD5: "aa"}, {ID: "2", MD5: "aa"}, {ID: "3", MD5: "zz"}}, true, "1,2", MatchedByChecksum},
+		{"unique size", []domain.DownloadableFile{{ID: "1", Size: 100}, {ID: "2", Size: 101}}, true, "1", MatchedBySize},
+		{"equal sizes", []domain.DownloadableFile{{ID: "1", Size: 100}, {ID: "2", Size: 100}, {ID: "3", Size: 7}}, true, "1,2", ""},
+		{"a size match beside an unknown", []domain.DownloadableFile{{ID: "1", Size: 100}, {ID: "2"}}, true, "1,2", ""},
+		{"nothing declared", []domain.DownloadableFile{{ID: "1"}, {ID: "2"}}, true, "1,2", ""},
+		{"one unknown left is not identified by elimination", []domain.DownloadableFile{{ID: "1", Size: 5}, {ID: "2"}}, true, "2", ""},
+		{"everything contradicted is a different build", []domain.DownloadableFile{{ID: "1", Size: 5}, {ID: "2", MD5: "zz"}}, true, "", ""},
+		{"an unreadable archive rules nothing out", []domain.DownloadableFile{{ID: "1", Size: 100}, {ID: "2", Size: 5}}, false, "1,2", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -94,18 +97,36 @@ func TestIdentifyByContent(t *testing.T) {
 			for i := range tt.files {
 				cands = append(cands, &tt.files[i])
 			}
-			got, by, ambiguous := identifyByContent(cands, d, tt.ok)
-			assert.Equal(t, tt.ambiguous, ambiguous)
-			assert.Equal(t, tt.wantBy, by)
-			if tt.wantID == "" {
-				assert.Nil(t, got)
-				return
+			got, by := identifyByContent(cands, d, tt.ok)
+			var ids []string
+			for _, f := range got {
+				ids = append(ids, f.ID)
 			}
-			if assert.NotNil(t, got) {
-				assert.Equal(t, tt.wantID, got.ID)
-			}
+			assert.Equal(t, tt.survivors, strings.Join(ids, ","))
+			assert.Equal(t, tt.by, by)
 		})
 	}
+}
+
+// TestDigestArchive_ReadsOnlyWhatIsDeclaredAndHonoursCtx: with no checksum
+// declared the archive is only stat'ed, a declared one is computed alone,
+// and a cancelled ctx stops the read.
+func TestDigestArchive_ReadsOnlyWhatIsDeclaredAndHonoursCtx(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.zip")
+	require.NoError(t, os.WriteFile(path, []byte("test"), 0o644))
+
+	d, err := digestArchive(context.Background(), path, digestNeed{})
+	require.NoError(t, err)
+	assert.Equal(t, archiveDigest{size: 4}, d)
+
+	d, err = digestArchive(context.Background(), path, digestNeed{md5: true})
+	require.NoError(t, err)
+	assert.Equal(t, archiveDigest{size: 4, md5: "098f6bcd4621d373cade4e832627b4f6"}, d)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = digestArchive(ctx, path, digestNeed{sha1: true})
+	assert.ErrorIs(t, err, context.Canceled)
 }
 
 // TestSameNameNote pins #680's sentences, so a frontend that shows
@@ -127,9 +148,13 @@ func TestSameNameNote(t *testing.T) {
 			"TradeSkillMaster.zip is the source's v4.15.8 (file 499), identified by its checksum among 2 files named TradeSkillMaster.zip - not v4.15.9 (file 500), the file lmm would install; it may be another flavor or loader's build"},
 		{"different build, expected", archiveClassification{match: ArchiveMatchMismatch, sameName: same}, false,
 			"TradeSkillMaster.zip is named like 2 of the source's files, but its content matches none of them - it is not v4.15.9 (file 500), the update the source advertised, but a different build"},
+		{"ambiguous, some ruled out", archiveClassification{match: ArchiveMatchAmbiguous, sameName: append(same, ArchiveFileRef{ID: "498", FileName: "TradeSkillMaster.zip", Version: "4.15.7"}), candidates: same}, true,
+			"3 of the source's files are named TradeSkillMaster.zip; this archive's content rules out 1 of them, and lmm could not tell which of the other 2 this is - it may be v4.15.9 (file 500), the file lmm would install"},
+		{"mismatch among others", archiveClassification{match: ArchiveMatchMismatch, sameName: same, candidates: same[1:]}, true,
+			"TradeSkillMaster.zip is one of 1 of the source's files named TradeSkillMaster.zip that its content cannot tell apart, and none of them is v4.15.9 (file 500), the file lmm would install - it may be another flavor or loader's build"},
 		{"different build, nothing expected", archiveClassification{match: ArchiveMatchNone, sameName: same}, false,
 			"TradeSkillMaster.zip is named like 2 of the source's files, but its content matches none of them, so it is a different build"},
-		{"ambiguous", archiveClassification{match: ArchiveMatchAmbiguous, sameName: same}, true,
+		{"ambiguous", archiveClassification{match: ArchiveMatchAmbiguous, sameName: same, candidates: same}, true,
 			"2 of the source's files are named TradeSkillMaster.zip, and lmm could not tell which one this is from what the source declares about them - it may be v4.15.9 (file 500), the file lmm would install"},
 	}
 	for _, tt := range tests {

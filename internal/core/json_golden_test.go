@@ -2581,7 +2581,7 @@ func TestJSONGoldens(t *testing.T) {
 		{
 			// #680: an install from a file whose name two listed files
 			// share and whose content cannot tell them apart - "ambiguous",
-			// no matched file.
+			// no matched file, both still candidates.
 			"import_archive_plan_install_ambiguous",
 			core.ImportArchivePlan{
 				Archive:      "/downloads/TradeSkillMaster.zip",
@@ -2596,8 +2596,12 @@ func TestJSONGoldens(t *testing.T) {
 					{ID: "5001", FileName: "TradeSkillMaster.zip", Version: "4.15.9"},
 					{ID: "5000", FileName: "TradeSkillMaster.zip", Version: "4.15.8"},
 				},
-				MatchNote: "2 of the source's files are named TradeSkillMaster.zip, and lmm could not tell which one this is from what the source declares about them - it may be v4.15.9 (file 5001), the file lmm would install",
-				Warnings:  []string{"lmm could not tell which of the source's 2 files named TradeSkillMaster.zip this is, so no file ID is recorded: future update checks compare versions only"},
+				Candidates: []core.ArchiveFileRef{
+					{ID: "5001", FileName: "TradeSkillMaster.zip", Version: "4.15.9"},
+					{ID: "5000", FileName: "TradeSkillMaster.zip", Version: "4.15.8"},
+				},
+				MatchNote: "2 of the source's files are named TradeSkillMaster.zip, and lmm could not tell which one this is from what the source declares about them - it may be v4.15.9 (file 5001), the file lmm would install; no file ID is recorded, so future update checks compare versions only",
+				Warnings:  []string{},
 			},
 		},
 		{

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
@@ -103,8 +104,9 @@ func TestDoInstall_FromFile_SameName_Ambiguous(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err, "ambiguous is not a mismatch: no --accept-mismatch needed")
-	assert.Contains(t, stderr, "Warning: 2 of the source's files are named TradeSkillMaster.zip, and lmm could not tell which one this is from what the source declares about them - it may be v4.15.9 (file tsm-9), the file lmm would install")
+	assert.Contains(t, stderr, "Warning: 2 of the source's files are named TradeSkillMaster.zip, and lmm could not tell which one this is from what the source declares about them - it may be v4.15.9 (file tsm-9), the file lmm would install; no file ID is recorded, so future update checks compare versions only\n")
 	assert.NotContains(t, stderr, "not the file lmm would install")
+	assert.Equal(t, 1, strings.Count(stderr, "no file ID is recorded"), "said once, not again as a second warning: %s", stderr)
 }
 
 func TestDoInstall_FromFile_SameName_ContentMatchesNone(t *testing.T) {
@@ -169,6 +171,29 @@ func TestDoUpdate_FromFile_SameName_Ambiguous(t *testing.T) {
 	})
 	assert.Contains(t, out, "Updating TradeSkillMaster 4.15.6 → 4.15.9 from TradeSkillMaster.zip")
 	assert.Contains(t, stderr, "Warning: 2 of the source's files are named TradeSkillMaster.zip, and lmm could not tell which one this is from what the source declares about them - it may be v4.15.9 (file tsm-9), the update the source advertised")
+	assert.Equal(t, 1, strings.Count(stderr, "no file ID is recorded"), "said once, not again as a second warning: %s", stderr)
+}
+
+// #680 review: the expected release ruled out by its size, two others
+// tying - one of those, not the file lmm would install: the mismatch gate.
+func TestDoInstall_FromFile_SameName_ExpectedRuledOutIsAMismatch(t *testing.T) {
+	svc, game := setupSameNameInstall(t, func(size int64, _ string) []domain.DownloadableFile {
+		files := sameNameFiles(size)
+		files = append(files, domain.DownloadableFile{ID: "tsm-7", FileName: "TradeSkillMaster.zip", Version: "4.15.7", Category: "MAIN", Size: size})
+		files[1].Size = size
+		return files
+	})
+	installVersion = "4.15.8"
+
+	var err error
+	stderr, _ := captureStderrErr(t, func() error {
+		captureStdout(t, func() error { err = doInstall(context.Background(), svc, game, nil); return nil })
+		return nil
+	})
+	var mismatch *core.ArchiveMismatchError
+	require.ErrorAs(t, err, &mismatch)
+	assert.Contains(t, stderr, "Warning: TradeSkillMaster.zip is one of 2 of the source's files named TradeSkillMaster.zip that its content cannot tell apart, and none of them is v4.15.9 (file tsm-9), the file lmm would install")
+	assert.NotContains(t, stderr, "it may be v4.15.9")
 }
 
 // #680: the version-required refusal of a name several files share carries

@@ -51,11 +51,12 @@ each file (CurseForge lists one; NexusMods lists only sizes).
 - If that's a different release from the one lmm expected (an older one,
   or a Classic build with the same name), the plan says which one, by
   version. You confirm it with **Install anyway** (or **Update anyway**,
-  `--accept-mismatch` in the terminal).
+  `--accept-mismatch` in the terminal). The same goes when lmm can tell
+  it isn't the release it expected but not which of the others it is.
 - If the site lists nothing that tells them apart (no checksums, and two
-  files of the same size), lmm says it couldn't tell which one this is
-  and asks for the version. It records no file ID, so later update checks
-  compare version numbers.
+  files of the same size), and the one lmm expected may be among them,
+  lmm says it couldn't tell which one this is and asks for the version.
+  It records no file ID, so later update checks compare version numbers.
 - If none of them matches, the plan says the file is a different build.
 
 ## A NexusMods collection on a free account

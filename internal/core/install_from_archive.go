@@ -92,9 +92,12 @@ func (s *Service) identifyInstallArchive(ctx context.Context, game *domain.Game,
 					plan.Expected.Version = domain.EffectiveInstalledVersion(srcMod.Version, []*domain.DownloadableFile{expected})
 				}
 			}
-			c := classifyArchive(files, plan.Archive, name, plan.Expected, true)
+			c, err := classifyArchive(ctx, files, plan.Archive, name, plan.Expected, true)
+			if err != nil {
+				return err
+			}
 			plan.Match, plan.MatchedFile, plan.MatchNormalized, matched = c.match, c.ref, c.normalized, c.file
-			plan.SameName, plan.MatchedBy, plan.MatchNote = c.sameName, c.matchedBy, c.note
+			plan.SameName, plan.MatchedBy, plan.Candidates, plan.MatchNote = c.sameName, c.matchedBy, c.candidates, c.note
 		}
 	}
 
@@ -109,7 +112,7 @@ func (s *Service) identifyInstallArchive(ctx context.Context, game *domain.Game,
 	// A mismatch is not repeated here: Match/Expected/MatchedFile state it,
 	// and each frontend words it beside its own way to proceed.
 	if plan.Match != ArchiveMatchMismatch && fileID == "" {
-		warn("%s", noFileIDWarning(name, plan.Match, plan.SameName))
+		noFileID(&plan.MatchNote, name, warn)
 	}
 	// The ingest caches straight under the resolved version, so there is no
 	// enrichment rename to make - and whether that entry already exists is
@@ -140,7 +143,7 @@ func (p *ImportArchivePlan) MismatchError() *ArchiveMismatchError {
 		return nil
 	}
 	return &ArchiveMismatchError{ArchiveName: filepath.Base(p.Archive), Advertised: *p.Expected, Matched: p.MatchedFile, Install: true,
-		SameName: p.SameName, MatchedBy: p.MatchedBy}
+		SameName: p.SameName, MatchedBy: p.MatchedBy, Candidates: p.Candidates}
 }
 
 // expectedInstallFile is the file an install of this mod would download:
