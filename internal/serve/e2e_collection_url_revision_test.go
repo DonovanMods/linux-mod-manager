@@ -104,7 +104,7 @@ func TestE2E_UpdatesCard_AURLCollectionsNewVersion(t *testing.T) {
 func TestAPIUpdates_AURLCollectionsRevision(t *testing.T) {
 	_, _, baseURL, conditional := newURLRevisionService(t)
 
-	resp, err := http.Get(baseURL + "/api/v1/updates?game=g1&profile=shared")
+	resp, err := e2eClient(t).Get(baseURL + "/api/v1/updates?game=g1&profile=shared")
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusOK, resp.StatusCode)

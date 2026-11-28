@@ -62,7 +62,7 @@ func startE2EServerWithGatedToggle(t *testing.T, svc *core.Service, pass int64) 
 	require.NoError(t, err)
 
 	proxy := &httputil.ReverseProxy{
-		Transport: e2eProxyTransport(t),
+		Transport: e2eTransport(t),
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(backendURL)
 			r.Out.Host = backendURL.Host

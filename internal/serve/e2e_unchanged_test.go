@@ -101,11 +101,12 @@ func TestE2E_UnchangedModsAreSaidOnTheUpdatesLineAndTheHealthCard(t *testing.T) 
 func TestAPIHealth_RefreshAsksEveryModsSourceAgain(t *testing.T) {
 	svc, game, inner := newUnchangedFixture(t)
 	baseURL := startE2EServer(t, svc)
+	client := e2eClient(t) // #681: never http.DefaultClient; see e2eClient
 	get := func(query string) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/api/v1/health?game="+game.ID+"&profile=default"+query, nil)
 		require.NoError(t, err)
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := client.Do(req)
 		require.NoError(t, err)
 		_ = resp.Body.Close()
 		require.Equal(t, http.StatusOK, resp.StatusCode)
