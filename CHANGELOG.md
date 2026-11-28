@@ -1515,6 +1515,15 @@ conflicts`, `lmm mod files`, snapshots, and a profile override on such a
 
 ### Fixed
 
+- **A lone Mission Control card keeps the full width beside a quiet line
+  (#682).** After you skipped one of two updates, the Updates card holding
+  the other shrank to about a quarter of the width, cut the mod's name to
+  "A…" and wrapped its buttons onto three lines. Any of the quiet lines
+  under the cards did this: skipped updates, known conflicts, the
+  unchanged line and the collection note. They now sit under the cards
+  instead of inside the cards' grid, so a lone card spans the row again
+  and two to four cards share it as before.
+
 - **The web UI's server tests no longer flake on shutdown (#681,
   test-only).** `TestAPIHealth_RefreshAsksEveryModsSourceAgain` failed
   about one run in 25 under `-race` with "shutting down: context deadline

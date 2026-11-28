@@ -218,95 +218,128 @@ export function AttentionCards({
     Boolean(revision?.available) ||
     Boolean(errors.updates);
 
+  const healthCardShown =
+    findings.length > 0 || Boolean(errors.health) || healthDeferred;
+  const profileCardShown =
+    notInstalled > 0 ||
+    notListed > 0 ||
+    driftTotal > 0 ||
+    listedOff.length > 0 ||
+    finish.left > 0;
+  const conflictsCardShown =
+    conflictRows.length > 0 || Boolean(errors.conflicts);
+  const anyCard =
+    updatesCardShown ||
+    healthCardShown ||
+    profileCardShown ||
+    conflictsCardShown;
+  // Issue 682: the quiet one-liners sit after the cards' grid, not in it. As
+  // full-row grid items they kept every auto-fit track alive, so a lone card
+  // beside one got a single track - a quarter of the width at 1080p.
+  const quietCollection = !updatesCardShown && collectionLine;
+  const quietUnchanged = !updatesCardShown && unchanged > 0;
+  const anyQuiet =
+    knownConflictRows.length > 0 ||
+    quietCollection ||
+    quietUnchanged ||
+    skippedRows.length > 0;
+
   return html`
     <section class="attention-cards">
       ${
-        updatesCardShown &&
-        html`<${UpdatesCard}
-          state=${state}
-          rows=${updateRows}
-          missing=${missingRows}
-          gone=${goneRows}
-          authRequired=${authRequired}
-          autoUpdate=${autoUpdate}
-          autoRelink=${autoRelink}
-          restored=${restored}
-          skips=${skips}
-          revision=${revision}
-          unchanged=${unchanged}
-          profile=${updates?.profile}
-          error=${errors.updates}
-          onRetry=${actions.reloadUpdates}
-          onRefresh=${actions.refreshUpdates}
-          actions=${actions}
-        />`
+        anyCard &&
+        html`<div class="attention-cards__grid">
+          ${
+            updatesCardShown &&
+            html`<${UpdatesCard}
+              state=${state}
+              rows=${updateRows}
+              missing=${missingRows}
+              gone=${goneRows}
+              authRequired=${authRequired}
+              autoUpdate=${autoUpdate}
+              autoRelink=${autoRelink}
+              restored=${restored}
+              skips=${skips}
+              revision=${revision}
+              unchanged=${unchanged}
+              profile=${updates?.profile}
+              error=${errors.updates}
+              onRetry=${actions.reloadUpdates}
+              onRefresh=${actions.refreshUpdates}
+              actions=${actions}
+            />`
+          }
+          ${
+            healthCardShown &&
+            html`<${HealthCard}
+              state=${state}
+              findings=${findings}
+              result=${health?.result}
+              relinked=${relinked}
+              error=${errors.health}
+              onReverify=${actions.reloadHealth}
+              actions=${actions}
+            />`
+          }
+          ${
+            profileCardShown &&
+            html`<${ProfileCard}
+              state=${state}
+              finish=${finish}
+              driftTotal=${driftTotal}
+              notInstalled=${notInstalled}
+              notListed=${notListed}
+              listedOff=${listedOff}
+              drift=${drift}
+              active=${active}
+              actions=${actions}
+            />`
+          }
+          ${
+            conflictsCardShown &&
+            html`<${ConflictsCard}
+              state=${state}
+              rows=${conflictRows}
+              error=${errors.conflicts}
+              onRetry=${actions.reloadConflicts}
+              actions=${actions}
+            />`
+          }
+        </div>`
       }
       ${
-        (findings.length > 0 || errors.health || healthDeferred) &&
-        html`<${HealthCard}
-          state=${state}
-          findings=${findings}
-          result=${health?.result}
-          relinked=${relinked}
-          error=${errors.health}
-          onReverify=${actions.reloadHealth}
-          actions=${actions}
-        />`
-      }
-      ${
-        (notInstalled > 0 ||
-          notListed > 0 ||
-          driftTotal > 0 ||
-          listedOff.length > 0 ||
-          finish.left > 0) &&
-        html`<${ProfileCard}
-          state=${state}
-          finish=${finish}
-          driftTotal=${driftTotal}
-          notInstalled=${notInstalled}
-          notListed=${notListed}
-          listedOff=${listedOff}
-          drift=${drift}
-          active=${active}
-          actions=${actions}
-        />`
-      }
-      ${
-        (conflictRows.length > 0 || errors.conflicts) &&
-        html`<${ConflictsCard}
-          state=${state}
-          rows=${conflictRows}
-          error=${errors.conflicts}
-          onRetry=${actions.reloadConflicts}
-          actions=${actions}
-        />`
-      }
-      ${
-        knownConflictRows.length > 0 &&
-        html`<${KnownConflicts} rows=${knownConflictRows} actions=${actions} />`
-      }
-      ${
-        !updatesCardShown &&
-        collectionLine &&
-        html`<${CollectionLockNote}
-          skips=${skips}
-          revision=${revision}
-          profile=${updates?.profile}
-          state=${state}
-          actions=${actions}
-          quiet
-        />`
-      }
-      ${
-        !updatesCardShown &&
-        unchanged > 0 &&
-        html`<p class="skipped-updates" data-testid="updates-unchanged">
-          ${`${unchangedSummary(unchanged)}. Check for updates asks about every mod.`}
-        </p>`
-      }
-      ${
-        skippedRows.length > 0 &&
-        html`<${SkippedUpdates} rows=${skippedRows} actions=${actions} />`
+        anyQuiet &&
+        html`<div class="attention-cards__quiet">
+          ${
+            knownConflictRows.length > 0 &&
+            html`<${KnownConflicts}
+              rows=${knownConflictRows}
+              actions=${actions}
+            />`
+          }
+          ${
+            quietCollection &&
+            html`<${CollectionLockNote}
+              skips=${skips}
+              revision=${revision}
+              profile=${updates?.profile}
+              state=${state}
+              actions=${actions}
+              quiet
+            />`
+          }
+          ${
+            quietUnchanged &&
+            html`<p class="skipped-updates" data-testid="updates-unchanged">
+              ${`${unchangedSummary(unchanged)}. Check for updates asks about every mod.`}
+            </p>`
+          }
+          ${
+            skippedRows.length > 0 &&
+            html`<${SkippedUpdates} rows=${skippedRows} actions=${actions} />`
+          }
+        </div>`
       }
     </section>
   `;
@@ -338,8 +371,8 @@ function skippedLabel(u) {
 
 /** SkippedUpdates is issue 542's quiet line: "N skipped updates", each
  * named with the version it holds back and an Unskip. It is not a card -
- * nothing here needs attention - so it spans the grid under them, collapsed
- * until opened. */
+ * nothing here needs attention - so it sits under them, after their grid
+ * (issue 682), collapsed until opened. */
 function SkippedUpdates({ rows, actions }) {
   return html`
     <details class="skipped-updates" data-testid="skipped-updates">
@@ -2011,8 +2044,8 @@ async function runConflictMark(actions, what, call) {
 
 /** KnownConflicts is issue 668's quiet line: "N known conflicts", each named
  * with its contenders and path and an Unmark. Not a card - a conflict marked
- * as intended needs nothing - so it spans the grid under them, collapsed
- * until opened. */
+ * as intended needs nothing - so it sits under them, after their grid
+ * (issue 682), collapsed until opened. */
 function KnownConflicts({ rows, actions }) {
   return html`
     <details class="known-conflicts" data-testid="known-conflicts">
