@@ -220,7 +220,9 @@ func (n *NexusMods) GetModFiles(ctx context.Context, mod *domain.Mod) ([]domain.
 
 	files := make([]domain.DownloadableFile, len(fileList.Files))
 	for i, f := range fileList.Files {
-		size := f.Size
+		// size_in_bytes is the size; the legacy "size" is in KB (it equals
+		// size_kb), so without size_in_bytes the size is unknown (#680).
+		var size int64
 		if f.SizeInBytes != nil {
 			size = *f.SizeInBytes
 		}

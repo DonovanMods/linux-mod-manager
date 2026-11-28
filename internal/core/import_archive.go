@@ -248,7 +248,8 @@ type ImportArchivePlan struct {
 	// file ID are adopted; "mismatch", it is another listed file or a name
 	// the source does not list, and Apply refuses it unless AcceptMismatch;
 	// "listed"/"none" when no file is expected (the listing failed, or the
-	// expected file is no longer listed).
+	// expected file is no longer listed); "ambiguous" when several listed
+	// files share the name and its content cannot tell which (#680).
 	Match ArchiveMatch `json:"match,omitempty"`
 	// Expected is the file the install would download, or nil.
 	Expected *ArchiveFileRef `json:"expected,omitempty"`
@@ -257,6 +258,16 @@ type ImportArchivePlan struct {
 	// duplicate-download suffix was ignored (UpdateFromArchivePlan's rule).
 	MatchedFile     *ArchiveFileRef `json:"matched_file,omitempty"`
 	MatchNormalized bool            `json:"match_normalized,omitzero"`
+	// SameName, MatchedBy, Candidates and MatchNote are
+	// UpdateFromArchivePlan's (#680): the listed files that share the
+	// archive's name when several do, what identified MatchedFile among
+	// them, the ones the content could not tell apart, and core's sentence
+	// for it - "ambiguous" is the Match for files the content cannot tell
+	// apart while the expected one may be among them.
+	SameName   []ArchiveFileRef `json:"same_name,omitempty"`
+	MatchedBy  string           `json:"matched_by,omitempty"`
+	Candidates []ArchiveFileRef `json:"candidates,omitempty"`
+	MatchNote  string           `json:"match_note,omitempty"`
 	// UnmetDependencies names the dependencies of an install from a file
 	// that are not installed: installing from a file installs the one mod,
 	// so a frontend says what else to install, and by what. A dependency
@@ -680,10 +691,8 @@ func (s *Service) ApplyImportArchive(ctx context.Context, game *domain.Game, pro
 	// #535: an install from a file that is not the file the install would
 	// download is the user's decision (Ruling 1), refused before anything is
 	// written.
-	if plan.Match == ArchiveMatchMismatch && !opts.AcceptMismatch {
-		return &ImportArchiveResult{}, &ArchiveMismatchError{
-			ArchiveName: filepath.Base(plan.Archive), Advertised: *plan.Expected, Matched: plan.MatchedFile, Install: true,
-		}
+	if e := plan.MismatchError(); e != nil && !opts.AcceptMismatch {
+		return &ImportArchiveResult{}, e
 	}
 
 	result, err := s.applyImportArchive(ctx, game, profileName, plan, opts, sink)

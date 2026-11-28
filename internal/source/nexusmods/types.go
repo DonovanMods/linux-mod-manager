@@ -39,7 +39,7 @@ type FileData struct {
 	CategoryID      int       `json:"category_id"`
 	CategoryName    string    `json:"category_name"`
 	IsPrimary       bool      `json:"is_primary"`
-	Size            int64     `json:"size"`
+	Size            int64     `json:"size"` // in KB, like SizeKB - not bytes
 	SizeKB          int64     `json:"size_kb"`
 	SizeInBytes     *int64    `json:"size_in_bytes"`
 	UploadedTime    time.Time `json:"uploaded_time"`

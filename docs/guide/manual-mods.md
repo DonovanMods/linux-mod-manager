@@ -39,6 +39,26 @@ lmm install --id 12345 -s curseforge --file 67890 --from-file ~/Downloads/SomeMo
 lmm update 12345 --from-file ~/Downloads/SomeMod-2.1.zip
 ```
 
+### Several files with the same name
+
+Some mods give every release the same file name: TradeSkillMaster calls
+each one `TradeSkillMaster.zip`. lmm then tells the releases apart by
+what's in the file: its exact size, and the checksum the site lists for
+each file (CurseForge lists one; NexusMods lists only sizes).
+
+- If exactly one of the site's files matches, lmm knows which release you
+  have and doesn't ask for its version.
+- If that's a different release from the one lmm expected (an older one,
+  or a Classic build with the same name), the plan says which one, by
+  version. You confirm it with **Install anyway** (or **Update anyway**,
+  `--accept-mismatch` in the terminal). The same goes when lmm can tell
+  it isn't the release it expected but not which of the others it is.
+- If the site lists nothing that tells them apart (no checksums, and two
+  files of the same size), and the one lmm expected may be among them,
+  lmm says it couldn't tell which one this is and asks for the version.
+  It records no file ID, so later update checks compare version numbers.
+- If none of them matches, the plan says the file is a different build.
+
 ## A NexusMods collection on a free account
 
 A free NexusMods account can [import a collection](profiles.md#importing-a-nexusmods-collection),

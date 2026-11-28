@@ -2553,6 +2553,58 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #680: a name three listed files share, told apart by the
+			// archive's checksum - same_name, matched_by and match_note are
+			// present only then.
+			"update_from_archive_plan_same_name",
+			core.UpdateFromArchivePlan{
+				Archive:     "/downloads/TradeSkillMaster.zip",
+				ArchiveName: "TradeSkillMaster.zip",
+				Mod: domain.InstalledMod{
+					Mod:         domain.Mod{ID: "42", SourceID: "curseforge", Name: "TradeSkillMaster", Version: "4.15.6", GameID: "wow", UpdatedAt: fixedTime},
+					ProfileName: "default", InstalledAt: fixedTime, UpdatePolicy: domain.UpdateNotify,
+				},
+				FromVersion: "4.15.6", ToVersion: "4.15.9", FileIDs: []string{"5001"},
+				Match:       core.ArchiveMatchAdvertised,
+				MatchedFile: &core.ArchiveFileRef{ID: "5001", FileName: "TradeSkillMaster.zip", Version: "4.15.9"},
+				SameName: []core.ArchiveFileRef{
+					{ID: "5001", FileName: "TradeSkillMaster.zip", Version: "4.15.9"},
+					{ID: "5000", FileName: "TradeSkillMaster.zip", Version: "4.15.8"},
+					{ID: "4999", FileName: "TradeSkillMaster.zip", Version: "4.15.7"},
+				},
+				MatchedBy:  core.MatchedByChecksum,
+				MatchNote:  "3 of the source's files are named TradeSkillMaster.zip, and this archive's checksum identifies it as v4.15.9 (file 5001), the update the source advertised",
+				Advertised: &core.ArchiveFileRef{ID: "5001", FileName: "TradeSkillMaster.zip", Version: "4.15.9"},
+				Files:      []string{"TradeSkillMaster/TradeSkillMaster.lua"}, Hooks: []string{}, Warnings: []string{},
+			},
+		},
+		{
+			// #680: an install from a file whose name two listed files
+			// share and whose content cannot tell them apart - "ambiguous",
+			// no matched file, both still candidates.
+			"import_archive_plan_install_ambiguous",
+			core.ImportArchivePlan{
+				Archive:      "/downloads/TradeSkillMaster.zip",
+				Mod:          jsonGoldenMod,
+				LinkedSource: "curseforge",
+				Files:        []string{"TradeSkillMaster/TradeSkillMaster.lua"},
+				Conflicts:    []core.Conflict{},
+				Hooks:        []string{},
+				Match:        core.ArchiveMatchAmbiguous,
+				Expected:     &core.ArchiveFileRef{ID: "5001", FileName: "TradeSkillMaster.zip", Version: "4.15.9"},
+				SameName: []core.ArchiveFileRef{
+					{ID: "5001", FileName: "TradeSkillMaster.zip", Version: "4.15.9"},
+					{ID: "5000", FileName: "TradeSkillMaster.zip", Version: "4.15.8"},
+				},
+				Candidates: []core.ArchiveFileRef{
+					{ID: "5001", FileName: "TradeSkillMaster.zip", Version: "4.15.9"},
+					{ID: "5000", FileName: "TradeSkillMaster.zip", Version: "4.15.8"},
+				},
+				MatchNote: "2 of the source's files are named TradeSkillMaster.zip, and lmm could not tell which one this is from what the source declares about them - it may be v4.15.9 (file 5001), the file lmm would install; no file ID is recorded, so future update checks compare versions only",
+				Warnings:  []string{},
+			},
+		},
+		{
 			// #530: ArchiveFileRef alone - the advertised/matched file
 			// reference both the plan and ArchiveMismatchError's details
 			// carry. Version is omitempty: a source with no file labels.

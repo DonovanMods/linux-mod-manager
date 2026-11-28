@@ -1515,6 +1515,45 @@ conflicts`, `lmm mod files`, snapshots, and a profile override on such a
 
 ### Fixed
 
+- **A file many releases share a name with is identified by its content
+  (#680).** TradeSkillMaster names every release `TradeSkillMaster.zip`, so
+  installing it from a downloaded file asked for the version and then
+  warned that `TradeSkillMaster.zip` was "not the file lmm tried to download
+  (TradeSkillMaster.zip)". When several of the source's files share the
+  archive's name, install from a file and update from a file (`lmm install
+--from-file`, `lmm update --from-file`, and both in the web UI) now
+  compare the archive's exact size and checksums with what the source
+  declares for each of them. Exactly one match is that file: its version
+  and file ID are recorded and no version is asked. The expected file is
+  `advertised` as before; another release (an older one, or a Classic build
+  of the same name) is still a mismatch you confirm with "Install anyway" /
+  `--accept-mismatch`, and the warning names both by version. Identical
+  bytes listed under several file IDs count as the expected file when it
+  is one of them. Several matches, or nothing to compare, is a new
+  `ambiguous` match while the expected file is still among them (or
+  nothing is expected): the plan says lmm could not tell which file it is
+  (and that it may be the expected one), asks for the version, records no
+  file ID, says so once rather than in a second warning, and needs no
+  confirmation of a mismatch. When the content has ruled the expected
+  file out, the archive is one of the others: a mismatch again, worded as
+  such. Content that matches none of them is said to be a different
+  build. A checksum match is preferred; a size counts only when one file
+  alone has it. The archive is read only for checksums a listed file
+  declares, and a cancelled plan stops reading it. Source files carry two
+  more declared checksums, additive `md5` and `sha1` fields, which
+  CurseForge fills from its file hashes (NexusMods' file lists declare
+  sizes, not checksums). The plans gain additive `same_name`,
+  `matched_by`, `candidates` and `match_note` fields; the mismatch and
+  version-required errors' `--json` details gain `same_name` (and
+  `matched_by` and `candidates`, or `note`).
+
+- **A NexusMods file without a byte size no longer reports its size in KB
+  as bytes (#680).** NexusMods' file list gives `size_in_bytes`, and also
+  a legacy `size` that is in kilobytes (it always equals `size_kb`). When
+  `size_in_bytes` was missing, lmm took `size` as bytes, which is 1,024
+  times too small; the size is now unknown instead, so nothing compares a
+  download or an archive against a wrong number.
+
 - **A verify of a large profile is fast again, and says what it is doing
   (#677).** Checking the files a profile deployed looked up each path's
   records with a query the database could answer only by reading every
