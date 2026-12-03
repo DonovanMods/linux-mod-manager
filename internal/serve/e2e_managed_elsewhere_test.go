@@ -35,6 +35,9 @@ func TestE2E_ManagedElsewhere_RowMenuMarksTheRowAndUndoes(t *testing.T) {
 		openBetaMenu,
 		clickWhenSettled(`.row-menu [data-action="managed-elsewhere"]`),
 		chromedp.WaitVisible(`.modal[data-kind="managed-elsewhere"] input[name="managed-by"]`, chromedp.ByQuery),
+		// The modal focuses its panel once mounted; typing before that
+		// would lose the keys after the first to the panel.
+		pollUntil(`document.activeElement?.matches('.modal[data-kind="managed-elsewhere"]') === true`),
 		chromedp.SendKeys(`.modal[data-kind="managed-elsewhere"] input[name="managed-by"]`, "Mod Updater", chromedp.ByQuery),
 		clickWhenSettled(`.modal [data-action="confirm-managed-elsewhere"]`),
 		waitGone(`.modal`),

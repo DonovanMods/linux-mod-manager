@@ -88,7 +88,11 @@ export function ManagedElsewhereModal({ modal, actions }) {
         checks skip it, and verify only checks that its files are there.
         Conflict detection still knows its paths.
       </p>
-      <form id="managed-elsewhere-form" onSubmit=${submit}>
+      <form
+        id="managed-elsewhere-form"
+        class="form-section"
+        onSubmit=${submit}
+      >
         <label class="form-field">
           Program (optional)
           <input
