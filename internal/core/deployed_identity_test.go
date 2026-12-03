@@ -235,7 +235,7 @@ func TestDeployedIdentity_AnUnfingerprintedRowIsJudgedByTheCachedCopy(t *testing
 
 			if tc.kept {
 				assert.Equal(t, "edited before v18", readLive(t, f.kPath()))
-				assert.Equal(t, []string{"Mod k: 1 of its files was replaced or changed outside lmm (by you or another program, such as a mod's own updater), so lmm left it in place: Data/k.esp"}, result.Warnings)
+				assert.Equal(t, []string{"Mod k: 1 of its files was replaced or changed outside lmm (by you or another program, such as an addon's own updater), so lmm left it in place: Data/k.esp"}, result.Warnings)
 				return
 			}
 			assert.NoFileExists(t, f.kPath())

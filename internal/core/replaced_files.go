@@ -1,6 +1,6 @@
 // Package core: replaced_files.go groups the deployed files lmm judges no
 // longer its own - replaced or changed outside lmm, by the user or by another
-// program such as a mod's own updater (#683) - per mod, so a verify, a plan
+// program such as an addon's own updater (#683) - per mod, so a verify, a plan
 // and a flow's result each say "756 of TradeSkillMaster's files" once
 // instead of 756 times.
 //
@@ -26,7 +26,7 @@ import (
 
 // replacedOutside is how lmm says who replaced a file it deployed: it does
 // not know, so it does not say the user did (#683).
-const replacedOutside = "outside lmm (by you or another program, such as a mod's own updater)"
+const replacedOutside = "outside lmm (by you or another program, such as an addon's own updater)"
 
 // ReplacedFiles is one mod's deployed files that lmm judges no longer its
 // own (#683): a link replaced with a regular file, or a copy whose content

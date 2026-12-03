@@ -16,7 +16,7 @@
           "path": "Interface/AddOns/TradeSkillMaster/TradeSkillMaster.toc"
         }
       ],
-      "note": "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as a mod's own updater), and will be kept; the game will not get v4.15.11 until they are restored (`lmm mod restore 26886 -s curseforge`)"
+      "note": "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as an addon's own updater), and will be kept; the game will not get v4.15.11 until they are restored (`lmm mod restore 26886 -s curseforge`)"
     }
   ],
   "no_changes": false

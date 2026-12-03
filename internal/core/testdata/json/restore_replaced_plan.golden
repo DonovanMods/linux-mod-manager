@@ -38,5 +38,5 @@
       "reason": "a directory is there now; lmm never removes a directory - move it aside, then restore again"
     }
   ],
-  "note": "Restore overwrites 2 files of TradeSkillMaster that were replaced outside lmm (by you or another program, such as a mod's own updater) with the mod's own v4.15.11. What is there now is lost."
+  "note": "Restore overwrites 2 files of TradeSkillMaster that were replaced outside lmm (by you or another program, such as an addon's own updater) with the mod's own v4.15.11. What is there now is lost."
 }

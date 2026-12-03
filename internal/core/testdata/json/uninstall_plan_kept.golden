@@ -32,7 +32,7 @@
     {
       "path": "Interface/AddOns/TradeSkillMaster/App/API.lua",
       "reason": "user_file",
-      "note": "lmm's link was replaced outside lmm (by you or another program, such as a mod's own updater)"
+      "note": "lmm's link was replaced outside lmm (by you or another program, such as an addon's own updater)"
     }
   ]
 }

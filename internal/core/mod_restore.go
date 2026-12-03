@@ -157,16 +157,16 @@ func (s *Service) PlanRestoreReplaced(ctx context.Context, game *domain.Game, pr
 		}
 	}
 	if n := len(plan.Restore); n > 0 {
-		files := "files"
+		files, were := "files", "were"
 		if n == 1 {
-			files = "file"
+			files, were = "file", "was"
 		}
 		version := ""
 		if mod.Version != "" {
 			version = " v" + strings.TrimPrefix(cmp.Or(mod.DisplayVersion, mod.Version), "v")
 		}
-		plan.Note = fmt.Sprintf("Restore overwrites %d %s of %s that were replaced %s with the mod's own%s. What is there now is lost.",
-			n, files, mod.Name, replacedOutside, version)
+		plan.Note = fmt.Sprintf("Restore overwrites %d %s of %s that %s replaced %s with the mod's own%s. What is there now is lost.",
+			n, files, mod.Name, were, replacedOutside, version)
 	}
 	return plan, nil
 }

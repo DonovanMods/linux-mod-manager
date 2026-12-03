@@ -30,5 +30,5 @@
       "path": "a.esp"
     }
   ],
-  "note": "Restore overwrites 1 file of Mod A that were replaced outside lmm (by you or another program, such as a mod's own updater) with the mod's own v1.0. What is there now is lost."
+  "note": "Restore overwrites 1 file of Mod A that was replaced outside lmm (by you or another program, such as an addon's own updater) with the mod's own v1.0. What is there now is lost."
 }

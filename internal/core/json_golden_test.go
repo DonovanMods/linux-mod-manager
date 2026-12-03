@@ -195,7 +195,7 @@ func sampleReplacedFiles() []core.ReplacedFiles {
 			{Path: "Interface/AddOns/TradeSkillMaster/App/API.lua"},
 			{Path: "Interface/AddOns/TradeSkillMaster/TradeSkillMaster.toc"},
 		},
-		Note: "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as a mod's own updater), and will be kept; the game will not get v4.15.11 until they are restored (`lmm mod restore 26886 -s curseforge`)",
+		Note: "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as an addon's own updater), and will be kept; the game will not get v4.15.11 until they are restored (`lmm mod restore 26886 -s curseforge`)",
 	}}
 }
 
@@ -814,7 +814,7 @@ func TestJSONGoldens(t *testing.T) {
 			core.VerifyFinding{
 				ModID: "26886", ModName: "TradeSkillMaster", SourceID: "curseforge",
 				Status:        core.VerifyStatusDeployedModified,
-				Note:          "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as a mod's own updater), so lmm leaves them in place: Interface/AddOns/TradeSkillMaster/App/API.lua, Interface/AddOns/TradeSkillMaster/TradeSkillMaster.toc",
+				Note:          "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as an addon's own updater), so lmm leaves them in place: Interface/AddOns/TradeSkillMaster/App/API.lua, Interface/AddOns/TradeSkillMaster/TradeSkillMaster.toc",
 				FixableReason: "--fix never writes over files lmm did not put there - `lmm mod restore 26886 -s curseforge` puts lmm's back, after asking",
 				Paths:         sampleReplacedFiles()[0].Paths,
 				Restorable:    true,
@@ -837,7 +837,7 @@ func TestJSONGoldens(t *testing.T) {
 				Hooks: []string{},
 				Kept: []core.PurgeKeptPath{{
 					Path: "Interface/AddOns/TradeSkillMaster/App/API.lua", Reason: core.PurgeKeptUserFile,
-					Note: "lmm's link was replaced outside lmm (by you or another program, such as a mod's own updater)",
+					Note: "lmm's link was replaced outside lmm (by you or another program, such as an addon's own updater)",
 				}},
 			},
 		},
@@ -849,7 +849,7 @@ func TestJSONGoldens(t *testing.T) {
 				Mod:     domain.InstalledMod{Mod: domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", Version: "4.15.11"}, Enabled: true, Deployed: true},
 				Restore: sampleReplacedFiles()[0].Paths,
 				Skipped: []core.RestoreSkippedPath{{ReplacedPath: core.ReplacedPath{Path: "Interface/AddOns/TradeSkillMaster/Locale"}, Reason: "a directory is there now; lmm never removes a directory - move it aside, then restore again"}},
-				Note:    "Restore overwrites 2 files of TradeSkillMaster that were replaced outside lmm (by you or another program, such as a mod's own updater) with the mod's own v4.15.11. What is there now is lost.",
+				Note:    "Restore overwrites 2 files of TradeSkillMaster that were replaced outside lmm (by you or another program, such as an addon's own updater) with the mod's own v4.15.11. What is there now is lost.",
 			},
 		},
 		{

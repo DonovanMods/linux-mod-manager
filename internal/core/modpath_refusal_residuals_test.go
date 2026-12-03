@@ -110,7 +110,7 @@ func TestModPathRefusal_ALinkReplacedByAUserFileIsClearable(t *testing.T) {
 		plan := f.purgePlan(t, "alt")
 
 		assert.Empty(t, plan.Remove)
-		assert.Equal(t, []core.PurgeKeptPath{{Path: "Data/b.esp", Reason: core.PurgeKeptUserFile, Note: "lmm's link was replaced outside lmm (by you or another program, such as a mod's own updater)"}}, plan.Kept)
+		assert.Equal(t, []core.PurgeKeptPath{{Path: "Data/b.esp", Reason: core.PurgeKeptUserFile, Note: "lmm's link was replaced outside lmm (by you or another program, such as an addon's own updater)"}}, plan.Kept)
 	})
 }
 
