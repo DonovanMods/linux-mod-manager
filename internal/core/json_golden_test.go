@@ -4005,6 +4005,37 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #684: `lmm mod set-managed --json` / POST .../managed-elsewhere.
+			"managed_elsewhere_result",
+			core.ManagedElsewhereResult{
+				ModSettingResult: core.ModSettingResult{
+					Mod: domain.InstalledMod{
+						Mod:         domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", Version: "4.15.9", GameID: "wow"},
+						ProfileName: "default", InstalledAt: fixedTime, UpdatePolicy: domain.UpdateNotify,
+						Enabled: true, Deployed: true, External: true, ManagedElsewhere: true, ManagedBy: "TSM app",
+					},
+					UpdatePolicy: domain.UpdateNotify,
+				},
+				FilesSetAside: 756,
+				Notes:         []string{"Warning: could not record the profile's enabled state: permission denied"},
+			},
+		},
+		{
+			// #684: `lmm mod set-managed --unset --json`.
+			"managed_elsewhere_result_cleared",
+			core.ManagedElsewhereResult{
+				ModSettingResult: core.ModSettingResult{
+					Mod: domain.InstalledMod{
+						Mod:         domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", Version: "4.15.9", GameID: "wow"},
+						ProfileName: "default", InstalledAt: fixedTime, UpdatePolicy: domain.UpdateNotify,
+						Enabled: true, Deployed: true,
+					},
+					UpdatePolicy: domain.UpdateNotify,
+				},
+				FilesReturned: 756,
+			},
+		},
+		{
 			"mod_file_entry",
 			core.ModFileEntry{Path: "Data/Sample.esp", Size: 1234, Deployed: true},
 		},

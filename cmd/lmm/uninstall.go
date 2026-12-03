@@ -131,7 +131,7 @@ func doUninstall(ctx context.Context, service *core.Service, game *domain.Game, 
 	if plan.External {
 		fmt.Printf("✓ Stopped tracking: %s\n", plan.Mod.Name)
 		fmt.Printf("  Removed from profile: %s\n", profileName)
-		fmt.Printf("  %s\n", core.UninstallExternalNote)
+		fmt.Printf("  %s\n", core.UninstallExternalNoteFor(&plan.Mod))
 		return nil
 	}
 
@@ -234,7 +234,7 @@ func renderUninstallPlan(plan *core.UninstallPlan, profileName string) {
 		// invite the reader to conclude the wrong thing about what
 		// "uninstall" is about to do. Say what it really does instead, and
 		// name where the item stays.
-		fmt.Printf("  %s\n", core.UninstallExternalNote)
+		fmt.Printf("  %s\n", core.UninstallExternalNoteFor(&plan.Mod))
 		if plan.Mod.ExternalPath != "" {
 			fmt.Printf("  Location: %s\n", plan.Mod.ExternalPath)
 		}

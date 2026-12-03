@@ -132,6 +132,7 @@ func (d *DB) migrations() []func(context.Context, migrationExec) error {
 		migrateV29,
 		migrateV30,
 		migrateV31,
+		migrateV32,
 	}
 }
 
@@ -912,6 +913,60 @@ func migrateV31(ctx context.Context, d migrationExec) error {
 	_, err := d.ExecContext(ctx, `
 		CREATE INDEX IF NOT EXISTS idx_deployed_files_path
 		ON deployed_files (game_id, root, relative_path, profile_name)
+	`)
+	return err
+}
+
+// migrateV32 adds "managed by another program" (#684): installed_mods'
+// managed_elsewhere flag and managed_by note, and managed_elsewhere_files,
+// where a mod's deployed_files rows wait while another program manages
+// its files.
+//
+// A managed-elsewhere row is also external (installed_mods.external, #269):
+// every flow that already leaves a Steam Workshop item's files alone leaves
+// these alone the same way. Its deployed_files rows move out of
+// deployed_files for as long as the state lasts, so no flow that walks the
+// ledger - a purge, a convergence, verify's deployed-content pass - can
+// claim, judge or remove those files; turning the state off moves them
+// back. The table keeps deployed_files' columns, and a foreign key to the
+// installed row, so an uninstall, a profile rename or a relink carries or
+// drops them with it.
+func migrateV32(ctx context.Context, d migrationExec) error {
+	for _, col := range []struct{ name, decl string }{
+		{"managed_elsewhere", "INTEGER NOT NULL DEFAULT 0"},
+		{"managed_by", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		var n int
+		if err := d.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pragma_table_info('installed_mods') WHERE name = ?`, col.name).Scan(&n); err != nil {
+			return fmt.Errorf("inspecting installed_mods: %w", err)
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := d.ExecContext(ctx, "ALTER TABLE installed_mods ADD COLUMN "+col.name+" "+col.decl); err != nil {
+			return fmt.Errorf("adding installed_mods.%s: %w", col.name, err)
+		}
+	}
+	_, err := d.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS managed_elsewhere_files (
+			game_id TEXT NOT NULL,
+			profile_name TEXT NOT NULL,
+			root TEXT NOT NULL DEFAULT 'mod_path' CHECK (root IN ('mod_path', 'install_path', 'prefix')),
+			relative_path TEXT NOT NULL,
+			source_id TEXT NOT NULL,
+			mod_id TEXT NOT NULL,
+			deployed_at DATETIME,
+			checksum TEXT,
+			size INTEGER,
+			mtime INTEGER,
+			ctime INTEGER,
+			mod_path TEXT,
+			PRIMARY KEY (game_id, profile_name, root, relative_path),
+			FOREIGN KEY (source_id, mod_id, game_id, profile_name)
+				REFERENCES installed_mods(source_id, mod_id, game_id, profile_name)
+				ON DELETE CASCADE ON UPDATE CASCADE
+		)
 	`)
 	return err
 }

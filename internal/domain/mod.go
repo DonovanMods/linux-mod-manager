@@ -494,6 +494,20 @@ type InstalledMod struct {
 	// meaningful when External; recorded at adopt time so no flow needs to
 	// re-scan Steam's libraries just to report where a mod lives.
 	ExternalPath string `json:"external_path,omitempty"`
+	// ManagedElsewhere marks a mod the user handed to another program
+	// (#684): something other than lmm - an addon's own updater, a game
+	// launcher, a self-updating tool - installs and updates its files, so
+	// lmm tracks and shows the mod and leaves its files alone. Such a row
+	// is External too: External is "lmm does not own these files", and
+	// this is the second kind of it, beside the Steam Workshop item a
+	// source's own client owns (SourceExternal). Unlike that kind it is
+	// per profile, applies to a mod from any source, can be turned off,
+	// and still takes part in conflict detection. omitzero.
+	ManagedElsewhere bool `json:"managed_elsewhere,omitzero"`
+	// ManagedBy is the user's free-text note naming that program, e.g.
+	// "TradeSkillMaster app"; empty when the user named none. Only
+	// meaningful when ManagedElsewhere. omitempty.
+	ManagedBy string `json:"managed_by,omitempty"`
 	// SkippedVersion is the pending update the user chose to skip (#542),
 	// without pinning the mod: an update check leaves out any offer that is
 	// not newer than it, so the skip lasts until the source publishes
@@ -501,6 +515,22 @@ type InstalledMod struct {
 	// UpdatePolicy and never written to a profile; an applied update clears
 	// it. Empty when nothing is skipped.
 	SkippedVersion string `json:"skipped_version,omitempty"`
+}
+
+// SourceExternal reports whether the mod is external because its source's
+// own client owns its files - a Steam Workshop item (#269) - rather than
+// because the user handed it to another program (ManagedElsewhere, #684).
+// The Steam-specific behaviour (revision tracking, the revision-date
+// version display, game-global scope) is this kind's alone.
+func (m InstalledMod) SourceExternal() bool { return m.External && !m.ManagedElsewhere }
+
+// ManagedByLabel is how a surface names the program that manages a
+// managed-elsewhere mod: the user's note, else "another program".
+func (m InstalledMod) ManagedByLabel() string {
+	if m.ManagedBy != "" {
+		return m.ManagedBy
+	}
+	return "another program"
 }
 
 // Update represents an available update for an installed mod

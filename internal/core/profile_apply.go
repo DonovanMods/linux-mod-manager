@@ -73,6 +73,12 @@ type ProfileApplyPlan struct {
 	// is nothing for it to converge. Non-zero produces one advisory note in
 	// the result - see NoteExternalProfileScope. omitzero.
 	ExternalUnchanged int `json:"external_unchanged,omitzero"`
+	// ManagedElsewhereUnchanged counts the mods managed by another
+	// program (#684) it left exactly as they are, apart from
+	// ExternalUnchanged (which counts only Steam Workshop items): lmm
+	// leaves their files to that program. Non-zero produces one advisory
+	// note - see NoteManagedElsewhereProfileScope. omitzero.
+	ManagedElsewhereUnchanged int `json:"managed_elsewhere_unchanged,omitzero"`
 
 	// Overrides is every file the apply changes because the profile's
 	// overrides differ from what the game directory holds (#631): its
@@ -496,7 +502,11 @@ func (s *Service) diffProfileApply(ctx context.Context, pm *ProfileManager, game
 		// whatever this profile says. Counted as unchanged so the apply can
 		// say so once, exactly as a profile switch does.
 		if im.External {
-			plan.ExternalUnchanged++
+			if im.ManagedElsewhere {
+				plan.ManagedElsewhereUnchanged++
+			} else {
+				plan.ExternalUnchanged++
+			}
 			continue
 		}
 
@@ -803,7 +813,9 @@ func (s *Service) externalRowsElsewhere(ctx context.Context, pm *ProfileManager,
 		}
 		mods, _ := s.GetInstalledMods(ctx, gameID, p.Name)
 		for _, im := range mods {
-			if !im.External {
+			// #684: a managed-elsewhere row is one profile's choice, not a
+			// game-global Steam item to copy.
+			if !im.SourceExternal() {
 				continue
 			}
 			key := domain.ModKey(im.SourceID, im.ID)
@@ -918,6 +930,11 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 	// #269: said once, up front - see ApplyProfileSwitch's identical note.
 	if plan.ExternalUnchanged > 0 {
 		msg := fmt.Sprintf(NoteExternalProfileScope, plan.ExternalUnchanged)
+		result.Notes = append(result.Notes, msg)
+		emit(StepEvent{Scope: Scope{Op: OpProfileApply}, Phase: DeployExternalSkipped, Detail: msg})
+	}
+	if plan.ManagedElsewhereUnchanged > 0 {
+		msg := fmt.Sprintf(NoteManagedElsewhereProfileScope, plan.ManagedElsewhereUnchanged)
 		result.Notes = append(result.Notes, msg)
 		emit(StepEvent{Scope: Scope{Op: OpProfileApply}, Phase: DeployExternalSkipped, Detail: msg})
 	}

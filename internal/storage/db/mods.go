@@ -134,8 +134,8 @@ func (d *DB) SaveInstalledMod(ctx context.Context, mod *domain.InstalledMod) err
 	// CASE sees the old version even though version is assigned above it.
 	now := formatTime(d.clock())
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO installed_mods (source_id, mod_id, game_id, profile_name, name, version, author, update_policy, enabled, deployed, installed_at, previous_version, previous_file_ids, link_method, manual_download, summary, source_url, external, external_path, updated_at, category_name, last_updated_at, variant, previous_variant, previous_fomod, mod_type)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO installed_mods (source_id, mod_id, game_id, profile_name, name, version, author, update_policy, enabled, deployed, installed_at, previous_version, previous_file_ids, link_method, manual_download, summary, source_url, external, external_path, updated_at, category_name, last_updated_at, variant, previous_variant, previous_fomod, mod_type, managed_elsewhere, managed_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(source_id, mod_id, game_id, profile_name) DO UPDATE SET
 			name = excluded.name,
 			version = excluded.version,
@@ -148,7 +148,10 @@ func (d *DB) SaveInstalledMod(ctx context.Context, mod *domain.InstalledMod) err
 			manual_download = excluded.manual_download,
 			summary = excluded.summary,
 			source_url = excluded.source_url,
-			external = excluded.external,
+			-- #684: only SetModManagedElsewhere/ClearModManagedElsewhere
+			-- change a row's managed-elsewhere state. A flow re-saving the
+			-- row keeps it, and keeps it external while it lasts.
+			external = CASE WHEN installed_mods.managed_elsewhere = 1 THEN 1 ELSE excluded.external END,
 			external_path = excluded.external_path,
 			updated_at = excluded.updated_at,
 			category_name = COALESCE(excluded.category_name, installed_mods.category_name),
@@ -158,7 +161,7 @@ func (d *DB) SaveInstalledMod(ctx context.Context, mod *domain.InstalledMod) err
 			previous_variant = excluded.previous_variant,
 			previous_fomod = excluded.previous_fomod,
 			mod_type = excluded.mod_type
-	`, mod.SourceID, mod.ID, mod.GameID, mod.ProfileName, mod.Name, mod.Version, mod.Author, mod.UpdatePolicy, mod.Enabled, mod.Deployed, now, prevVersion, prevFileIDs, mod.LinkMethod, mod.AdoptedInPlace, mod.Summary, mod.SourceURL, mod.External, mod.ExternalPath, updatedAtValue(mod), categoryNameValue(mod), now, mod.Variant, mod.PreviousVariant, prevFomod, mod.ModType)
+	`, mod.SourceID, mod.ID, mod.GameID, mod.ProfileName, mod.Name, mod.Version, mod.Author, mod.UpdatePolicy, mod.Enabled, mod.Deployed, now, prevVersion, prevFileIDs, mod.LinkMethod, mod.AdoptedInPlace, mod.Summary, mod.SourceURL, mod.External || mod.ManagedElsewhere, mod.ExternalPath, updatedAtValue(mod), categoryNameValue(mod), now, mod.Variant, mod.PreviousVariant, prevFomod, mod.ModType, mod.ManagedElsewhere, mod.ManagedBy)
 	if err != nil {
 		return fmt.Errorf("saving installed mod: %w", err)
 	}
@@ -283,7 +286,7 @@ func (d *DB) RelinkInstalledMod(ctx context.Context, oldSourceID, oldModID strin
 // GetInstalledMods returns all installed mods for a game/profile combination
 func (d *DB) GetInstalledMods(ctx context.Context, gameID, profileName string) (mods []domain.InstalledMod, err error) {
 	rows, err := d.QueryContext(ctx, `
-		SELECT source_id, mod_id, game_id, profile_name, name, version, author, update_policy, enabled, deployed, CAST(installed_at AS TEXT), previous_version, previous_file_ids, link_method, manual_download, summary, source_url, convert_paks, external, external_path, CAST(updated_at AS TEXT), skipped_version, category_name, CAST(last_updated_at AS TEXT), variant, previous_variant, previous_fomod, mod_type
+		SELECT source_id, mod_id, game_id, profile_name, name, version, author, update_policy, enabled, deployed, CAST(installed_at AS TEXT), previous_version, previous_file_ids, link_method, manual_download, summary, source_url, convert_paks, external, external_path, CAST(updated_at AS TEXT), skipped_version, category_name, CAST(last_updated_at AS TEXT), variant, previous_variant, previous_fomod, mod_type, managed_elsewhere, managed_by
 		FROM installed_mods
 		WHERE game_id = ? AND profile_name = ?
 		ORDER BY installed_at ASC
@@ -302,7 +305,7 @@ func (d *DB) GetInstalledMods(ctx context.Context, gameID, profileName string) (
 			&mod.SourceID, &mod.ID, &mod.GameID, &mod.ProfileName,
 			&mod.Name, &mod.Version, &mod.Author, &mod.UpdatePolicy,
 			&mod.Enabled, &mod.Deployed, &installedAt, &prevVersion, &prevFileIDs, &mod.LinkMethod, &mod.AdoptedInPlace,
-			&mod.Summary, &mod.SourceURL, &mod.ConvertPaks, &mod.External, &mod.ExternalPath, &updatedAt, &skipped, &category, &lastUpdated, &mod.Variant, &mod.PreviousVariant, &prevFomodRaw, &mod.ModType,
+			&mod.Summary, &mod.SourceURL, &mod.ConvertPaks, &mod.External, &mod.ExternalPath, &updatedAt, &skipped, &category, &lastUpdated, &mod.Variant, &mod.PreviousVariant, &prevFomodRaw, &mod.ModType, &mod.ManagedElsewhere, &mod.ManagedBy,
 		)
 		if err != nil {
 			_ = rows.Close()
@@ -752,14 +755,14 @@ func (d *DB) GetInstalledMod(ctx context.Context, sourceID, modID, gameID, profi
 	err := d.QueryRowContext(ctx, `
 		SELECT source_id, mod_id, game_id, profile_name, name, version, author,
 		       update_policy, enabled, deployed, CAST(installed_at AS TEXT), previous_version, previous_file_ids, link_method, manual_download,
-		       summary, source_url, convert_paks, external, external_path, CAST(updated_at AS TEXT), skipped_version, category_name, CAST(last_updated_at AS TEXT), variant, previous_variant, previous_fomod, mod_type
+		       summary, source_url, convert_paks, external, external_path, CAST(updated_at AS TEXT), skipped_version, category_name, CAST(last_updated_at AS TEXT), variant, previous_variant, previous_fomod, mod_type, managed_elsewhere, managed_by
 		FROM installed_mods
 		WHERE source_id = ? AND mod_id = ? AND game_id = ? AND profile_name = ?
 	`, sourceID, modID, gameID, profileName).Scan(
 		&mod.SourceID, &mod.ID, &mod.GameID, &mod.ProfileName,
 		&mod.Name, &mod.Version, &mod.Author, &mod.UpdatePolicy,
 		&mod.Enabled, &mod.Deployed, &installedAt, &prevVersion, &prevFileIDs, &mod.LinkMethod, &mod.AdoptedInPlace,
-		&mod.Summary, &mod.SourceURL, &mod.ConvertPaks, &mod.External, &mod.ExternalPath, &updatedAt, &skipped, &category, &lastUpdated, &mod.Variant, &mod.PreviousVariant, &prevFomodRaw, &mod.ModType,
+		&mod.Summary, &mod.SourceURL, &mod.ConvertPaks, &mod.External, &mod.ExternalPath, &updatedAt, &skipped, &category, &lastUpdated, &mod.Variant, &mod.PreviousVariant, &prevFomodRaw, &mod.ModType, &mod.ManagedElsewhere, &mod.ManagedBy,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

@@ -406,10 +406,14 @@ type GameStatus struct {
 	// readout can say "30 installed (30 tracked from Steam)" instead of
 	// implying lmm deployed thirty mods it never touched. omitzero: a game
 	// with no such mods emits no key at all.
-	ExternalCount      int        `json:"external_count,omitzero"`
-	LastDeploy         *time.Time `json:"last_deploy,omitempty"`
-	ConversionFailures int        `json:"conversion_failures"`
-	ConvertPaks        *bool      `json:"convert_paks,omitzero"`
+	ExternalCount int `json:"external_count,omitzero"`
+	// ManagedElsewhereCount is how many of InstalledModCount are managed
+	// by another program (#684), counted apart from ExternalCount's Steam
+	// items. omitzero.
+	ManagedElsewhereCount int        `json:"managed_elsewhere_count,omitzero"`
+	LastDeploy            *time.Time `json:"last_deploy,omitempty"`
+	ConversionFailures    int        `json:"conversion_failures"`
+	ConvertPaks           *bool      `json:"convert_paks,omitzero"`
 	// ModPathError is GameListEntry.ModPathError, for the same game (#427).
 	ModPathError string `json:"mod_path_error,omitempty"`
 	// Launch is how the game would launch for its active profile, or why
@@ -576,6 +580,7 @@ func (s *Service) GameStatus(ctx context.Context, game *domain.Game) (*GameStatu
 	status.ActiveProfile = active.Name
 	status.InstalledModCount = len(mods)
 	status.ExternalCount = countExternal(mods)
+	status.ManagedElsewhereCount = countManagedElsewhere(mods)
 	for _, m := range mods {
 		if m.Enabled {
 			status.EnabledModCount++

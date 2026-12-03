@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -284,6 +285,14 @@ type VerifyFinding struct {
 	// presence check is ALL lmm can verify about it, or its
 	// "external_missing" row. omitzero, so every other row is unchanged.
 	External bool `json:"external,omitzero"`
+	// ManagedElsewhere marks a row about a mod managed by another program
+	// (#684), which is External too: its presence row, the only thing lmm
+	// verifies about it. A frontend names the program from ManagedBy
+	// rather than calling it a Steam item. omitzero.
+	ManagedElsewhere bool `json:"managed_elsewhere,omitzero"`
+	// ManagedBy is that row's program, the mod's managed-by note
+	// (domain.InstalledMod.ManagedByLabel). omitempty.
+	ManagedBy string `json:"managed_by,omitempty"`
 
 	// Successors are a catalog_missing row's likely new identities (#590),
 	// exactly as UpdateCheckReport.CatalogMissing carries them: one is a
@@ -371,9 +380,13 @@ type VerifyResult struct {
 	// with no recorded files - a mod imported from disk, typically - which
 	// lmm has nothing to compare against. All three are omitzero: an empty
 	// profile's document is unchanged.
-	Mods       int `json:"mods,omitzero"`
-	External   int `json:"external,omitzero"`
-	Unverified int `json:"unverified,omitzero"`
+	Mods     int `json:"mods,omitzero"`
+	External int `json:"external,omitzero"`
+	// ManagedElsewhere counts the mods managed by another program among
+	// Mods (#684), each checked for presence only and named by a row,
+	// apart from External's Steam Workshop items. omitzero.
+	ManagedElsewhere int `json:"managed_elsewhere,omitzero"`
+	Unverified       int `json:"unverified,omitzero"`
 	// CollectionLocked counts the mods the full tier's version check left
 	// to their collection (#671): a ref both locked and from_collection is
 	// never sent to its source, as #667 never sends it to the update check.
@@ -1075,6 +1088,11 @@ func (s *Service) verify(ctx context.Context, game *domain.Game, profile string,
 	if err != nil {
 		return nil, fmt.Errorf("getting installed mods: %w", err)
 	}
+	// #684: a mod another program manages is verified for presence only
+	// (externalPresencePass): its recorded files are lmm's copy, which no
+	// longer says what is in the game, so no checksum or version row is
+	// about it.
+	files = withoutManagedElsewhere(files, installedMods)
 
 	result.HasFiles = len(files) > 0
 	result.Mods, result.Unverified = verifyScope(installedMods, files, opts.ModFilter)
@@ -1569,6 +1587,12 @@ func (r *verifyRun) externalPresencePass(installedMods []domain.InstalledMod) er
 			return err
 		}
 		if r.opts.ModFilter != "" && mod.ID != r.opts.ModFilter {
+			continue
+		}
+		if mod.ManagedElsewhere {
+			if err := r.managedPresence(mod); err != nil {
+				return err
+			}
 			continue
 		}
 		r.result.External++
@@ -2511,4 +2535,64 @@ func (r *verifyRun) versionAskable(mod domain.InstalledMod, prof *domain.Profile
 		return false
 	}
 	return versionCheckable(mod) && !collectionLockedRef(prof.FindRef(mod.SourceID, mod.ID))
+}
+
+// withoutManagedElsewhere is files less the ones of a mod managed by
+// another program (#684).
+func withoutManagedElsewhere(files []DeployedFile, installed []domain.InstalledMod) []DeployedFile {
+	managed := make(map[string]bool)
+	for _, m := range installed {
+		if m.ManagedElsewhere {
+			managed[domain.ModKey(m.SourceID, m.ID)] = true
+		}
+	}
+	if len(managed) == 0 {
+		return files
+	}
+	return slices.DeleteFunc(slices.Clone(files), func(f DeployedFile) bool {
+		return managed[domain.ModKey(f.SourceID, f.ModID)]
+	})
+}
+
+// managedPresence is externalPresencePass's row for a mod managed by
+// another program (#684): the mod is present when any of its top-level
+// entries - the folders or files its known paths start with - is in the
+// game. Nothing about their content is checked, and no row says a file
+// was replaced: the other program replaces them by design. A missing mod
+// has no --fix; the other program is where it is put back.
+func (r *verifyRun) managedPresence(mod *domain.InstalledMod) error {
+	r.result.ManagedElsewhere++
+	label := mod.ManagedByLabel()
+	row := VerifyFinding{ModID: mod.ID, ModName: mod.Name, SourceID: mod.SourceID, External: true, ManagedElsewhere: true, ManagedBy: label}
+	tops, err := r.svc.managedElsewhereTops(r.ctx, r.game, mod)
+	if err != nil {
+		if cerr := r.ctx.Err(); cerr != nil {
+			return cerr
+		}
+		r.result.Warnings++
+		row.Status = "skipped"
+		row.Note = fmt.Sprintf("managed by %s - could not read where its files are: %v", label, err)
+		r.finding(row, VerifyEvent{})
+		return nil
+	}
+	if len(tops) == 0 {
+		row.Status = "ok"
+		row.Note = fmt.Sprintf("managed by %s - lmm knows none of its files, so it cannot check they are there", label)
+		r.finding(row, VerifyEvent{})
+		return nil
+	}
+	for _, top := range tops {
+		if _, err := os.Lstat(deployTarget(r.game, top)); err == nil {
+			row.Status = "ok"
+			row.Note = fmt.Sprintf("managed by %s - present; %s keeps its files, so lmm checks only that they are there", label, label)
+			r.finding(row, VerifyEvent{})
+			return nil
+		}
+	}
+	r.result.Issues++
+	row.Status = "external_missing"
+	row.Note = fmt.Sprintf("managed by %s, and none of its files are in the game directory - %s may have removed it", label, label)
+	row.FixableReason = fmt.Sprintf("lmm does not manage this mod's files, so there is nothing for --fix to put back - reinstall it with %s, or uninstall it from lmm", label)
+	r.finding(row, VerifyEvent{})
+	return nil
 }

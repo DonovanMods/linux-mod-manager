@@ -2938,7 +2938,7 @@ func (s *Service) saveFileChecksum(ctx context.Context, sourceID, modID, gameID,
 func (s *Service) GetInstalledMod(ctx context.Context, sourceID, modID, gameID, profileName string) (*domain.InstalledMod, error) {
 	row, err := s.db.GetInstalledMod(ctx, sourceID, modID, gameID, profileName)
 	if row != nil {
-		s.stampDisplayVersion(&row.Mod, row.External) // #458
+		s.stampDisplayVersion(&row.Mod, row.SourceExternal()) // #458
 		rows := []domain.InstalledMod{*row}
 		s.stampCachedAuthorNames(rows) // #420
 		row.AuthorName = rows[0].AuthorName

@@ -390,8 +390,8 @@ func (s *Service) stampRefDisplay(refs []domain.ModReference, installedRows map[
 	for i := range refs {
 		ref := &refs[i]
 		if im, ok := installedRows[domain.ModKey(ref.SourceID, ref.ModID)]; ok {
-			ref.External = im.External
-			ref.DisplayVersion = s.displayVersionFor(im.External, im.SourceID, im.UpdatedAt)
+			ref.External = im.SourceExternal()
+			ref.DisplayVersion = s.displayVersionFor(im.SourceExternal(), im.SourceID, im.UpdatedAt)
 			if ref.DisplayVersion != "" {
 				ref.UpdatedAt = im.UpdatedAt
 			}

@@ -41,7 +41,8 @@ type rowCopy struct {
 // or written is a message without a "Warning: " prefix - never fatal, the
 // files are correct either way - and the save's own failure is the error.
 // AdoptedInPlace, External and ExternalPath are facts about the mod, so a
-// fresh row keeps them too.
+// fresh row keeps them too - except a managed-elsewhere row's (#684),
+// which are one profile's choice.
 func (s *Service) copyRowToProfile(ctx context.Context, game *domain.Game, row domain.InstalledMod, profile string, c rowCopy) ([]string, error) {
 	checksums, read := s.rowChecksums(ctx, game, row)
 	msgs := make([]string, 0, len(read))
@@ -64,8 +65,11 @@ func (s *Service) copyRowToProfile(ctx context.Context, game *domain.Game, row d
 			LinkMethod:     c.method,
 			FileIDs:        row.FileIDs,
 			AdoptedInPlace: row.AdoptedInPlace,
-			External:       row.External,
-			ExternalPath:   row.ExternalPath,
+			// #684: a Steam item is external wherever it is tracked;
+			// "managed by another program" is the user's choice for one
+			// profile, so a copy elsewhere is an ordinary row.
+			External:     row.SourceExternal(),
+			ExternalPath: row.ExternalPath,
 		}
 	}
 	copied.ProfileName = profile

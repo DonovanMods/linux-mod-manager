@@ -117,7 +117,7 @@ func TestMigrateV31_IndexesDeployedFilesByPath(t *testing.T) {
 	assert.True(t, indexed())
 	var version int
 	require.NoError(t, d.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&version))
-	assert.Equal(t, 31, version)
+	assert.Equal(t, 32, version)
 	states, err := d.DeployedFileStates(ctx, "g", domain.ModPathFile("Interface/AddOns/mod000/file00001.lua"))
 	require.NoError(t, err)
 	require.Len(t, states, 1)

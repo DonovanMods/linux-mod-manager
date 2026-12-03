@@ -238,7 +238,7 @@ func (s *Service) PlanCopyMod(ctx context.Context, game *domain.Game, req CopyMo
 // the document does not list it), or returns why it cannot be copied.
 func (s *Service) copyEntry(game *domain.Game, row domain.InstalledMod, ref *domain.ModReference, listed map[string]string) (CopyModEntry, string) {
 	if row.External {
-		return CopyModEntry{}, ReasonExternalNoCopy
+		return CopyModEntry{}, externalReasonFor(&row, ReasonExternalNoCopy)
 	}
 	if !s.GetGameCache(game).Exists(cache.Key{GameID: game.ID, SourceID: row.SourceID, ModID: row.ID, Version: row.Version, Variant: row.Variant}) {
 		return CopyModEntry{}, fmt.Sprintf("%s %s is not in the cache - reinstall it with 'lmm install --id %s' first", row.Name, row.Version, row.ID)

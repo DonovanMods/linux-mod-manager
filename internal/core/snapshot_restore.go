@@ -449,7 +449,8 @@ func (s *Service) PlanSnapshotRestore(ctx context.Context, game *domain.Game, na
 		if im, ok := externalRecord(recorded, installedByKey, key); ok {
 			row.External = true
 			row.UpdatedAt = im.UpdatedAt
-			row.ExternalMissing = !externalContentPresent(im.ExternalPath)
+			// #684: only a Steam item has a directory to look for.
+			row.ExternalMissing = im.SourceExternal() && !externalContentPresent(im.ExternalPath)
 			plan.Mods = append(plan.Mods, row)
 			continue
 		}
@@ -498,7 +499,7 @@ func (s *Service) PlanSnapshotRestore(ctx context.Context, game *domain.Game, na
 		if updated.IsZero() {
 			updated = cmp.Or(recorded[key].UpdatedAt, installedByKey[key].UpdatedAt)
 		}
-		row.DisplayVersion = s.displayVersionFor(row.External, row.SourceID, updated)
+		row.DisplayVersion = s.displayVersionFor(row.External && !recorded[key].ManagedElsewhere && !installedByKey[key].ManagedElsewhere, row.SourceID, updated)
 	}
 
 	plan.ProfileChanged = s.profileDiffersFromSnapshot(game.ID, doc)
@@ -821,7 +822,7 @@ func (s *Service) reportMissingExternals(ctx context.Context, plan *SnapshotRest
 			continue
 		}
 		im, ok := byKey[domain.ModKey(row.SourceID, row.ModID)]
-		if !ok || externalContentPresent(im.ExternalPath) {
+		if !ok || !im.SourceExternal() || externalContentPresent(im.ExternalPath) {
 			continue
 		}
 		name := row.Name

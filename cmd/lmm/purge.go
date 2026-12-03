@@ -433,6 +433,9 @@ func renderPurgePlan(plan *core.PurgePlan, game *domain.Game, progress func(core
 	if len(plan.External) > 0 {
 		fmt.Printf("Left alone (tracked from Steam): %s\n", strings.Join(plan.External, ", "))
 	}
+	if len(plan.ManagedElsewhere) > 0 {
+		fmt.Printf("Left alone (managed by another program): %s\n", strings.Join(plan.ManagedElsewhere, ", "))
+	}
 	if plan.MergedArtifact != nil {
 		fmt.Println("The profile's merged artifact would be removed too")
 	}

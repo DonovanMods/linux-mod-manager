@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -249,6 +250,11 @@ func doDeploy(ctx context.Context, service *core.Service, game *domain.Game, arg
 			// this item where the game reads it. Emitted by the live deploy
 			// and, since the dry run must not promise a deployment lmm never
 			// makes, by renderDeployPlan too. Detail carries ExternalPath.
+			if p.ModClass == core.DeployModManagedElsewhere {
+				// #684: Detail is the program's label.
+				fmt.Printf("  ⊘ %s — managed by %s, not deployed\n", p.ModName, domain.SanitizeLine(cmp.Or(p.Detail, "another program")))
+				break
+			}
 			fmt.Printf("  ⊘ %s — tracked from Steam, not deployed\n", p.ModName)
 			if verbose && p.Detail != "" {
 				fmt.Printf("    %s\n", p.Detail)
@@ -435,11 +441,13 @@ func renderDeployPlan(plan *core.DeployPlan, progress func(core.Event), printHea
 			progress(core.ModEvent{Scope: scope, Phase: core.DeploySkipped, Detail: m.Skipped})
 			continue
 		}
-		if m.Class == core.DeployModExternal {
+		if m.Class == core.DeployModExternal || m.Class == core.DeployModManagedElsewhere {
 			// #269: an external mod deploys nothing, so it is neither
 			// deployable nor a red skip. Rendered through the LIVE path's
 			// own phase, which is what keeps the two readouts identical.
-			progress(core.ModEvent{Scope: scope, Phase: core.DeployExternalSkipped, Class: m.Class})
+			// #684: a managed-elsewhere mod's Detail names its program, as
+			// the live event's does.
+			progress(core.ModEvent{Scope: scope, Phase: core.DeployExternalSkipped, Class: m.Class, Detail: m.ManagedBy})
 			continue
 		}
 		if m.Redownload {

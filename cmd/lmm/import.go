@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -22,6 +23,10 @@ var (
 	importSkipMatch bool
 	importWorkshop  bool
 	importRefresh   bool
+	// importManaged and importManagedBy are scan mode's --managed and
+	// --managed-by (#684).
+	importManaged   []string
+	importManagedBy string
 )
 
 var importCmd = &cobra.Command{
@@ -73,6 +78,12 @@ catalogue name whose subtitle is set off by punctuation - "Ordinator -
 Perks of Skyrim", "HDT-SMP (Skinned Mesh Physics)" - still matches the
 short name the archive is called, as a probable match.
 
+Scan mode can adopt a mod another program installs and keeps up to date -
+an addon's own updater, a launcher - as managed by that program: name its
+scanned entry with --managed (repeat it for several) and the program with
+--managed-by. lmm tracks such a mod where it sits and never deploys,
+updates or deep-verifies it ('lmm mod set-managed' changes it later).
+
 Either way, a mod that ends up unmatched to any remote source is
 imported as local - it deploys and installs normally, but 'lmm update'
 has nothing to check it against and will never notify about it.
@@ -83,6 +94,7 @@ Examples:
   lmm import --game hytale                    # Scan mod_path for untracked mods
   lmm import --game hytale --dry-run          # Preview what would be imported
   lmm import --game hytale --skip-match       # Scan without source lookup
+  lmm import --game wow --managed TradeSkillMaster --managed-by "TSM app"
   lmm import ./my-mod.zip --game skyrim-se    # Import specific archive
   lmm import ./mod-12345-1-0.7z --game skyrim-se --profile survival
   lmm import ./mod.zip --game skyrim-se --id 12345 --source curseforge`,
@@ -99,6 +111,8 @@ func init() {
 	importCmd.Flags().BoolVar(&importSkipMatch, "skip-match", false, "skip source lookup for untracked mods")
 	importCmd.Flags().BoolVar(&importWorkshop, "workshop", false, "track the Steam Workshop items you are subscribed to (lmm never moves their files)")
 	importCmd.Flags().BoolVar(&importRefresh, "refresh", false, "bypass cached source metadata (--workshop)")
+	importCmd.Flags().StringArrayVar(&importManaged, "managed", nil, "scan mode: adopt this scanned entry as managed by another program (repeatable)")
+	importCmd.Flags().StringVar(&importManagedBy, "managed-by", "", "scan mode: the program that manages the --managed entries (free text)")
 	addFomodFlags(importCmd)
 
 	rootCmd.AddCommand(importCmd)
@@ -132,12 +146,20 @@ func doImport(ctx context.Context, cmd *cobra.Command, service *core.Service, ga
 		if importSkipMatch {
 			return fmt.Errorf("--skip-match does not apply to --workshop: Workshop items are matched by their Steam published-file id, exactly")
 		}
+		if len(importManaged) > 0 || importManagedBy != "" {
+			return fmt.Errorf("--managed does not apply to --workshop: Steam already manages Workshop items")
+		}
 		return runImportWorkshop(ctx, service, game, profileName)
 	}
 
 	// No args = scan mode
 	if len(args) == 0 {
 		return runImportScan(ctx, game, service, profileName)
+	}
+	// #684: the managed flags name scanned entries, which only scan mode
+	// has.
+	if len(importManaged) > 0 || importManagedBy != "" {
+		return fmt.Errorf("--managed and --managed-by apply to scan mode (no archive argument); for an installed mod use 'lmm mod set-managed'")
 	}
 
 	// Single arg = import specific archive
@@ -426,9 +448,14 @@ func runImportScan(ctx context.Context, game *domain.Game, service *core.Service
 		fmt.Printf("Scanning %s for untracked mods...\n", game.ModPath)
 	}
 
+	if importManagedBy != "" && len(importManaged) == 0 {
+		return fmt.Errorf("--managed-by names the program for the --managed entries; name at least one with --managed")
+	}
 	plan, err := service.PlanAdopt(ctx, game, profileName, core.AdoptOptions{
-		SkipMatch: importSkipMatch,
-		DryRun:    importDryRun,
+		SkipMatch:        importSkipMatch,
+		DryRun:           importDryRun,
+		ManagedElsewhere: importManaged,
+		ManagedBy:        importManagedBy,
 	})
 	if err != nil {
 		return err
@@ -542,7 +569,12 @@ func runImportScan(ctx context.Context, game *domain.Game, service *core.Service
 	// Show summary and confirm
 	if !jsonOutput {
 		fmt.Printf("Ready to import %d mod(s):\n", len(plan.Scan.Untracked))
-		for _, r := range plan.Scan.Untracked {
+		for i, r := range plan.Scan.Untracked {
+			// #684: an entry adopted as managed by another program says so.
+			managed := ""
+			if i < len(plan.Matches) && plan.Matches[i].ManagedElsewhere {
+				managed = " — managed by " + domain.SanitizeLine(cmp.Or(plan.ManagedBy, "another program"))
+			}
 			if r.Mod != nil {
 				sourceTag := "local"
 				if r.MatchedSource != "" && r.MatchedSource != domain.SourceLocal {
@@ -561,9 +593,9 @@ func runImportScan(ctx context.Context, game *domain.Game, service *core.Service
 						sourceTag += "," + v
 					}
 				}
-				fmt.Printf("  - %s (%s)\n", r.Mod.Name, sourceTag)
+				fmt.Printf("  - %s (%s)%s\n", r.Mod.Name, sourceTag, managed)
 			} else {
-				fmt.Printf("  - %s (unknown)\n", r.FileName)
+				fmt.Printf("  - %s (unknown)%s\n", r.FileName, managed)
 			}
 		}
 	}

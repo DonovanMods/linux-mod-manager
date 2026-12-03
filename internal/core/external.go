@@ -115,12 +115,15 @@ const NoteExternalProfileScope = "%d Steam Workshop item(s) stay active regardle
 const UninstallExternalNote = "this only stops lmm tracking it; the item stays subscribed in Steam - unsubscribe in the Steam client to remove it"
 
 // externalRefusal builds an ExternalModError for one installed mod.
+//
+// reason is named by its Steam wording; a managed-elsewhere mod (#684) is
+// refused in its own (externalReasonFor).
 func externalRefusal(op string, mod *domain.InstalledMod, reason string) *ExternalModError {
 	return &ExternalModError{
 		Op:      op,
 		Mod:     domain.ModReference{SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version},
 		ModName: mod.Name,
-		Reason:  reason,
+		Reason:  externalReasonFor(mod, reason),
 	}
 }
 
@@ -176,10 +179,13 @@ func externalDisplayName(m domain.InstalledMod) string {
 // countExternal reports how many of mods are external - the number
 // `lmm status`, the update summary and Mission Control's deploy card all
 // report separately from the deployable count.
+//
+// #684: only the Steam Workshop kind; countManagedElsewhere counts the
+// other.
 func countExternal(mods []domain.InstalledMod) int {
 	n := 0
 	for _, m := range mods {
-		if m.External {
+		if m.SourceExternal() {
 			n++
 		}
 	}
@@ -227,4 +233,16 @@ func (s *Service) CheckExternalInstallExclusivity(ctx context.Context, gameID, p
 	reason := fmt.Sprintf("%s (`lmm uninstall %s --source %s --game %s --profile %s`)",
 		ReasonExternalAlreadyTracked, modID, sourceID, gameID, mod.ProfileName)
 	return refuseExternal("install", mod, reason)
+}
+
+// countManagedElsewhere reports how many of mods are managed by another
+// program (#684).
+func countManagedElsewhere(mods []domain.InstalledMod) int {
+	n := 0
+	for _, m := range mods {
+		if m.ManagedElsewhere {
+			n++
+		}
+	}
+	return n
 }

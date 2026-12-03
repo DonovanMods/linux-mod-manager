@@ -252,8 +252,13 @@ func CountExternalUpdates(updates []domain.Update) int {
 // from update output and the user is told everything is up to date. Callers
 // must use this rather than re-testing the fields, so the reported counts can
 // never drift from what CheckUpdates actually skipped.
+//
+// A third: the mod is managed by another program (#684). That program
+// moves the files, so the version lmm recorded is not what is on disk and
+// an offer would read "update available" forever; lmm would not apply it
+// anyway. Its check is skipped, and counted (UpdateSkips.ManagedElsewhere).
 func UpdateCheckable(mod domain.InstalledMod) bool {
-	return mod.UpdatePolicy != domain.UpdatePinned && !noRemote(mod.SourceID)
+	return mod.UpdatePolicy != domain.UpdatePinned && !noRemote(mod.SourceID) && !mod.ManagedElsewhere
 }
 
 // noRemote reports whether sourceID has no remote to check for updates:
@@ -331,10 +336,14 @@ type UpdateSkips struct {
 	// set by CheckGameUpdateReport, never by CountUpdateSkips, which sees
 	// only the installed rows. omitzero.
 	Updates int `json:"updates,omitzero"`
+	// ManagedElsewhere counts the mods managed by another program (#684),
+	// never checked: that program keeps them up to date. A mod also pinned
+	// or local counts here only. omitzero.
+	ManagedElsewhere int `json:"managed_elsewhere,omitzero"`
 }
 
 // Total is the number of mods that will not be checked at all.
-func (s UpdateSkips) Total() int { return s.Pinned + s.Local + s.Locked }
+func (s UpdateSkips) Total() int { return s.Pinned + s.Local + s.Locked + s.ManagedElsewhere }
 
 // updateSkippedByUser reports whether upd offers a version the user chose to
 // skip (#542): the installed row's SkippedVersion is set and upd's
@@ -448,6 +457,8 @@ func CountUpdateSkips(installed []domain.InstalledMod) UpdateSkips {
 	var s UpdateSkips
 	for _, mod := range installed {
 		switch {
+		case mod.ManagedElsewhere:
+			s.ManagedElsewhere++
 		case mod.UpdatePolicy == domain.UpdatePinned:
 			s.Pinned++
 		case noRemote(mod.SourceID):
