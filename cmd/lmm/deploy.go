@@ -281,6 +281,10 @@ func doDeploy(ctx context.Context, service *core.Service, game *domain.Game, arg
 		return err
 	}
 	printIncomplete(plan.Unresolved) // #660
+	if !jsonOutput {
+		// #683: said up front - the deploy keeps these files.
+		printReplacedFiles("", plan.ReplacedFiles)
+	}
 
 	if deployDryRun {
 		// Ruling 15: --dry-run --json emits the Plan itself, not a
@@ -326,6 +330,11 @@ func doDeploy(ctx context.Context, service *core.Service, game *domain.Game, arg
 		fmt.Printf(", Failed: %d", failed)
 	}
 	fmt.Println()
+	if n := replacedCount(result.ReplacedFiles); n > 0 {
+		// #683: not a plain success - the game still has these.
+		fmt.Printf("%s %d file(s) replaced outside lmm were kept, so the game does not have the mods' own (%s)\n",
+			colorYellow("⚠"), n, restoreHint(result.ReplacedFiles))
+	}
 	renderPluginList(result.Plugins)
 	renderLoadOrderResults(result.LoadOrders)
 
