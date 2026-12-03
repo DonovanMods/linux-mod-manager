@@ -70,13 +70,29 @@ export function findingLabel(f) {
  * under the game root (issue 629) - core's root field, never a guess from
  * the path - so a row can say so beside its path. */
 export function isGameRootFinding(f) {
-  return isGameRoot(f?.root);
+  return isGameRoot(f?.root) || findingPaths(f).some((p) => isGameRoot(p.root));
 }
 
 /** isPrefixFinding reports whether a finding is about a file deployed
  * under the game's Wine/Proton prefix (issue 636) - core's root field. */
 export function isPrefixFinding(f) {
-  return isPrefixRoot(f?.root);
+  return (
+    isPrefixRoot(f?.root) || findingPaths(f).some((p) => isPrefixRoot(p.root))
+  );
+}
+
+/** findingPaths is a grouped finding's files (issue 683: one row per mod
+ * for every file of it replaced outside lmm, core.ReplacedPath each) - or
+ * none, for a row about one file (file_id) or none. */
+export function findingPaths(f) {
+  return Array.isArray(f?.paths) ? f.paths : [];
+}
+
+/** isRestorable reports whether a finding offers "Restore lmm's files"
+ * (issue 683): core sets restorable on a grouped replaced-files row of the
+ * active profile, the one whose files the game directory holds. */
+export function isRestorable(f) {
+  return Boolean(f?.restorable) && Boolean(f?.source_id) && Boolean(f?.mod_id);
 }
 
 /** isInformational reports whether a finding is a fact about the install

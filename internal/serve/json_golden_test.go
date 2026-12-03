@@ -495,6 +495,8 @@ func TestServeJSONGoldens(t *testing.T) {
 		{"updates_apply_request_fomod", updatesApplyRequest{Fomod: sampleServeFomodAnswers()}},
 		// #615: "Reconfigure installer…" (kind_mod_fomod.go), both halves.
 		{"mod_fomod_plan_request", modFomodPlanRequest{SourceID: "nexusmods", ModID: "12604"}},
+		// #683: "Restore lmm's files…" names the mod; its apply takes nothing.
+		{"mod_restore_plan_request", modRestorePlanRequest{SourceID: "nexusmods", ModID: "12604"}},
 		{
 			"mod_fomod_apply_request",
 			modFomodApplyRequest{Fomod: sampleServeFomodAnswers(), AcceptConflicts: true, Force: true, SkipHooks: true, SkipVerify: true},

@@ -17,7 +17,7 @@ import { PlanOverrides } from "./planoverrides.js";
 import { PlanHandOffs } from "./planhandoffs.js";
 import { PlanCachePrune } from "./planprune.js";
 import { PlanStoredFiles } from "./planstoredfiles.js";
-import { UnresolvedWarning } from "./planwarnings.js";
+import { ReplacedFilesNotes, UnresolvedWarning } from "./planwarnings.js";
 
 /** ModList renders one bucket of installed mods (to_enable/to_disable),
  * which carry their own names. */
@@ -77,6 +77,7 @@ export function ProfileApplyPlanView({ plan }) {
         Making <span class="mono">${plan.profile}</span> match what it lists.
       </p>
       <${UnresolvedWarning} unresolved=${plan.unresolved} />
+      <${ReplacedFilesNotes} groups=${plan.replaced_files} />
 
       ${
         plan.no_changes &&

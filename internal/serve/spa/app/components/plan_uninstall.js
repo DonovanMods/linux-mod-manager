@@ -7,6 +7,8 @@
 import { html } from "../render.js";
 import { PlanAdvanced, PlanOption, ApplyOption } from "./planoptions.js";
 import { PlanHandOffs } from "./planhandoffs.js";
+import { keptReason } from "./plan_purge.js";
+import { deployedKey, deployedPath } from "../deploypath.js";
 
 /** UNINSTALL_EXTERNAL_NOTE mirrors core.UninstallExternalNote verbatim
  * (internal/core/external.go). issue 269: an external mod's uninstall removes
@@ -28,6 +30,10 @@ export function UninstallPlanView({ plan, modal, actions }) {
   const files = plan.files ?? [];
   const hooks = plan.hooks ?? [];
   const stranded = plan.stranded ?? [];
+  // issue 683: the deployed files Apply leaves in place - one replaced
+  // outside lmm, or one another game records - so "Files removed" counts
+  // only what Apply removes.
+  const kept = plan.kept ?? [];
   const purgeCommand = `lmm purge -p ${shellQuoteArg(plan.mod.profile_name)} --game ${shellQuoteArg(plan.mod.game_id)}`;
 
   return html`
@@ -79,7 +85,33 @@ export function UninstallPlanView({ plan, modal, actions }) {
                       directory.
                     </p>`
               }
-
+              ${
+                kept.length > 0 &&
+                html`
+                  <section class="plan__section">
+                    <h3 class="plan__heading">
+                      Kept in place (${kept.length})
+                    </h3>
+                    <ul class="plan__paths" data-testid="uninstall-kept">
+                      ${kept.map(
+                        (k) => html`
+                          <li
+                            key=${deployedKey(k.path, k.root)}
+                            data-reason=${k.reason}
+                          >
+                            <span class="mono"
+                              >${deployedPath(k.path, k.root)}</span
+                            >${" "}
+                            <span class="plan__mod-detail"
+                              >— ${k.note || keptReason(k)}</span
+                            >
+                          </li>
+                        `,
+                      )}
+                    </ul>
+                  </section>
+                `
+              }
               <${PlanHandOffs}
                 handoffs=${plan.handoffs}
                 testID="uninstall-handoffs"

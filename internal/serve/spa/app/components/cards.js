@@ -13,9 +13,11 @@ import {
   isGameRootFinding,
   isPrefixFinding,
   isInformational,
+  isRestorable,
   successorList,
 } from "../verify.js";
 import { InlineJob } from "./jobprogress.js";
+import { openRestoreReplaced } from "./plan_mod_restore.js";
 import { ListedOffList, listedOffRefs } from "./listedoff.js";
 import {
   EXTERNAL_UPDATE_NOTE,
@@ -84,6 +86,12 @@ function rowReason(f) {
  * does. */
 function repairOrigin(modID) {
   return `health:${modID}:repair`;
+}
+
+/** restoreOrigin is a grouped replaced-files row's "Restore lmm's files…"
+ * control (issue 683). */
+function restoreOrigin(sourceID, modID) {
+  return `health:${sourceID}:${modID}:restore`;
 }
 
 /** AttentionCards reads the three already-fetched report documents (core.
@@ -1477,72 +1485,99 @@ function HealthCard({
                       ${
                         deferred
                           ? ""
-                          : f.fixable
-                            ? html`<${InlineJob}
-                                origin=${repairOrigin(f.mod_id)}
+                          : isRestorable(f)
+                            ? // issue 683: the mod's files replaced outside
+                              // lmm, grouped - Repair never overwrites them,
+                              // so the row offers the one flow that does,
+                              // after listing every file.
+                              html`<${InlineJob}
+                                origin=${restoreOrigin(f.source_id, f.mod_id)}
                                 state=${state}
                                 actions=${actions}
                               >
                                 <button
                                   type="button"
                                   class="button button--small"
-                                  data-action="repair"
-                                  onClick=${() => repair(f.mod_id, f.mod_name)}
+                                  data-action="restore-replaced"
+                                  onClick=${() =>
+                                    openRestoreReplaced({
+                                      actions,
+                                      finding: f,
+                                      origin: restoreOrigin(
+                                        f.source_id,
+                                        f.mod_id,
+                                      ),
+                                    })}
                                 >
-                                  Repair
+                                  Restore lmm's files…
                                 </button>
                               <//>`
-                            : f.status === "mod_path_missing"
-                              ? html`<button
-                                  type="button"
-                                  class="button button--small"
-                                  data-action="set-mod-path"
-                                  onClick=${() =>
-                                    navigate(
-                                      modPathEditPath(
-                                        state.route.game,
-                                        state.route.profile,
-                                        state.route.game,
-                                      ),
-                                    )}
+                            : f.fixable
+                              ? html`<${InlineJob}
+                                  origin=${repairOrigin(f.mod_id)}
+                                  state=${state}
+                                  actions=${actions}
                                 >
-                                  Set mod path…
-                                </button>`
-                              : f.status === "catalog_missing" &&
-                                  f.successors?.length === 1
-                                ? // issue 590: the one likely new id -
-                                  // the same re-link the Updates card offers.
-                                  html`<${RelinkSuccessorButton}
-                                    sourceID=${f.source_id}
-                                    modID=${f.mod_id}
-                                    name=${f.mod_name || f.mod_id}
-                                    successor=${f.successors[0]}
-                                    state=${state}
-                                    actions=${actions}
-                                  />`
-                                : f.auth_source
-                                  ? // issue 582: the source refused for want
-                                    // of a key. Go to it - "Not fixable" was
-                                    // true of --fix and no help to a person.
-                                    html`<${AddAPIKeyButton}
+                                  <button
+                                    type="button"
+                                    class="button button--small"
+                                    data-action="repair"
+                                    onClick=${() => repair(f.mod_id, f.mod_name)}
+                                  >
+                                    Repair
+                                  </button>
+                                <//>`
+                              : f.status === "mod_path_missing"
+                                ? html`<button
+                                    type="button"
+                                    class="button button--small"
+                                    data-action="set-mod-path"
+                                    onClick=${() =>
+                                      navigate(
+                                        modPathEditPath(
+                                          state.route.game,
+                                          state.route.profile,
+                                          state.route.game,
+                                        ),
+                                      )}
+                                  >
+                                    Set mod path…
+                                  </button>`
+                                : f.status === "catalog_missing" &&
+                                    f.successors?.length === 1
+                                  ? // issue 590: the one likely new id -
+                                    // the same re-link the Updates card offers.
+                                    html`<${RelinkSuccessorButton}
+                                      sourceID=${f.source_id}
+                                      modID=${f.mod_id}
+                                      name=${f.mod_name || f.mod_id}
+                                      successor=${f.successors[0]}
                                       state=${state}
-                                      sourceID=${f.auth_source}
+                                      actions=${actions}
                                     />`
-                                  : f.status === "loader_stale_log"
-                                    ? // issue 501: the finding asks for the
-                                      // game to be launched once - so offer it.
-                                      html`<${PlayButton}
+                                  : f.auth_source
+                                    ? // issue 582: the source refused for want
+                                      // of a key. Go to it - "Not fixable" was
+                                      // true of --fix and no help to a person.
+                                      html`<${AddAPIKeyButton}
                                         state=${state}
-                                        status=${state.status}
-                                        actions=${actions}
-                                        action="play-loader"
-                                        small
+                                        sourceID=${f.auth_source}
                                       />`
-                                    : // issue 585: nothing. "Not fixable: ..."
-                                      // said what `lmm verify --fix` would not
-                                      // do, which a person here cannot run - the
-                                      // finding's own words are what to act on.
-                                      ""
+                                    : f.status === "loader_stale_log"
+                                      ? // issue 501: the finding asks for the
+                                        // game to be launched once - so offer it.
+                                        html`<${PlayButton}
+                                          state=${state}
+                                          status=${state.status}
+                                          actions=${actions}
+                                          action="play-loader"
+                                          small
+                                        />`
+                                      : // issue 585: nothing. "Not fixable: ..."
+                                        // said what `lmm verify --fix` would not
+                                        // do, which a person here cannot run - the
+                                        // finding's own words are what to act on.
+                                        ""
                       }
                     </li>
                   `,

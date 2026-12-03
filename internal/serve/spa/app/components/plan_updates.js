@@ -30,6 +30,7 @@ import {
 import { displayVersion, displayUpdateTarget } from "../version.js";
 import { PlanAdvanced, ApplyOption } from "./planoptions.js";
 import { PlanCachePrune } from "./planprune.js";
+import { ReplacedFilesNotes } from "./planwarnings.js";
 
 /** rowKey identifies one UpdateBatchPlan row - the same "source:id" key
  * the plan's own request/mods took, and NotFound already reports in. */
@@ -91,6 +92,7 @@ export function UpdatesBatchPlanView({ plan, modal, actions }) {
       <p class="plan__summary">
         ${`${updates.length} update${updates.length === 1 ? "" : "s"} selected.`}
       </p>
+      <${ReplacedFilesNotes} groups=${plan.replaced_files} />
       ${
         lockedCount > 0 &&
         html`<h3 class="plan__heading plan__heading--warn">

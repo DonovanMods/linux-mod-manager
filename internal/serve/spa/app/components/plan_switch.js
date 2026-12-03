@@ -17,7 +17,11 @@
 
 import { html } from "../render.js";
 import { codeSpans } from "../errortext.js";
-import { PlanWarnings, UnresolvedWarning } from "./planwarnings.js";
+import {
+  PlanWarnings,
+  ReplacedFilesNotes,
+  UnresolvedWarning,
+} from "./planwarnings.js";
 import { PlanOverrides } from "./planoverrides.js";
 import { PlanHandOffs } from "./planhandoffs.js";
 import { PlanCachePrune } from "./planprune.js";
@@ -90,6 +94,7 @@ export function SwitchPlanView({ plan }) {
       </p>
       <${PlanWarnings} warnings=${plan.warnings} />
       <${UnresolvedWarning} unresolved=${plan.unresolved} />
+      <${ReplacedFilesNotes} groups=${plan.replaced_files} />
 
       ${
         plan.already_active &&

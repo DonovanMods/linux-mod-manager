@@ -140,6 +140,10 @@ export const RESULT_WARNING_KINDS = new Set([
   "collection_finish",
   // Issue 678: a cache prune - a version it could not remove.
   "cache_prune",
+  // Issue 683: a deploy keeps the files replaced outside lmm and says so,
+  // as the CLI does; a restore says what it could not put back.
+  "deploy",
+  "mod_restore",
 ]);
 // PLUGIN_LIST_KINDS are the job kinds whose result has a `plugins` field.
 const PLUGIN_LIST_KINDS = new Set(["deploy", "purge"]);

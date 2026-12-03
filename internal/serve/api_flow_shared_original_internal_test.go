@@ -41,7 +41,7 @@ func TestFlowSharedOriginal_TwoModsOverTheGamesOwnFile(t *testing.T) {
 	result, ok := j.status().Result.(*core.DeployResult)
 	require.True(t, ok, "%T", j.status().Result)
 	for _, w := range append(result.Warnings, result.Notes...) {
-		assert.NotContains(t, w, "replaced lmm's link", "lmm never deployed that path")
+		assert.NotContains(t, w, "replaced outside lmm", "lmm never deployed that path")
 		assert.NotContains(t, w, "was not replaced")
 	}
 	assert.Equal(t, "reshade d3d11", readFile(t, stock), "the load-order winner's file is at the game root")
@@ -64,7 +64,7 @@ func TestFlowSharedOriginal_TwoModsOverTheGamesOwnFile(t *testing.T) {
 
 	rec = doAPI(s, http.MethodGet, scoped("/api/v1/health", game)+"&force=1", "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.NotContains(t, rec.Body.String(), "replaced lmm's link")
+	assert.NotContains(t, rec.Body.String(), "replaced outside lmm")
 	assert.NotContains(t, rec.Body.String(), `"status": "deployed_modified"`)
 
 	j = runFlow(t, s, game, "purge", "", "")
