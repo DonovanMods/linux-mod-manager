@@ -106,6 +106,13 @@ type ProfileApplyPlan struct {
 	// when there are none.
 	CuratorMixed []CuratorMixedFiles `json:"curator_mixed,omitempty"`
 
+	// ReplacedFiles is each mod the flow takes down or deploys again whose
+	// deployed files were replaced or changed outside lmm (#683): the flow
+	// keeps them, so the game will not get the mod's own files there until
+	// they are restored (PlanRestoreReplaced). Additive; absent when there
+	// are none.
+	ReplacedFiles []ReplacedFiles `json:"replaced_files,omitempty"`
+
 	// NoChanges is true when all three buckets are empty and no override
 	// changes (#631) - the system already matches the profile and
 	// ApplyProfileApply has nothing to do (the CLI prints "System already
@@ -285,6 +292,12 @@ type ProfileApplyResult struct {
 	Outcomes  []ProfileApplyOutcome `json:"outcomes,omitempty"`
 	Notes     []string              `json:"notes,omitempty"`
 	Warnings  []string              `json:"warnings,omitempty"`
+	// ReplacedFiles is each mod whose files the flow kept because they were
+	// replaced or changed outside lmm (#683): the game still has them, not
+	// the mod's own, until they are restored (PlanRestoreReplaced). Its
+	// Warnings carry the same, one line per mod. Additive; absent when
+	// there are none.
+	ReplacedFiles []ReplacedFiles `json:"replaced_files,omitempty"`
 	// CachePruned is what the prune after the apply removed (#678): old
 	// cached versions of the mods it installed or replaced. Absent when it
 	// removed nothing.
@@ -381,6 +394,21 @@ func (s *Service) PlanProfileApply(ctx context.Context, game *domain.Game, profi
 	}
 	// #638: the shared paths the apply hands on, named before it runs.
 	plan.Handoffs = s.planApplyHandOffs(ctx, game, plan)
+	// #683: the files the apply keeps because they were replaced outside
+	// lmm, for every mod it takes down or deploys again.
+	removing, deploying := map[string]bool{}, map[string]bool{}
+	for _, m := range plan.ToDisable {
+		removing[domain.ModKey(m.SourceID, m.ID)] = true
+	}
+	for _, m := range plan.ToEnable {
+		deploying[domain.ModKey(m.SourceID, m.ID)] = true
+	}
+	for _, in := range plan.ToInstall {
+		deploying[domain.ModKey(in.Ref.SourceID, in.Ref.ModID)] = true
+	}
+	if plan.ReplacedFiles, err = s.flowReplaced(ctx, game, plan.Profile, removing, deploying); err != nil {
+		return nil, err
+	}
 	plan.CachePrune = s.predictCachePrune(ctx, game, convergeChanges(game.ID, plan.Profile, plan.ToInstall, plan.snapshot))
 	return plan, nil
 }
@@ -1232,6 +1260,7 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 	// #445 gate 2, G2-1: the files it left for another game, and any
 	// original it could not put back, are this flow's to report.
 	s.takeCaptureWarnings(game.ID, OpProfileApply, SwitchInstallWarning, &result.Warnings, nil)
+	result.ReplacedFiles = s.takeReplacedFiles(game.ID)
 	// #546: this deployed the profile, so it ends with what a deploy says
 	// the user must still do for the mods to load (Diablo II: Resurrected's
 	// -mod argument): in the result for the CLI, which prints Warnings, and

@@ -293,10 +293,18 @@ func (jd deployedJudge) judge(ctx context.Context, rel domain.DeployPath, dst st
 			return j
 		}
 	}
-	j.verdict, j.reason = deployedUsers, "its content changed after lmm deployed it"
+	j.verdict, j.reason = deployedUsers, contentChangedNote
 	j.sharesCache = jd.sharesCache(info, states, rel)
 	return j
 }
+
+// The reasons a copy or hard link lmm deployed is no longer its own: its
+// content changed against the fingerprint lmm recorded, or - recorded
+// without one - against the mod's cached copy.
+const (
+	contentChangedNote = "its content changed after lmm deployed it"
+	cacheDiffersNote   = "it differs from the mod's cached copy, and lmm recorded no checksum when it deployed it"
+)
 
 // symlinkReplacementState returns a representative record when mode is not
 // a symlink and every installed row recording the path says it was deployed
@@ -400,7 +408,7 @@ func (jd deployedJudge) judgeUnprinted(j deployedJudgement, info fs.FileInfo, st
 	}
 	if compared && jd.onlyClaimant(states, rel) {
 		j.verdict, j.cacheProof = deployedUsers, true
-		j.reason = "it differs from the mod's cached copy, and lmm recorded no checksum when it deployed it"
+		j.reason = cacheDiffersNote
 		j.sharesCache = jd.sharesCache(info, states, rel)
 		return j
 	}

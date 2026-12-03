@@ -144,7 +144,7 @@ func (s *Service) purgeMods(ctx context.Context, game *domain.Game, profileName 
 		for _, h := range held {
 			switch {
 			case spec.kept == nil:
-				installer.noteHeld(h.removalNote())
+				installer.reportHeld(&mod.Mod, h)
 			case h.userReason != "":
 				*spec.kept = append(*spec.kept, keptPathOf(h.path, PurgeKeptPath{Reason: PurgeKeptUserFile, Note: h.userReason}))
 			default:
@@ -394,7 +394,7 @@ func keptPathOf(p domain.DeployPath, k PurgeKeptPath) PurgeKeptPath {
 
 // replacedLinkNote explains a link the user replaced, shared by purge's kept
 // path and the deployed-identity judge that protects every deploy (#483).
-const replacedLinkNote = "you replaced lmm's link with your own file"
+const replacedLinkNote = "lmm's link was replaced " + replacedOutside
 
 // PurgeStrandedPath is a file a purge removes from a mod_path the game no
 // longer uses (#451): Path relative to ModPath, the mod_path it was

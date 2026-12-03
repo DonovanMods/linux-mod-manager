@@ -508,7 +508,7 @@ func (i *Installer) placeHeir(ctx context.Context, game *domain.Game, profileNam
 	if !heirPlaceable(game, others, file, dstPath) {
 		return false
 	}
-	check := i.keepOnDeploy(ctx, i.judgeFor(game, profileName, others, nil), file, dstPath)
+	check := i.keepOnDeploy(ctx, i.judgeFor(game, profileName, others, nil), file, dstPath, mod)
 	if check.keep {
 		return false
 	}

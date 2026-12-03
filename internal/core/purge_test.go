@@ -331,7 +331,7 @@ func TestService_PurgeProfile_PreservesReplacedDirectoryAsKeptUserFile(t *testin
 	require.Len(t, result.Kept, 1)
 	assert.Equal(t, "plugin.esp", result.Kept[0].Path)
 	assert.Equal(t, core.PurgeKeptUserFile, result.Kept[0].Reason)
-	assert.Equal(t, "you replaced lmm's link with your own file", result.Kept[0].Note)
+	assert.Equal(t, "lmm's link was replaced outside lmm (by you or another program, such as a mod's own updater)", result.Kept[0].Note)
 
 	for _, e := range *seen {
 		if step, ok := e.(core.StepEvent); ok {

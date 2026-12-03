@@ -234,8 +234,9 @@ func TestDeployRoot_ReportsNameTheGameRoot(t *testing.T) {
 		}
 	}
 	require.Len(t, modified, 1, "%+v", result.Findings)
-	assert.Equal(t, "enbseries/effect.fx", modified[0].FileID)
-	assert.Equal(t, domain.RootInstallPath, modified[0].Root)
+	require.Len(t, modified[0].Paths, 1, "#683: one row per mod, every path on it")
+	assert.Equal(t, "enbseries/effect.fx", modified[0].Paths[0].Path)
+	assert.Equal(t, domain.RootInstallPath, modified[0].Paths[0].Root)
 	assert.Contains(t, modified[0].Note, "<game root>/enbseries/effect.fx", "prose names the root")
 	for _, f := range result.Findings {
 		assert.NotContains(t, f.Note, "\x00", "no internal key reaches a finding")

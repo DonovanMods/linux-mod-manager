@@ -291,6 +291,21 @@ type VerifyFinding struct {
 	// source on such a row, so a frontend can re-link from the row alone.
 	// omitempty.
 	Successors []CatalogSuccessor `json:"successors,omitempty"`
+
+	// Paths is every file a grouped deployed_modified row names (#683):
+	// one row per mod whose deployed files were replaced or changed
+	// outside lmm, rather than one per file. Note names a sample; Paths
+	// keeps them all. FileID and Root are then empty - the row is about
+	// several files - and SourceID names the mod's source, so a frontend
+	// can offer the restore (PlanRestoreReplaced) from the row alone.
+	// omitempty.
+	Paths []ReplacedPath `json:"paths,omitempty"`
+	// Restorable reports that `lmm mod restore` (PlanRestoreReplaced) can
+	// put lmm's files back for a grouped deployed_modified row (#683): the
+	// row is the game's active profile's. Restore is never --fix:
+	// it writes over files lmm judges the user's, so it is its own action,
+	// planned and confirmed. omitzero.
+	Restorable bool `json:"restorable,omitzero"`
 }
 
 // notFixableLocal is the reason shared by every repair gated on
@@ -1276,6 +1291,9 @@ func (r *verifyRun) deployedContentPass(installedMods []domain.InstalledMod) err
 			return byKey[domain.ModKey(st.SourceID, st.ModID)].fileFor(st, rel)
 		},
 	}
+	// #683: the replaced files are grouped per mod - one row, every path
+	// on it - and emitted after the walk, in the order the mods came up.
+	var replaced replacedGroups
 	for i, row := range rows {
 		r.progress(VerifyPhaseDeployed, i+1, len(rows))
 		if err := r.ctx.Err(); err != nil {
@@ -1312,6 +1330,10 @@ func (r *verifyRun) deployedContentPass(installedMods []domain.InstalledMod) err
 		if j.verdict != deployedUsers {
 			continue
 		}
+		if ok, changed := isReplacement(j); ok {
+			replaced.add(row.SourceID, row.ModID, names[domain.ModKey(row.SourceID, row.ModID)], row.Path, changed)
+			continue
+		}
 		r.result.Warnings++
 		r.finding(VerifyFinding{
 			ModID:         row.ModID,
@@ -1323,7 +1345,35 @@ func (r *verifyRun) deployedContentPass(installedMods []domain.InstalledMod) err
 			FixableReason: "--fix never writes over a file you changed - " + deployedModifiedRemedy(j.sharesCache),
 		}, VerifyEvent{})
 	}
+	r.replacedRows(replaced.list(ReplacedFiles.verifyNote))
 	return r.blockedPathsPass(installedMods, rows)
+}
+
+// replacedRows reports each mod's replaced files as one grouped
+// deployed_modified row (#683): one warning per mod, every path on it.
+func (r *verifyRun) replacedRows(groups []ReplacedFiles) {
+	if len(groups) == 0 {
+		return
+	}
+	live, err := r.svc.liveProfile(r.ctx, r.game.ID)
+	active := err == nil && live == r.profile
+	for _, g := range groups {
+		reason := "--fix never writes over files lmm did not put there - " + restoreCommand(g.SourceID, g.ModID) + " puts lmm's back, after asking"
+		if !active {
+			reason = fmt.Sprintf("--fix never writes over files lmm did not put there - switch to the %s profile, then run %s to put lmm's back", r.profile, restoreCommand(g.SourceID, g.ModID))
+		}
+		r.result.Warnings++
+		r.finding(VerifyFinding{
+			ModID:         g.ModID,
+			ModName:       g.ModName,
+			SourceID:      g.SourceID,
+			Status:        VerifyStatusDeployedModified,
+			Note:          g.Note,
+			FixableReason: reason,
+			Paths:         g.Paths,
+			Restorable:    active,
+		}, VerifyEvent{})
+	}
 }
 
 // VerifyStatusDeployedBlocked is the status of a verify row for a path a

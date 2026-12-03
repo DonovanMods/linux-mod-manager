@@ -85,6 +85,13 @@ type SwitchPlan struct {
 	// when empty.
 	ReinstallReasons map[string]string `json:"reinstall_reasons,omitempty"`
 
+	// ReplacedFiles is each mod the flow takes down or deploys again whose
+	// deployed files were replaced or changed outside lmm (#683): the flow
+	// keeps them, so the game will not get the mod's own files there until
+	// they are restored (PlanRestoreReplaced). Additive; absent when there
+	// are none.
+	ReplacedFiles []ReplacedFiles `json:"replaced_files,omitempty"`
+
 	// ExternalUnchanged counts the EXTERNAL mods (#269) this switch leaves
 	// exactly as they are because it cannot do anything else: a Steam
 	// Workshop item is game-global, lmm profiles are not, and changing what
@@ -183,7 +190,27 @@ func (s *Service) PlanProfileSwitch(ctx context.Context, game *domain.Game, targ
 		return nil, err
 	}
 	s.settleOwedProfileBackfill(ctx)
-	return s.planProfileSwitchSettled(ctx, game, target)
+	plan, err := s.planProfileSwitchSettled(ctx, game, target)
+	if err != nil {
+		return nil, err
+	}
+	// #683: the files the switch keeps because they were replaced outside
+	// lmm - every mod it takes down or deploys, read from the profile whose
+	// files are there now.
+	removing, deploying := map[string]bool{}, map[string]bool{}
+	for _, m := range plan.ToDisable {
+		removing[domain.ModKey(m.SourceID, m.ID)] = true
+	}
+	for _, m := range plan.ToEnable {
+		deploying[domain.ModKey(m.SourceID, m.ID)] = true
+	}
+	for _, r := range plan.ToInstall {
+		deploying[domain.ModKey(r.SourceID, r.ModID)] = true
+	}
+	if plan.ReplacedFiles, err = s.flowReplaced(ctx, game, plan.From, removing, deploying); err != nil {
+		return nil, err
+	}
+	return plan, nil
 }
 
 // planProfileSwitchHeld is PlanProfileSwitch for a caller already holding
@@ -620,6 +647,12 @@ type SwitchResult struct {
 	Outcomes  []ProfileApplyOutcome `json:"outcomes,omitempty"`
 	Notes     []string              `json:"notes,omitempty"`
 	Warnings  []string              `json:"warnings,omitempty"`
+	// ReplacedFiles is each mod whose files the flow kept because they were
+	// replaced or changed outside lmm (#683): the game still has them, not
+	// the mod's own, until they are restored (PlanRestoreReplaced). Its
+	// Warnings carry the same, one line per mod. Additive; absent when
+	// there are none.
+	ReplacedFiles []ReplacedFiles `json:"replaced_files,omitempty"`
 	// CachePruned is what the prune after the switch removed (#678): old
 	// cached versions of the mods it installed. Absent when it removed
 	// nothing.
@@ -1251,6 +1284,7 @@ func (s *Service) applyProfileSwitch(ctx context.Context, game *domain.Game, pla
 	// #445 gate 2, G2-1: the files it left for another game, and any
 	// original it could not put back, are this flow's to report.
 	s.takeCaptureWarnings(game.ID, OpSwitch, SwitchInstallWarning, &result.Warnings, nil)
+	result.ReplacedFiles = s.takeReplacedFiles(game.ID)
 	// #546: this deployed the profile, so it ends with what a deploy says
 	// the user must still do for the mods to load (Diablo II: Resurrected's
 	// -mod argument): in the result for the CLI, which prints Warnings, and

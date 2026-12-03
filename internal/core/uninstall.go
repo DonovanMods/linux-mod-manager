@@ -107,6 +107,41 @@ type UninstallPlan struct {
 	remove, untrack map[domain.DeployPath]bool
 }
 
+// removalSplit is Installer.uninstall's judgement of paths, read-only
+// (#683): which of them, deployed now, the removal of mod takes, and which
+// it leaves and why - a file replaced or changed outside lmm (judged as
+// keepOnRemoval judges it) or one another game records. A file no profile
+// ever deployed is neither: the removal never touches it, so a preview
+// does not name it. So a preview's count is the apply's.
+func (s *Service) removalSplit(ctx context.Context, installer *Installer, game *domain.Game, profileName string, mod *domain.InstalledMod, paths []domain.DeployPath) ([]domain.DeployPath, []PurgeKeptPath, error) {
+	others, err := installer.otherGamesFor(ctx, game)
+	if err != nil {
+		return nil, nil, err
+	}
+	jd := installer.judgeFor(game, profileName, others, &cachedMod{cache: installer.cache, game: game, mod: &mod.Mod, method: installer.linker.Method()})
+	var remove []domain.DeployPath
+	var kept []PurgeKeptPath
+	for _, f := range paths {
+		if !isDeployedNow(game, f) {
+			continue
+		}
+		dst := deployTarget(game, f)
+		if installer.foreignFile(ctx, game, profileName, f, dst) {
+			continue
+		}
+		if j := jd.judge(ctx, f, dst); j.verdict == deployedUsers {
+			kept = append(kept, keptPathOf(f, PurgeKeptPath{Reason: PurgeKeptUserFile, Note: j.reason}))
+			continue
+		}
+		if h, ok := heldElsewhere(others, f, dst); ok {
+			kept = append(kept, keptPathOf(f, PurgeKeptPath{Reason: PurgeKeptOtherGame, Games: h.games}))
+			continue
+		}
+		remove = append(remove, f)
+	}
+	return remove, kept, nil
+}
+
 // uninstallModNotFoundError preserves PlanUninstall's established sentence
 // while exposing the not-found sentinel that frontends use to answer 404.
 type uninstallModNotFoundError struct{ message string }
@@ -193,11 +228,21 @@ func (s *Service) PlanUninstall(ctx context.Context, game *domain.Game, profileN
 	default:
 		plan.Hooks = uninstallHookNames(s.resolvedHooksForPlan(ctx, game, profileName), opts.SkipHooks)
 		plan.MergedArtifact = s.mergedArtifactEffectForUninstall(ctx, game, profileName, mod)
-		for _, f := range s.deployedPathsFor(ctx, s.getInstaller(game), game, profileName, mod) {
-			if isDeployedNow(game, f) {
-				plan.Files = append(plan.Files, f.String())
-			}
+		// #683: the files the apply keeps - replaced outside lmm, or
+		// another game's - are Kept, not counted as removed: the preview
+		// uses the apply's own judgement.
+		installer, ierr := s.getInstallerForProfile(ctx, game, profileName)
+		if ierr != nil {
+			installer = s.getInstaller(game)
 		}
+		remove, kept, err := s.removalSplit(ctx, installer, game, profileName, mod, s.deployedPathsFor(ctx, installer, game, profileName, mod))
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range remove {
+			plan.Files = append(plan.Files, f.String())
+		}
+		plan.Kept = append(plan.Kept, kept...)
 		if !mod.External {
 			plan.Handoffs = s.planUninstallHandOffs(ctx, game, profileName, &mod.Mod)
 		}

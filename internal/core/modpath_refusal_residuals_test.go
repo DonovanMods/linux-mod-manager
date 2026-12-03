@@ -110,7 +110,7 @@ func TestModPathRefusal_ALinkReplacedByAUserFileIsClearable(t *testing.T) {
 		plan := f.purgePlan(t, "alt")
 
 		assert.Empty(t, plan.Remove)
-		assert.Equal(t, []core.PurgeKeptPath{{Path: "Data/b.esp", Reason: core.PurgeKeptUserFile, Note: "you replaced lmm's link with your own file"}}, plan.Kept)
+		assert.Equal(t, []core.PurgeKeptPath{{Path: "Data/b.esp", Reason: core.PurgeKeptUserFile, Note: "lmm's link was replaced outside lmm (by you or another program, such as a mod's own updater)"}}, plan.Kept)
 	})
 }
 
@@ -294,7 +294,7 @@ func TestVerifyFix_ANonActiveProfilesReplacedLinkIsTheUsers(t *testing.T) {
 			assert.NotContains(t, finding.Note, "not a symlink", "run %d", run)
 		}
 		if run == 1 {
-			assert.Contains(t, findingNotes(report.Result), "you replaced lmm's link with your own file")
+			assert.Contains(t, findingNotes(report.Result), "replaced outside lmm")
 		}
 	}
 

@@ -184,6 +184,12 @@ type DeployResult struct {
 	Skipped  []InstalledRef `json:"skipped,omitempty"`
 	Warnings []string       `json:"warnings,omitempty"`
 	Notes    []string       `json:"notes,omitempty"`
+	// ReplacedFiles is each mod whose files the flow kept because they were
+	// replaced or changed outside lmm (#683): the game still has them, not
+	// the mod's own, until they are restored (PlanRestoreReplaced). Its
+	// Warnings carry the same, one line per mod. Additive; absent when
+	// there are none.
+	ReplacedFiles []ReplacedFiles `json:"replaced_files,omitempty"`
 
 	// MergedArtifact/MergedMods/RawFallbacks mirror the DeployMergeSynced
 	// event for callers with no event sink (#255 - a caller may pass
@@ -253,6 +259,13 @@ type DeployPlan struct {
 	// deploy may run, and warns that the game may not behave as the
 	// curator intended. Absent for a profile with none.
 	Unresolved *CollectionIncomplete `json:"unresolved,omitempty"`
+
+	// ReplacedFiles is each mod the deploy touches whose deployed files were
+	// replaced or changed outside lmm (#683): the deploy keeps them, so
+	// the game will not get the mod's own files there until they are
+	// restored (PlanRestoreReplaced). Every path is listed; Note says it
+	// in a sentence. Additive; absent when there are none.
+	ReplacedFiles []ReplacedFiles `json:"replaced_files,omitempty"`
 
 	// NoChanges reports that this deploy has nothing to act on at all: no
 	// mod selected and no purge pass. It is NOT a claim that the deploy
@@ -411,14 +424,21 @@ func (s *Service) planDeploy(ctx context.Context, game *domain.Game, profileName
 		seen := make(map[domain.DeployPath]bool)
 		installer := s.getInstaller(game)
 		for i := range mods {
+			var fresh []domain.DeployPath
 			for _, f := range s.deployedPathsFor(ctx, installer, game, profileName, &mods[i]) {
-				if seen[f] {
-					continue
+				if !seen[f] {
+					seen[f] = true
+					fresh = append(fresh, f)
 				}
-				seen[f] = true
-				if !isDeployedNow(game, f) {
-					continue
-				}
+			}
+			// #683: what the pass keeps - replaced outside lmm, another
+			// game's - is not counted as removed (Replaced names the
+			// former).
+			remove, _, err := s.removalSplit(ctx, installer, game, profileName, &mods[i], fresh)
+			if err != nil {
+				return nil, err
+			}
+			for _, f := range remove {
 				plan.Purge = append(plan.Purge, f.String())
 			}
 		}
@@ -563,6 +583,18 @@ func (s *Service) planDeploy(ctx context.Context, game *domain.Game, profileName
 		plan.Overrides = s.planDeployOverrides(ctx, game, profileName)
 	}
 	plan.NoChanges = len(plan.Mods) == 0 && len(plan.Purge) == 0
+	if !plan.NoChanges {
+		touched := make([]domain.InstalledMod, 0, len(modsToDeploy))
+		for _, m := range modsToDeploy {
+			touched = append(touched, *m)
+		}
+		if opts.Purge {
+			touched = installedMods
+		}
+		if plan.ReplacedFiles, err = s.replacedFilesOf(ctx, game, profileName, touched, func(r ReplacedFiles) string { return r.planNote("") }); err != nil {
+			return nil, err
+		}
+	}
 	return plan, nil
 }
 
@@ -1076,6 +1108,7 @@ func (s *Service) deployProfile(ctx context.Context, game *domain.Game, profileN
 	// verbosity, in the CLI and in the SPA, rather than only in a log the
 	// default --log-level discards.
 	s.takeCaptureWarnings(game.ID, OpDeploy, DeployWarning, &result.Warnings, emit)
+	result.ReplacedFiles = s.takeReplacedFiles(game.ID)
 
 	for _, w := range deferredWarnings {
 		emit(w)
