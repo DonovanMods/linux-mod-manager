@@ -70,6 +70,10 @@ func (s *Server) routes() {
 	// same single-step settings shape as the four above.
 	s.mux.Handle("POST /api/v1/mods/{source}/{id}/skip-update", s.wrap(s.handleAPIModSkipUpdate))
 	s.mux.Handle("POST /api/v1/mods/{source}/{id}/unskip-update", s.wrap(s.handleAPIModUnskipUpdate))
+	// #684: hand a mod to another program, and take it back - the same
+	// single-step settings shape (api_managed_elsewhere.go).
+	s.mux.Handle("POST /api/v1/mods/{source}/{id}/managed-elsewhere", s.wrap(s.handleAPIModManagedElsewhere))
+	s.mux.Handle("POST /api/v1/mods/{source}/{id}/managed-elsewhere/clear", s.wrap(s.handleAPIModManagedElsewhereClear))
 	// #667: the same skip for every offered update at once, and its undo.
 	s.mux.Handle("POST /api/v1/updates/skip-all", s.wrap(s.handleAPIUpdatesSkipAll))
 	s.mux.Handle("POST /api/v1/updates/unskip-all", s.wrap(s.handleAPIUpdatesUnskipAll))

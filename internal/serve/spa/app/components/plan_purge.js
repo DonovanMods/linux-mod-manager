@@ -25,6 +25,8 @@ export function PurgePlanView({ plan, modal, actions }) {
   // issue 269: the display names of the mods purge will NOT touch, so the shorter
   // mod count above has an explanation on the same screen.
   const external = plan.external ?? [];
+  // issue 684: the mods another program manages - left alone the same way.
+  const managed = plan.managed_elsewhere ?? [];
 
   // The type-the-name gate renders on BOTH branches (MIN-4, the closing
   // wave's gate review). confirmplan.js's typedNameFor.purge demands
@@ -58,10 +60,11 @@ export function PurgePlanView({ plan, modal, actions }) {
       <div class="plan plan--purge">
         <p class="plan__note">
           ${
-            external.length > 0
+            external.length + managed.length > 0
               ? html`Nothing to purge: profile${" "}
-                  <span class="mono">${plan.profile}</span> holds only items
-                  tracked from Steam, and lmm never touches their files.`
+                  <span class="mono">${plan.profile}</span> holds only mods
+                  whose files Steam or another program owns, and lmm never
+                  touches them.`
               : html`Nothing to purge: profile${" "}
                   <span class="mono">${plan.profile}</span> has no installed
                   mods.`
@@ -111,6 +114,24 @@ export function PurgePlanView({ plan, modal, actions }) {
             </h3>
             <ul class="plan__mods">
               ${external.map(
+                (name) =>
+                  html`<li key=${name} class="plan__mod">
+                    <span class="plan__mod-name">${name}</span>
+                  </li>`,
+              )}
+            </ul>
+          </section>
+        `
+      }
+      ${
+        managed.length > 0 &&
+        html`
+          <section class="plan__section" data-testid="purge-managed">
+            <h3 class="plan__heading">
+              Left alone — managed by another program (${managed.length})
+            </h3>
+            <ul class="plan__mods">
+              ${managed.map(
                 (name) =>
                   html`<li key=${name} class="plan__mod">
                     <span class="plan__mod-name">${name}</span>

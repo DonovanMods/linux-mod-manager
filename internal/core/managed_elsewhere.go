@@ -232,7 +232,7 @@ func (s *Service) SetModManagedElsewhere(ctx context.Context, sourceID, modID, g
 		return nil, externalRefusal("hand to another program", row, ReasonSourceExternalNotHandable)
 	}
 	if row.SourceID == domain.SourceMerged {
-		return nil, fmt.Errorf("%s is lmm's own merged artifact, not a mod another program can manage", modID)
+		return nil, fmt.Errorf("%s: %w", modID, ErrMergedArtifactNotHandable)
 	}
 	moved, err := s.db.SetModManagedElsewhere(ctx, sourceID, modID, gameID, profileName, by)
 	if err != nil {
@@ -249,6 +249,11 @@ func (s *Service) SetModManagedElsewhere(ctx context.Context, sourceID, modID, g
 	result.ModSettingResult = *settings
 	return result, nil
 }
+
+// ErrMergedArtifactNotHandable is SetModManagedElsewhere's refusal for lmm's
+// own merged artifact (domain.SourceMerged): lmm builds that file from the
+// profile, so no other program can manage it.
+var ErrMergedArtifactNotHandable = errors.New("lmm's own merged artifact is not a mod another program can manage")
 
 // ErrNotManagedElsewhere is ClearModManagedElsewhere's refusal for a mod
 // that is not managed by another program.

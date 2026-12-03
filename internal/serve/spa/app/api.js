@@ -267,6 +267,24 @@ export const setModLock = (sourceID, modID, version, context) =>
 export const clearModLock = (sourceID, modID, context) =>
   post(scoped(`${modPath(sourceID, modID)}/unlock`, context), {});
 
+/** Hands sourceID/modID to another program (issue 684): lmm keeps tracking
+ * it and leaves its files alone. `by` names the program (free text, may be
+ * empty). Returns core.ManagedElsewhereResult directly - a single-step
+ * write beside lock/unlock, not a job. */
+export const setModManagedElsewhere = (sourceID, modID, by, context) =>
+  post(
+    scoped(`${modPath(sourceID, modID)}/managed-elsewhere`, context),
+    by ? { by } : {},
+  );
+
+/** Makes sourceID/modID managed by lmm again (issue 684). Returns
+ * core.ManagedElsewhereResult directly. */
+export const clearModManagedElsewhere = (sourceID, modID, context) =>
+  post(
+    scoped(`${modPath(sourceID, modID)}/managed-elsewhere/clear`, context),
+    {},
+  );
+
 /** Sets sourceID/modID's update policy ("notify"/"auto"/"pinned"). Returns
  * core.ModSettingResult directly. */
 export const setModUpdatePolicy = (sourceID, modID, policy, context) =>

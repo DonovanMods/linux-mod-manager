@@ -24,7 +24,7 @@ import { takePanelFocus } from "../panelfocus.js";
 import { useSourceName } from "../sourcenames.js";
 import { findingLabel } from "../verify.js";
 import { conflictRole } from "../conflicts.js";
-import { healthLabel } from "../modrows.js";
+import { healthLabel, managedLabel } from "../modrows.js";
 import { pendingToggleLabel, toggleRequestFor } from "../toggleack.js";
 import { displayVersion } from "../version.js";
 import { authorTitle, displayAuthor } from "../author.js";
@@ -443,7 +443,12 @@ export function ModPanel({
           />
         </p>
 
-        ${row.external && html`<${ManagedBySteam} row=${row} />`}
+        ${
+          row.external &&
+          (row.managed_elsewhere
+            ? html`<${ManagedByProgram} row=${row} actions=${actions} />`
+            : html`<${ManagedBySteam} row=${row} />`)
+        }
         ${row.isManual && html`<${ManualDownloadNote} />`}
         ${
           // issue 418: this mod's health, in every state rather than only
@@ -997,6 +1002,50 @@ const STEAM_OWNERSHIP_NOTE =
   "Steam owns its files and applies its updates the next time you launch " +
   "the game. Uninstalling it here removes lmm's tracking only - unsubscribe " +
   "in the Steam client to remove the item itself.";
+
+/**
+ * ManagedByProgram is issue 684's block for a mod another program manages:
+ * which program, what lmm still does with it, and the undo. The undo is a
+ * single-step write (no plan), so its outcome is shown here, inline.
+ */
+export function ManagedByProgram({ row, actions }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function manageWithLmm() {
+    setBusy(true);
+    setError("");
+    try {
+      await actions.clearModManagedElsewhere(row.source_id, row.id);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return html`
+    <section class="slide-over__section" data-testid="managed-by-program">
+      <h3 class="slide-over__heading">${`Managed by ${managedLabel(row)}`}</h3>
+      <p class="slide-over__detail">
+        lmm keeps tracking this mod and leaves its files to that program: no
+        deploys, updates or content checks, and uninstalling it here only stops
+        tracking it. Managing it with lmm again changes nothing on disk - a file
+        the other program replaced is kept as yours.
+      </p>
+      <p class="slide-over__detail">
+        <button
+          type="button"
+          class="button"
+          data-action="manage-with-lmm"
+          disabled=${busy}
+          onClick=${manageWithLmm}
+        >
+          Manage with lmm again
+        </button>
+      </p>
+      ${error && html`<p class="modal__error" role="alert">${error}</p>`}
+    </section>
+  `;
+}
 
 export function ManagedBySteam({ row }) {
   return html`

@@ -186,6 +186,10 @@ export function buildRows(mods, updates, findings, conflicts, verified) {
       // the flag verbatim from domain.InstalledMod so the badge, the hidden
       // actions and the deployable counts all read one fact.
       isExternal: Boolean(mod.external),
+      // issue 684: the second kind of external - a mod another program
+      // manages, named by managedLabel. isExternal is true for it too (lmm
+      // owns neither kind's files), so this only changes the wording.
+      isManaged: Boolean(mod.managed_elsewhere),
       // issue 543: the source will not serve this mod's files, so no batch
       // downloads its update - from the row, or from the update the check
       // just reported.
@@ -272,7 +276,29 @@ export function sortRows(rows, sort) {
  * made.
  */
 export function countExternal(mods) {
-  return (mods ?? []).reduce((n, m) => n + (m.external ? 1 : 0), 0);
+  return (mods ?? []).reduce(
+    (n, m) => n + (m.external && !m.managed_elsewhere ? 1 : 0),
+    0,
+  );
+}
+
+/** Counts mods managed by another program (issue 684) - reported beside
+ * the Steam count, and apart from it, for the same reason. */
+export function countManagedElsewhere(mods) {
+  return (mods ?? []).reduce((n, m) => n + (m.managed_elsewhere ? 1 : 0), 0);
+}
+
+/** managedLabel is what a mod managed by another program (issue 684) is
+ * managed by: its free-text note, or "another program" - core's
+ * domain.InstalledMod.ManagedByLabel. */
+export function managedLabel(mod) {
+  return mod?.managed_by || "another program";
+}
+
+/** externalOwner names who owns an external row's files: Steam, or the
+ * program a managed-elsewhere row names (issue 684). */
+export function externalOwner(mod) {
+  return mod?.managed_elsewhere ? managedLabel(mod) : "Steam";
 }
 
 /**

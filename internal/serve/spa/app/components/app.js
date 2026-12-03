@@ -25,6 +25,7 @@ import { ShortcutsModal } from "./shortcutsmodal.js";
 import { LaunchDriftModal } from "./launchmodal.js";
 import { FomodWizardModal } from "./fomodwizard.js";
 import { FinishCollectionModal } from "./finishcollection.js";
+import { ManagedElsewhereModal } from "./managedelsewheremodal.js";
 import { Toasts } from "./toasts.js";
 import { ReleaseBanner } from "./releasebanner.js";
 import { SchemaBanner } from "./schemabanner.js";
@@ -173,6 +174,14 @@ export function App({ state, onThemeChange, actions }) {
         key=${state.modal.seq}
         modal=${state.modal}
         state=${state}
+        actions=${actions}
+      />`
+    }
+    ${
+      modalType === "managed-elsewhere" &&
+      html`<${ManagedElsewhereModal}
+        key=${`${state.modal.mod.source_id}:${state.modal.mod.id}`}
+        modal=${state.modal}
         actions=${actions}
       />`
     }

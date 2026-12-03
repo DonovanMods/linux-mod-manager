@@ -59,6 +59,12 @@ type adoptPlanRequest struct {
 	// echoes it (AdoptPlan.SkipMatch), which is how a reader tells "no
 	// source matched" from "no lookup was attempted".
 	SkipMatch bool `json:"skip_match,omitzero"`
+	// ManagedElsewhere and ManagedBy mirror `lmm import --managed` and
+	// `--managed-by` (#684): the untracked entries, by file name, to adopt
+	// as managed by another program, and that program. An entry the scan
+	// did not find is a 400.
+	ManagedElsewhere []string `json:"managed_elsewhere,omitempty"`
+	ManagedBy        string   `json:"managed_by,omitzero"`
 }
 
 // adoptApplyRequest is the "options" member POST /api/v1/jobs accepts for
@@ -84,7 +90,11 @@ func planAdoptKind(ctx context.Context, s *Server, sel selection, opts any) (any
 		return nil, nil, fmt.Errorf("adopt plan: unexpected options type %T", opts)
 	}
 
-	plan, err := s.svc.PlanAdopt(ctx, sel.Game, sel.Profile, core.AdoptOptions{SkipMatch: req.SkipMatch})
+	plan, err := s.svc.PlanAdopt(ctx, sel.Game, sel.Profile, core.AdoptOptions{
+		SkipMatch:        req.SkipMatch,
+		ManagedElsewhere: req.ManagedElsewhere,
+		ManagedBy:        req.ManagedBy,
+	})
 	if err != nil {
 		return nil, nil, err
 	}

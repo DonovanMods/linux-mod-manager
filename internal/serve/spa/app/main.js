@@ -36,6 +36,8 @@ import {
   clearModLock as apiClearModLock,
   setModUpdatePolicy as apiSetModUpdatePolicy,
   setModConvert as apiSetModConvert,
+  setModManagedElsewhere as apiSetModManagedElsewhere,
+  clearModManagedElsewhere as apiClearModManagedElsewhere,
   setModCategory as apiSetModCategory,
   getModDetail,
   getModFiles,
@@ -2502,6 +2504,49 @@ async function setModConvert(sourceID, modID, enabled) {
   await refreshAfterModSetting(sourceID, modID);
 }
 
+/** openManagedElsewhereModal opens issue 684's "Managed by another program…"
+ * for one installed mod: the modal asks which program (optional) and
+ * confirms. The row menu that opens it has closed by then, so the profile
+ * picker's trigger is not a fit; openerSelector names the row's own ⋯
+ * button, which stays mounted. */
+function openManagedElsewhereModal(mod, openerSelector) {
+  store.set({
+    modal: {
+      type: "managed-elsewhere",
+      mod: { source_id: mod.source_id, id: mod.id, name: mod.name },
+      openerSelector:
+        openerSelector ??
+        `[data-mod="${CSS.escape(`${mod.source_id}:${mod.id}`)}"] [data-action="row-menu"]`,
+    },
+  });
+}
+
+/** setModManagedElsewhere/clearModManagedElsewhere are issue 684's hand-over
+ * and its undo - the same single-step shape as the settings above. The
+ * library is re-read on success (the row's mark, its hidden actions); the
+ * health and conflicts reads follow, since what verify checks and which
+ * paths lmm claims both changed. A failure rejects with the ApiError for
+ * the caller to show. */
+async function setModManagedElsewhere(sourceID, modID, by) {
+  const context = {
+    game: store.get().route.game,
+    profile: store.get().route.profile,
+  };
+  const result = await apiSetModManagedElsewhere(sourceID, modID, by, context);
+  await refreshAfterModSetting(sourceID, modID);
+  return result;
+}
+
+async function clearModManagedElsewhere(sourceID, modID) {
+  const context = {
+    game: store.get().route.game,
+    profile: store.get().route.profile,
+  };
+  const result = await apiClearModManagedElsewhere(sourceID, modID, context);
+  await refreshAfterModSetting(sourceID, modID);
+  return result;
+}
+
 /** setModCategory is issue 592's user category - the same single-step shape as
  * the settings above. The mods list is re-read on success, so a grouped
  * library moves the row to its new group. */
@@ -3590,6 +3635,9 @@ const actions = {
   setModUpdatePolicy,
   setModConvert,
   setModCategory,
+  openManagedElsewhereModal,
+  setModManagedElsewhere,
+  clearModManagedElsewhere,
   skipModUpdate,
   unskipModUpdate,
   skipAllUpdates,

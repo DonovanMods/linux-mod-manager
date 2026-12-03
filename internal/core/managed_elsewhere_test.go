@@ -440,3 +440,26 @@ func TestManagedElsewhere_AdoptCanAdoptAModAsManagedElsewhere(t *testing.T) {
 	}
 	assert.True(t, missing, "%+v", report.Result.Findings)
 }
+
+func TestManagedElsewhere_SnapshotRestoreLeavesItAloneAndNamesTheProgram(t *testing.T) {
+	svc := newFlowsTestService(t)
+	game := managedTestGame(t)
+	require.NoError(t, svc.SaveGame(context.Background(), game))
+	paths := seedManagedMod(t, svc, game)
+	ctx := context.Background()
+
+	_, err := svc.CreateSnapshot(ctx, game, "default", "known-good")
+	require.NoError(t, err)
+	plan, err := svc.PlanSnapshotRestore(ctx, game, "known-good")
+	require.NoError(t, err)
+	assert.Empty(t, plan.ToPurge)
+	assert.Empty(t, plan.External, "it is not a Steam item")
+	assert.Equal(t, []string{"TradeSkillMaster"}, plan.ManagedElsewhere)
+
+	_, err = svc.ApplySnapshotRestore(ctx, game, plan, core.SnapshotRestoreOptions{}, nil)
+	require.NoError(t, err)
+	assertAppFiles(t, paths)
+	row, err := svc.GetInstalledMod(ctx, "src", "tsm", game.ID, "default")
+	require.NoError(t, err)
+	assert.True(t, row.ManagedElsewhere)
+}

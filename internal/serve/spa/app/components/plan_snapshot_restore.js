@@ -19,6 +19,7 @@ import { html } from "../render.js";
 import { PlanAdvanced, PlanOption, ApplyOption } from "./planoptions.js";
 import { relativeTime } from "../relativetime.js";
 import { displayVersion } from "../version.js";
+import { countOf } from "../modrows.js";
 
 /** SnapshotRestorePlanView renders core.SnapshotRestorePlan
  * (internal/core/snapshot_restore.go). */
@@ -30,6 +31,7 @@ export function SnapshotRestorePlanView({ plan, modal, actions }) {
   const refusals = plan.refusals ?? [];
 
   const external = plan.external ?? [];
+  const managed = plan.managed_elsewhere ?? [];
   const restorable = originals.filter((o) => o.status === "restorable");
   const unavailable = originals.filter((o) => o.status !== "restorable");
   const listed = mods.filter((m) => !m.error);
@@ -83,6 +85,15 @@ export function SnapshotRestorePlanView({ plan, modal, actions }) {
         html`
           <p class="plan__note" data-testid="restore-external">
             ${`${external.length} Steam Workshop item${external.length === 1 ? "" : "s"} stay${external.length === 1 ? "s" : ""} exactly as Steam has ${external.length === 1 ? "it" : "them"}: ${external.join(", ")}.`}
+          </p>
+        `
+      }
+      ${
+        // issue 684: the same, for the mods another program manages.
+        managed.length > 0 &&
+        html`
+          <p class="plan__note" data-testid="restore-managed">
+            ${`${countOf(managed.length, "mod")} managed by another program stay${managed.length === 1 ? "s" : ""} exactly as that program has ${managed.length === 1 ? "it" : "them"}: ${managed.join(", ")}.`}
           </p>
         `
       }

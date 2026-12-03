@@ -1436,11 +1436,18 @@ function HealthCard({
                       <span class="card__row-name"
                         >${findingSubject(f)}${
                           f.external &&
-                          html` <span
-                            class="badge"
-                            data-testid="finding-external"
-                            >Steam</span
-                          >`
+                          (f.managed_elsewhere
+                            ? html` <span
+                                class="badge"
+                                data-testid="finding-managed"
+                                title=${`Managed by ${f.managed_by || "another program"}`}
+                                >Managed</span
+                              >`
+                            : html` <span
+                                class="badge"
+                                data-testid="finding-external"
+                                >Steam</span
+                              >`)
                         }${
                           isInformational(f) &&
                           html` <span
@@ -1626,6 +1633,11 @@ export function verifyCoverage(result) {
   const parts = [];
   if (external > 0) {
     parts.push(`${external} tracked from Steam, checked for presence`);
+  }
+  // issue 684: the mods another program manages - checked the same way.
+  const managed = result?.managed_elsewhere ?? 0;
+  if (managed > 0) {
+    parts.push(`${managed} managed by another program, checked for presence`);
   }
   if (unverified > 0) {
     parts.push(`${unverified} with nothing to compare`);

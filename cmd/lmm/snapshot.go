@@ -372,6 +372,11 @@ func renderSnapshotRestorePlan(service *core.Service, plan *core.SnapshotRestore
 		fmt.Printf("%d Steam Workshop item(s) are left alone: %s\n",
 			len(plan.External), strings.Join(plan.External, ", "))
 	}
+	if len(plan.ManagedElsewhere) > 0 {
+		// #684: the same, for mods another program manages.
+		fmt.Printf("%d mod(s) managed by another program are left alone: %s\n",
+			len(plan.ManagedElsewhere), strings.Join(plan.ManagedElsewhere, ", "))
+	}
 
 	restorable, unavailable := 0, 0
 	for _, o := range plan.Originals {

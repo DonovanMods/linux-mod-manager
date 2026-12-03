@@ -171,6 +171,11 @@ type SnapshotRestorePlan struct {
 	// Names, deduplicated, snapshot profile first.
 	External []string `json:"external,omitempty"`
 
+	// ManagedElsewhere names the mods managed by another program (#684) in
+	// either purge set: like External they are left entirely alone, and
+	// listed apart because Steam is not what manages them. omitempty.
+	ManagedElsewhere []string `json:"managed_elsewhere,omitempty"`
+
 	// Originals is every file the snapshot recorded as replaced, each with
 	// the verdict on whether it can go back.
 	Originals []SnapshotRestoreOriginal `json:"originals"`
@@ -351,7 +356,8 @@ func (s *Service) PlanSnapshotRestore(ctx context.Context, game *domain.Game, na
 	// be previewed as one. The freshness snapshot below is still taken over
 	// the FULL set: Ruling 5 is about whether the world moved, and an
 	// external row appearing or vanishing absolutely is a move.
-	toPurge, external := partitionExternal(installed)
+	toPurge, _ := partitionExternal(installed)
+	external, managedElsewhere := splitExternalNames(installed)
 
 	snapshot, err := s.snapshotOf(ctx, game.ID, installed)
 	if err != nil {
@@ -363,7 +369,9 @@ func (s *Service) PlanSnapshotRestore(ctx context.Context, game *domain.Game, na
 		ToPurge:  toPurge,
 		External: external,
 		snapshot: snapshot,
-		doc:      doc,
+		// #684: a mod another program manages is left alone the same way.
+		ManagedElsewhere: managedElsewhere,
+		doc:              doc,
 	}
 
 	// Review finding 2: if another profile is active, its deployment is
@@ -382,10 +390,12 @@ func (s *Service) PlanSnapshotRestore(ctx context.Context, game *domain.Game, na
 		if err != nil {
 			return nil, fmt.Errorf("getting installed mods: %w", err)
 		}
-		activeToPurge, activeExternal := partitionExternal(activeMods)
+		activeToPurge, _ := partitionExternal(activeMods)
+		activeExternal, activeManaged := splitExternalNames(activeMods)
 		plan.ActiveProfile = live
 		plan.ToPurgeActive = activeToPurge
 		plan.External = appendUnseen(plan.External, activeExternal)
+		plan.ManagedElsewhere = appendUnseen(plan.ManagedElsewhere, activeManaged)
 		// The freshness precondition for the active profile too, over the
 		// FULL set for the same reason the snapshot profile's is (an
 		// external row appearing or vanishing is a move).
