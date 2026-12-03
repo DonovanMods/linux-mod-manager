@@ -25,6 +25,18 @@ function shellQuoteArg(value) {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
+/** keptGroups counts the files an uninstall keeps by why (issue 683): one
+ * line per reason, in core's own words, so 756 files an addon's updater
+ * replaced read as one line, their paths behind a disclosure. */
+export function keptGroups(kept) {
+  const by = new Map();
+  for (const k of kept ?? []) {
+    const why = k.note || keptReason(k);
+    by.set(why, (by.get(why) ?? 0) + 1);
+  }
+  return [...by].map(([why, count]) => ({ why, count }));
+}
+
 /** UninstallPlanView renders core.UninstallPlan (internal/core/uninstall.go). */
 export function UninstallPlanView({ plan, modal, actions }) {
   const files = plan.files ?? [];
@@ -92,23 +104,35 @@ export function UninstallPlanView({ plan, modal, actions }) {
                     <h3 class="plan__heading">
                       Kept in place (${kept.length})
                     </h3>
-                    <ul class="plan__paths" data-testid="uninstall-kept">
-                      ${kept.map(
-                        (k) => html`
-                          <li
-                            key=${deployedKey(k.path, k.root)}
-                            data-reason=${k.reason}
-                          >
-                            <span class="mono"
-                              >${deployedPath(k.path, k.root)}</span
-                            >${" "}
-                            <span class="plan__mod-detail"
-                              >— ${k.note || keptReason(k)}</span
-                            >
-                          </li>
-                        `,
+                    <ul class="plan__warnings" data-testid="uninstall-kept">
+                      ${keptGroups(kept).map(
+                        (g) =>
+                          html`<li key=${g.why} class="plan__note">
+                            ${`${g.count} ${g.count === 1 ? "file" : "files"} — ${g.why}`}
+                          </li>`,
                       )}
                     </ul>
+                    <details class="plan__disclosure">
+                      <summary class="plan__disclosure-summary">
+                        ${`Show the ${kept.length === 1 ? "file" : `${kept.length} files`}`}
+                      </summary>
+                      <ul
+                        class="plan__paths"
+                        data-testid="uninstall-kept-paths"
+                      >
+                        ${kept.map(
+                          (k) => html`
+                            <li
+                              key=${deployedKey(k.path, k.root)}
+                              class="mono"
+                              data-reason=${k.reason}
+                            >
+                              ${deployedPath(k.path, k.root)}
+                            </li>
+                          `,
+                        )}
+                      </ul>
+                    </details>
                   </section>
                 `
               }

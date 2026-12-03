@@ -76,7 +76,9 @@ Restore lists every file it will overwrite and asks first; what is there
 now is lost. If one of the listed files changes between that list and your
 answer, it overwrites nothing; run it again to see what is there now. A
 directory standing where a file should be is never removed: restore lists
-it as left as is. Restore works on the active profile, whose files the game
+it as left as is. Nor does restore write through a folder that is a link
+out of the game's folders (a development copy of an addon linked into
+`AddOns`, say): it lists those files as left as is too. Restore works on the active profile, whose files the game
 folder holds.
 
 If the other program keeps replacing the files, restoring them only starts

@@ -145,7 +145,7 @@ func TestRenderUninstallPlan_CountsTheFilesItKeeps(t *testing.T) {
 		renderUninstallPlan(&core.UninstallPlan{
 			Mod:   domain.InstalledMod{Mod: domain.Mod{ID: "a", SourceID: "src", Name: "Mod A"}},
 			Files: []string{"b.esp"},
-			Kept:  []core.PurgeKeptPath{{Path: "a.esp", Reason: core.PurgeKeptUserFile, Note: "lmm's link was replaced outside lmm"}},
+			Kept:  []core.PurgeKeptPath{{Path: "a.esp", Reason: core.PurgeKeptUserFile, Note: "lmm's link was replaced outside lmm (by you or another program, such as an addon's own updater)"}},
 		}, "default")
 		return nil
 	})

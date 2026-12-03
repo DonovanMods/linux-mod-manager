@@ -202,6 +202,12 @@ type deployedJudge struct {
 	// there is none to compare with (#466 review D10): the proof a record
 	// with no fingerprint can still have.
 	cached func(st db.DeployedFileState, rel domain.DeployPath) string
+	// estimate trusts a regular file whose size and modification time are
+	// what a fingerprint recorded, on a filesystem whose inode change time
+	// cannot be trusted (#683 review), rather than hashing it: a plan's
+	// estimate of what its apply keeps, never a removal's or a restore's
+	// own judgement, which hash.
+	estimate bool
 }
 
 // judge decides whether dst, the deployed path rel of the judge's game,
@@ -273,6 +279,13 @@ func (jd deployedJudge) judge(ctx context.Context, rel domain.DeployPath, dst st
 	if fsKeepsChangeTime(dst) {
 		for _, st := range prints {
 			if unchangedSince(info, st.Fingerprint) {
+				j.verdict = deployedOurs
+				return j
+			}
+		}
+	} else if jd.estimate {
+		for _, st := range prints {
+			if st.Fingerprint.Size == info.Size() && st.Fingerprint.MTime == info.ModTime().UnixNano() {
 				j.verdict = deployedOurs
 				return j
 			}
@@ -538,7 +551,10 @@ var statfsType = func(path string) (int64, error) {
 // vfat and exFAT have none - their "ctime" is the mtime, which a user can
 // set, at a granularity of up to two seconds - and NTFS, FUSE and anything
 // unknown are not trusted either: a file there is always hashed.
-func fsKeepsChangeTime(path string) bool {
+//
+// A variable so a test can stand in for NTFS on a filesystem that keeps
+// one (SetChangeTimeUntrustedForTest).
+var fsKeepsChangeTime = func(path string) bool {
 	typ, err := statfsType(path)
 	return err == nil && changeTimeFilesystems[typ]
 }

@@ -320,7 +320,7 @@ func (s *Service) updatesReplaced(ctx context.Context, game *domain.Game, profil
 	}
 	return s.replacedFilesOf(ctx, game, profileName, mods, func(r ReplacedFiles) string {
 		return r.planNote(to[domain.ModKey(r.SourceID, r.ModID)])
-	})
+	}, true)
 }
 
 // predictBatchPrune is predictCachePrune over a batch's updates: each

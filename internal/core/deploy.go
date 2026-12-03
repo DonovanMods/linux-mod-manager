@@ -423,6 +423,11 @@ func (s *Service) planDeploy(ctx context.Context, game *domain.Game, profileName
 		purgeMods = len(mods)
 		seen := make(map[domain.DeployPath]bool)
 		installer := s.getInstaller(game)
+		// Read once for every mod the pass splits (#683 review).
+		others, err := installer.otherGamesFor(ctx, game)
+		if err != nil {
+			return nil, err
+		}
 		for i := range mods {
 			var fresh []domain.DeployPath
 			for _, f := range s.deployedPathsFor(ctx, installer, game, profileName, &mods[i]) {
@@ -434,7 +439,7 @@ func (s *Service) planDeploy(ctx context.Context, game *domain.Game, profileName
 			// #683: what the pass keeps - replaced outside lmm, another
 			// game's - is not counted as removed (Replaced names the
 			// former).
-			remove, _, err := s.removalSplit(ctx, installer, game, profileName, &mods[i], fresh)
+			remove, _, err := s.removalSplit(ctx, installer, game, profileName, &mods[i], fresh, others)
 			if err != nil {
 				return nil, err
 			}
@@ -591,7 +596,7 @@ func (s *Service) planDeploy(ctx context.Context, game *domain.Game, profileName
 		if opts.Purge {
 			touched = installedMods
 		}
-		if plan.ReplacedFiles, err = s.replacedFilesOf(ctx, game, profileName, touched, func(r ReplacedFiles) string { return r.planNote("") }); err != nil {
+		if plan.ReplacedFiles, err = s.replacedFilesOf(ctx, game, profileName, touched, func(r ReplacedFiles) string { return r.planNote("") }, true); err != nil {
 			return nil, err
 		}
 	}

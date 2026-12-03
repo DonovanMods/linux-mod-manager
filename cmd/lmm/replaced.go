@@ -27,38 +27,54 @@ func replacedCount(groups []core.ReplacedFiles) int {
 }
 
 // keptSummary says, in one clause, why a removal leaves kept: "2 replaced
-// or changed outside lmm, 1 recorded by another game".
+// or changed outside lmm, 1 that could not be checked, 1 recorded by
+// another game" - each user-file keep under its own cause (#683 review).
 func keptSummary(kept []core.PurgeKeptPath) string {
-	var user, handed, games, profiles int
+	const (
+		otherGame    = "recorded by another game"
+		otherProfile = "recorded by another profile"
+	)
+	counts := map[string]int{}
 	for _, k := range kept {
 		switch k.Reason {
 		case core.PurgeKeptUserFile:
-			if k.Note == "" {
-				handed++
-			} else {
-				user++
-			}
+			counts[keptCauseLabel(k.UserFileCause())]++
 		case core.PurgeKeptOtherGame:
-			games++
+			counts[otherGame]++
 		default:
-			profiles++
+			counts[otherProfile]++
 		}
 	}
 	var parts []string
-	for _, p := range []struct {
-		n    int
-		what string
-	}{
-		{user, "replaced or changed outside lmm"},
-		{handed, "the game hands to you"},
-		{games, "recorded by another game"},
-		{profiles, "recorded by another profile"},
+	for _, what := range []string{
+		keptCauseLabel(core.KeptCauseReplaced),
+		keptCauseLabel(core.KeptCauseUnchecked),
+		keptCauseLabel(core.KeptCauseUnrecorded),
+		keptCauseLabel(core.KeptCauseYours),
+		keptCauseLabel(core.KeptCauseHanded),
+		otherGame,
+		otherProfile,
 	} {
-		if p.n > 0 {
-			parts = append(parts, fmt.Sprintf("%d %s", p.n, p.what))
+		if counts[what] > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", counts[what], what))
 		}
 	}
 	return strings.Join(parts, ", ")
+}
+
+// keptCauseLabel is a user-file keep's cause as keptSummary counts it.
+func keptCauseLabel(c core.KeptCause) string {
+	switch c {
+	case core.KeptCauseReplaced:
+		return "replaced or changed outside lmm"
+	case core.KeptCauseUnchecked:
+		return "that could not be checked"
+	case core.KeptCauseUnrecorded:
+		return "lmm has no record of deploying"
+	case core.KeptCauseHanded:
+		return "the game hands to you"
+	}
+	return "kept as yours"
 }
 
 // printRemovalKept prints the files a removal plan keeps: a count with why,

@@ -112,12 +112,10 @@ type UninstallPlan struct {
 // it leaves and why - a file replaced or changed outside lmm (judged as
 // keepOnRemoval judges it) or one another game records. A file no profile
 // ever deployed is neither: the removal never touches it, so a preview
-// does not name it. So a preview's count is the apply's.
-func (s *Service) removalSplit(ctx context.Context, installer *Installer, game *domain.Game, profileName string, mod *domain.InstalledMod, paths []domain.DeployPath) ([]domain.DeployPath, []PurgeKeptPath, error) {
-	others, err := installer.otherGamesFor(ctx, game)
-	if err != nil {
-		return nil, nil, err
-	}
+// does not name it. So a preview's count is the apply's. others is what
+// the overlapping games record (Installer.otherGamesFor), read once by the
+// caller however many mods it splits.
+func (s *Service) removalSplit(ctx context.Context, installer *Installer, game *domain.Game, profileName string, mod *domain.InstalledMod, paths []domain.DeployPath, others *otherGameRecords) ([]domain.DeployPath, []PurgeKeptPath, error) {
 	jd := installer.judgeFor(game, profileName, others, &cachedMod{cache: installer.cache, game: game, mod: &mod.Mod, method: installer.linker.Method()})
 	var remove []domain.DeployPath
 	var kept []PurgeKeptPath
@@ -129,12 +127,21 @@ func (s *Service) removalSplit(ctx context.Context, installer *Installer, game *
 		if installer.foreignFile(ctx, game, profileName, f, dst) {
 			continue
 		}
-		if j := jd.judge(ctx, f, dst); j.verdict == deployedUsers {
+		j := jd.judge(ctx, f, dst)
+		if j.verdict == deployedUsers {
 			kept = append(kept, keptPathOf(f, PurgeKeptPath{Reason: PurgeKeptUserFile, Note: j.reason}))
 			continue
 		}
 		if h, ok := heldElsewhere(others, f, dst); ok {
 			kept = append(kept, keptPathOf(f, PurgeKeptPath{Reason: PurgeKeptOtherGame, Games: h.games}))
+			continue
+		}
+		// #469, as Installer.uninstall's last keep: a regular file at a
+		// symlink deployment's path that the judge could not call the
+		// user's is still its replacement of lmm's link, under a purge.
+		ownCopy := j.verdict == deployedOurs && j.regular
+		if installer.keepReplacedLinks && installer.linker.Method() == domain.LinkSymlink && !ownCopy && replacedLink(dst) {
+			kept = append(kept, keptPathOf(f, PurgeKeptPath{Reason: PurgeKeptUserFile, Note: replacedLinkNote}))
 			continue
 		}
 		remove = append(remove, f)
@@ -235,7 +242,11 @@ func (s *Service) PlanUninstall(ctx context.Context, game *domain.Game, profileN
 		if ierr != nil {
 			installer = s.getInstaller(game)
 		}
-		remove, kept, err := s.removalSplit(ctx, installer, game, profileName, mod, s.deployedPathsFor(ctx, installer, game, profileName, mod))
+		others, err := installer.otherGamesFor(ctx, game)
+		if err != nil {
+			return nil, err
+		}
+		remove, kept, err := s.removalSplit(ctx, installer, game, profileName, mod, s.deployedPathsFor(ctx, installer, game, profileName, mod), others)
 		if err != nil {
 			return nil, err
 		}

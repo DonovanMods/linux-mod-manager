@@ -19,7 +19,9 @@ restore` takes them back (#683).** When another program (an addon's own
   path (the row's new `paths`, plus `restorable`). `lmm mod restore
 <mod-id>` (and **Restore lmm's files…** on the web UI's Health row) lists
   every file it will overwrite with the mod's own, asks first, and writes
-  nothing if any listed file changed since the list. `--fix` alone still
+  nothing if any listed file changed since the list, or a file it needs from
+  the cache is gone. It never writes through a folder that links out of
+  the game's folders (an addon's development checkout linked in). `--fix` alone still
   never overwrites such a file. Deploy, update, profile switch and profile
   apply now say in the plan, and again in the result, how many files they
   will keep and that the game will not get the new version of them until

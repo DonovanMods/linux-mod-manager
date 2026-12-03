@@ -253,9 +253,19 @@ func isReplacement(j deployedJudgement) (ok, changed bool) {
 // mod is not read. A file the profile's overrides replace (#630) is the
 // profile's own choice and never listed.
 //
+// A file another game whose mod directory overlaps game's records is never
+// listed: it may be that game's own deployment, and a restore must never
+// write over it.
+//
+// estimate is a plan's: on a filesystem with no trustworthy inode change
+// time, a copy whose size and mtime are what lmm recorded is taken as
+// lmm's without hashing it (deployedJudge.estimate), so a deploy, update,
+// switch or apply plan does not hash every deployed copy. A restore, which
+// overwrites what it lists, passes false.
+//
 // A read failure is returned: a plan that cannot say what it keeps fails
 // rather than claim it keeps nothing.
-func (s *Service) replacedFilesOf(ctx context.Context, game *domain.Game, profileName string, mods []domain.InstalledMod, note func(ReplacedFiles) string) ([]ReplacedFiles, error) {
+func (s *Service) replacedFilesOf(ctx context.Context, game *domain.Game, profileName string, mods []domain.InstalledMod, note func(ReplacedFiles) string, estimate bool) ([]ReplacedFiles, error) {
 	if s.db == nil || len(mods) == 0 {
 		return nil, nil
 	}
@@ -277,8 +287,13 @@ func (s *Service) replacedFilesOf(ctx context.Context, game *domain.Game, profil
 	for k, m := range byKey {
 		cached[k] = &cachedMod{cache: gameCache, game: game, mod: &m.Mod, method: m.LinkMethod}
 	}
+	others, err := s.getInstaller(game).otherGamesFor(ctx, game)
+	if err != nil {
+		return nil, err
+	}
 	jd := deployedJudge{
 		db: s.db, game: game, profile: profileName, cacheRoots: s.cacheRoots(game),
+		others: others, estimate: estimate,
 		cached: func(st db.DeployedFileState, rel domain.DeployPath) string {
 			return cached[domain.ModKey(st.SourceID, st.ModID)].fileFor(st, rel)
 		},
@@ -298,6 +313,9 @@ func (s *Service) replacedFilesOf(ctx context.Context, game *domain.Game, profil
 			continue
 		}
 		if !worthJudging(jd, dst) {
+			continue
+		}
+		if _, held := heldElsewhere(others, row.Path, dst); held {
 			continue
 		}
 		j := jd.judge(ctx, row.Path, dst)
@@ -332,7 +350,7 @@ func (s *Service) flowReplaced(ctx context.Context, game *domain.Game, profileNa
 			return r.planNote("")
 		}
 		return r.removalPlanNote()
-	})
+	}, true)
 }
 
 // judgeableRow reports whether row names a file under game's current
@@ -437,4 +455,45 @@ func (s *Service) takeReplacedFiles(gameID string) []ReplacedFiles {
 	}
 	r := store.takeReplacedReport()
 	return append(r.deployed, r.removed...)
+}
+
+// KeptCause is the kind of reason a removal keeps a PurgeKeptUserFile path
+// (#683 review): what a summary counts it under, so "replaced or changed
+// outside lmm" is never said of a file lmm could not check, or of one it
+// has no record of.
+type KeptCause string
+
+// The KeptCause values.
+const (
+	// KeptCauseReplaced: replaced or changed outside lmm - `lmm mod
+	// restore` puts lmm's back.
+	KeptCauseReplaced KeptCause = "replaced"
+	// KeptCauseUnchecked: the file, its record or its content could not
+	// be read, so lmm could not tell whose it is.
+	KeptCauseUnchecked KeptCause = "unchecked"
+	// KeptCauseUnrecorded: lmm has no record of deploying what is there.
+	KeptCauseUnrecorded KeptCause = "unrecorded"
+	// KeptCauseHanded: the game's adapter hands the file to the user.
+	KeptCauseHanded KeptCause = "handed"
+	// KeptCauseYours: any other reason the file is the user's.
+	KeptCauseYours KeptCause = "yours"
+)
+
+// UserFileCause is k's KeptCause, read from the sentence core wrote in
+// Note; "" for a path kept for any reason but PurgeKeptUserFile.
+func (k PurgeKeptPath) UserFileCause() KeptCause {
+	if k.Reason != PurgeKeptUserFile {
+		return ""
+	}
+	switch {
+	case k.Note == "":
+		return KeptCauseHanded
+	case k.Note == replacedLinkNote, k.Note == contentChangedNote, k.Note == cacheDiffersNote:
+		return KeptCauseReplaced
+	case strings.Contains(k.Note, "could not be"):
+		return KeptCauseUnchecked
+	case strings.Contains(k.Note, "lmm has no record of deploying"):
+		return KeptCauseUnrecorded
+	}
+	return KeptCauseYours
 }

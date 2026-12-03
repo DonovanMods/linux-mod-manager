@@ -87,6 +87,7 @@ func newE2EReplacedFilesFixture(t *testing.T) (e2eFixture, map[string][]byte) {
 		"Addon/d.lua": []byte("d"),
 	}
 	mod := domain.Mod{ID: "tsm", SourceID: "fake", Name: "Trade Addon", Version: "1.0", GameID: game.ID}
+	src.addMod(fakeSourceMod{Mod: mod})
 	seedInstalledMod(t, svc, game, mod, true, files)
 	require.NoError(t, svc.NewProfileManager().AddMod(ctx, game.ID, "default", domain.ModReference{SourceID: "fake", ModID: "tsm", Version: "1.0"}))
 	_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
@@ -100,4 +101,32 @@ func newE2EReplacedFilesFixture(t *testing.T) (e2eFixture, map[string][]byte) {
 	baseURL := startE2EServer(t, svc)
 	bctx, browserErrors := newE2EBrowser(t)
 	return e2eFixture{Ctx: bctx, BaseURL: baseURL, Svc: svc, Game: game, Profile: "default", BrowserErrors: browserErrors}, files
+}
+
+// TestE2E_UninstallPlan_CountsTheReplacedFilesItKeeps: the uninstall
+// preview of a mod whose four files another program replaced counts them
+// in one line with core's reason, their paths behind a closed disclosure -
+// not a list of every path - and counts only what it removes as removed.
+func TestE2E_UninstallPlan_CountsTheReplacedFilesItKeeps(t *testing.T) {
+	f, _ := newE2EReplacedFilesFixture(t)
+	const modal = `.modal[data-kind="uninstall"]`
+	var lines, open int
+	var text string
+	var visiblePaths bool
+	f.runInBrowser(t,
+		chromedp.Navigate(f.SlideOverPath("fake", "tsm")),
+		chromedp.WaitVisible(`.slide-over__actions .button--danger`, chromedp.ByQuery),
+		clickWhenSettled(`.slide-over__actions .button--danger`),
+		chromedp.WaitVisible(modal+` [data-testid="uninstall-kept"]`, chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelectorAll('`+modal+` [data-testid="uninstall-kept"] li').length`, &lines),
+		textContent(modal+` [data-testid="uninstall-kept"]`, &text),
+		chromedp.Evaluate(`document.querySelectorAll('`+modal+` details[open]').length`, &open),
+		chromedp.Evaluate(`(() => { const l = document.querySelector('`+modal+` [data-testid="uninstall-kept-paths"]'); return !!l && l.checkVisibility(); })()`, &visiblePaths),
+	)
+	assert.Equal(t, 1, lines, "one line for the four files")
+	assert.Contains(t, text, "4 files")
+	assert.Contains(t, text, "replaced outside lmm")
+	assert.Zero(t, open, "the paths are behind a closed disclosure")
+	assert.False(t, visiblePaths)
+	assert.Empty(t, f.BrowserErrors())
 }

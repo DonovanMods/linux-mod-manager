@@ -574,3 +574,11 @@ func ForgetFileListVouchesForTest(s *Service) {
 	defer s.fileLists.mu.Unlock()
 	s.fileLists.vouches = nil
 }
+
+// SetChangeTimeUntrustedForTest makes every filesystem one whose inode
+// change time lmm does not trust (NTFS, FUSE, exFAT), until restore.
+func SetChangeTimeUntrustedForTest() (restore func()) {
+	prev := fsKeepsChangeTime
+	fsKeepsChangeTime = func(string) bool { return false }
+	return func() { fsKeepsChangeTime = prev }
+}

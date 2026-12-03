@@ -22,10 +22,13 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
+
+	"golang.org/x/sys/unix"
 )
 
 // RestoreReplacedPlan is PlanRestoreReplaced's description of a restore:
@@ -54,6 +57,9 @@ type RestoreReplacedPlan struct {
 	seen map[domain.DeployPath]pathState
 	// members maps each Restore path to its cache member.
 	members map[domain.DeployPath]string
+	// dirs is the folder each Restore path is in, resolved: the apply
+	// writes only while it is still where the plan found it.
+	dirs map[domain.DeployPath]restoreDir
 }
 
 // RestoreSkippedPath is a replaced file a restore leaves, and why.
@@ -81,6 +87,7 @@ const (
 	restoreSkipNotShipped = "the mod's installed version no longer ships it"
 	restoreSkipDirectory  = "a directory is there now; lmm never removes a directory - move it aside, then restore again"
 	restoreSkipGone       = "nothing is there any more; `lmm deploy` puts the mod's file back"
+	restoreSkipNoCache    = "the mod's cached copy of it is missing; `lmm verify --fix` downloads it again"
 )
 
 // PlanRestoreReplaced plans putting the mod sourceID/modID's own files back
@@ -114,13 +121,14 @@ func (s *Service) PlanRestoreReplaced(ctx context.Context, game *domain.Game, pr
 	case !mod.Enabled || !mod.Deployed:
 		return nil, fmt.Errorf("%s is not deployed, so it has no files to restore; `lmm deploy %s` deploys it", mod.Name, mod.ID)
 	}
-	groups, err := s.replacedFilesOf(ctx, game, profileName, []domain.InstalledMod{*mod}, nil)
+	groups, err := s.replacedFilesOf(ctx, game, profileName, []domain.InstalledMod{*mod}, nil, false)
 	if err != nil {
 		return nil, err
 	}
 	plan := &RestoreReplacedPlan{
 		Profile: profileName, Mod: *mod, Restore: []ReplacedPath{},
 		snapshot: snapshot, seen: map[domain.DeployPath]pathState{}, members: map[domain.DeployPath]string{},
+		dirs: map[domain.DeployPath]restoreDir{},
 	}
 	if len(groups) == 0 {
 		return plan, nil
@@ -137,13 +145,28 @@ func (s *Service) PlanRestoreReplaced(ctx context.Context, game *domain.Game, pr
 	for _, it := range items {
 		members[it.path] = it.member
 	}
+	gameCache := s.GetGameCache(game)
+	key := modCacheKey(game.ID, mod.Mod)
 	for _, p := range groups[0].Paths {
 		rel := p.DeployPath()
 		member, ships := members[rel]
+		if !ships {
+			plan.Skipped = append(plan.Skipped, RestoreSkippedPath{ReplacedPath: p, Reason: restoreSkipNotShipped})
+			continue
+		}
+		// Never through a folder that leads out of the file's root: a
+		// developer's checkout linked into the game is not lmm's to write.
+		dir, err := restoreDirOf(game, rel)
+		if err != nil {
+			plan.Skipped = append(plan.Skipped, RestoreSkippedPath{ReplacedPath: p, Reason: err.Error()})
+			continue
+		}
+		if _, err := os.Stat(gameCache.GetFilePath(key, member)); err != nil {
+			plan.Skipped = append(plan.Skipped, RestoreSkippedPath{ReplacedPath: p, Reason: restoreSkipNoCache})
+			continue
+		}
 		st, err := readPathState(deployTarget(game, rel))
 		switch {
-		case !ships:
-			plan.Skipped = append(plan.Skipped, RestoreSkippedPath{ReplacedPath: p, Reason: restoreSkipNotShipped})
 		case errors.Is(err, fs.ErrNotExist):
 			plan.Skipped = append(plan.Skipped, RestoreSkippedPath{ReplacedPath: p, Reason: restoreSkipGone})
 		case err != nil:
@@ -154,6 +177,7 @@ func (s *Service) PlanRestoreReplaced(ctx context.Context, game *domain.Game, pr
 			plan.Restore = append(plan.Restore, p)
 			plan.seen[rel] = st
 			plan.members[rel] = member
+			plan.dirs[rel] = dir
 		}
 	}
 	if n := len(plan.Restore); n > 0 {
@@ -217,25 +241,44 @@ func (s *Service) ApplyRestoreReplaced(ctx context.Context, game *domain.Game, p
 	if !plan.HasWork() {
 		return result, nil
 	}
+	// The method a deploy would use now (deploy, update and rollback all
+	// resolve it so): the mod's files are put back as the next deploy
+	// would put them.
+	method, err := s.GetEffectiveLinkMethod(ctx, game, plan.Profile)
+	if err != nil {
+		return result, err
+	}
+	installer := s.newInstallerWithLinker(game, s.getLinker(method))
+	installer.placing = installer.overridesFor(game, plan.Profile)
+	key := cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}
+
 	// Every listed path is checked before any is written: a restore that
-	// would overwrite something the plan did not show writes nothing.
-	var changed []string
+	// would overwrite something the plan did not show, write through a
+	// folder that now leads elsewhere, or stop half-way for want of a
+	// cached file writes nothing.
+	var changed, missing []string
 	for _, p := range plan.Restore {
 		rel := p.DeployPath()
+		if dir, err := restoreDirOf(game, rel); err != nil || dir != plan.dirs[rel] {
+			changed = append(changed, p.String())
+			continue
+		}
 		if !plan.seen[rel].same(deployTarget(game, rel)) {
 			changed = append(changed, p.String())
+			continue
+		}
+		if _, err := os.Stat(installer.cache.GetFilePath(key, plan.members[rel])); err != nil {
+			missing = append(missing, p.String())
 		}
 	}
 	if len(changed) > 0 {
-		return result, fmt.Errorf("%w: %d file(s) changed after this restore was planned, so nothing was overwritten (%s); plan the restore again to see what is there now",
+		return result, fmt.Errorf("%w: %d file(s) or the folders they are in changed after this restore was planned, so nothing was overwritten (%s); plan the restore again to see what is there now",
 			ErrStalePlan, len(changed), strings.Join(changed, ", "))
 	}
-
-	// The mod's own recorded method: its files are put back as they were
-	// deployed.
-	installer := s.newInstallerWithLinker(game, s.getLinker(mod.LinkMethod))
-	installer.placing = installer.overridesFor(game, plan.Profile)
-	key := cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}
+	if len(missing) > 0 {
+		return result, fmt.Errorf("the mod's cached copy of %d file(s) is missing, so nothing was overwritten (%s); `lmm verify --fix` downloads them again",
+			len(missing), strings.Join(missing, ", "))
+	}
 	scope := Scope{Op: OpModRestore, Mod: &result.Mod, ModName: mod.Name}
 	var restoreErr error
 	for _, p := range plan.Restore {
@@ -246,7 +289,7 @@ func (s *Service) ApplyRestoreReplaced(ctx context.Context, game *domain.Game, p
 		rel := p.DeployPath()
 		dst := deployTarget(game, rel)
 		src := installer.cache.GetFilePath(key, plan.members[rel])
-		if err := installer.restoreOne(ctx, game, plan.Profile, &mod.Mod, rel, src, dst, plan.seen[rel]); err != nil {
+		if err := installer.restoreOne(ctx, game, plan.Profile, &mod.Mod, rel, src, dst, plan.seen[rel], plan.dirs[rel]); err != nil {
 			restoreErr = fmt.Errorf("restoring %s: %w", p, err)
 			break
 		}
@@ -271,12 +314,12 @@ func (s *Service) ApplyRestoreReplaced(ctx context.Context, game *domain.Game, p
 // regular file as the file it is, a link by the linker's placing - the
 // mod's file is placed as a deploy places it, and its record written as a
 // deploy writes it.
-func (i *Installer) restoreOne(ctx context.Context, game *domain.Game, profileName string, mod *domain.Mod, rel domain.DeployPath, src, dst string, st pathState) error {
-	if _, err := os.Stat(src); err != nil {
-		return fmt.Errorf("the mod's cached copy is missing (`lmm verify --fix` downloads it again): %w", err)
-	}
+func (i *Installer) restoreOne(ctx context.Context, game *domain.Game, profileName string, mod *domain.Mod, rel domain.DeployPath, src, dst string, st pathState, dir restoreDir) error {
 	if st.mode.IsRegular() {
-		if err := removeDeployed(linkerFor(i.linker, game, rel), dst, true); err != nil {
+		// Removed beneath the folder the plan resolved, one component at a
+		// time without following a link: a folder swapped for a link since
+		// the check above cannot carry the removal anywhere else.
+		if err := dir.remove(filepath.Base(dst)); err != nil {
 			return err
 		}
 	}
@@ -345,4 +388,61 @@ func (st pathState) same(path string) bool {
 	}
 	sum, _, err := hashFile(path)
 	return err == nil && sum == st.sum
+}
+
+// restoreDir is the folder a restored file is in: its root directory
+// resolved through its links, and the folder relative to that.
+type restoreDir struct {
+	root, rel string
+}
+
+// restoreDirOf is the folder rel's place in game is in, resolved - or an
+// error, worded as a skip's reason, when that folder is not under rel's
+// root: some folder on the way is a link that leads out of it (a
+// developer's checkout linked into the game), and lmm writes nothing
+// through one.
+func restoreDirOf(game *domain.Game, rel domain.DeployPath) (restoreDir, error) {
+	dst := deployTarget(game, rel)
+	root := deployRootDir(game, rel)
+	if dst == "" || root == "" {
+		return restoreDir{}, errors.New("its folder cannot be resolved")
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return restoreDir{}, fmt.Errorf("its root folder could not be resolved (%v)", err)
+	}
+	realDir, err := resolveExisting(filepath.Dir(dst))
+	if err != nil {
+		return restoreDir{}, fmt.Errorf("its folder could not be resolved (%v)", err)
+	}
+	dirRel, ok := dirUnder(realRoot, realDir)
+	if !ok {
+		return restoreDir{}, fmt.Errorf("a folder on its path is a link that leads out of %s (to %s); lmm never writes through one", deployedUnder(game, rel), realDir)
+	}
+	return restoreDir{root: realRoot, rel: dirRel}, nil
+}
+
+// remove removes the regular file name from d, walking to d from its root
+// without following a link (openDirBeneath), and refusing anything at name
+// that is not a regular file.
+func (d restoreDir) remove(name string) error {
+	dir, err := openDirBeneath(d.root, d.rel, false)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	st, exists, err := lstatAt(dir, name)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return fmt.Errorf("%s is no longer a regular file, so it was not removed", filepath.Join(dir.Name(), name))
+	}
+	if err := unix.Unlinkat(int(dir.Fd()), name, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+		return &os.PathError{Op: "remove", Path: filepath.Join(dir.Name(), name), Err: err}
+	}
+	return nil
 }
