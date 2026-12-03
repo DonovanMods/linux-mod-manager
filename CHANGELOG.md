@@ -29,6 +29,39 @@ restore` takes them back (#683).** When another program (an addon's own
   update used to report success. An uninstall's or `deploy --purge`'s plan
   counts only the files Apply removes and lists the rest as kept, where it
   used to say "would remove 756 files" and then keep them.
+||||||| parent of 2dffee53 (docs: mods another program keeps up to date (#684))
+- **A mod can be left to the program that keeps it up to date (#684).**
+  Some mods come with their own updater (an addon's companion app, a
+  launcher). Mark one **Managed by another program…** in its **⋯** menu, or
+  run `lmm mod set-managed <mod-id> --by "<program>"`, and lmm keeps it in
+  the library, marked **Managed** with the program's name, and leaves its
+  files alone. Deploy, profile switch and apply, purge and snapshot restore
+  never write, remove or take them over. Uninstall only stops tracking it.
+  Update checks skip it, because lmm would not apply an update the other
+  program owns and its recorded version would read "update available"
+  forever; `lmm update` counts it as "managed by another program". Verify
+  checks only that its files are present, with no checksum or "replaced"
+  findings. Conflict checks still know its paths. Enable, disable, update,
+  rollback, re-link and copy to another profile are refused with the
+  program's name. **Manage with lmm again** (`--unset`) changes nothing on
+  disk: lmm claims its recorded paths again, and a file the other program
+  replaced is kept as the user's, never overwritten. `lmm import` scan mode
+  adopts an entry straight into this state with `--managed <entry>` and
+  `--managed-by`, and the web adopt preview has a per-entry checkbox. A
+  Steam Workshop item can't be handed over: Steam already manages it.
+  Underneath, a managed mod is the second kind of external mod (#269): it
+  shares the `external` column and the refusals, and two additive columns,
+  `managed_elsewhere` and `managed_by`, set it apart. Its deployed-file
+  records move to a new `managed_elsewhere_files` table (schema v32) so no
+  ledger walk touches its files, and they come back when the state is
+  turned off. New JSON: `managed_elsewhere`/`managed_by` on installed mods,
+  `DeployPlanMod.class` `managed_elsewhere`, `PurgePlan.managed_elsewhere`,
+  `SnapshotRestorePlan.managed_elsewhere`, `skipped.managed_elsewhere`,
+  `managed_elsewhere_unchanged` on switch and apply plans, verify's
+  `managed_elsewhere` count and finding flags, and the
+  `ManagedElsewhereResult` document from `POST
+/api/v1/mods/{source}/{id}/managed-elsewhere` (body `{by}`) and
+  `.../managed-elsewhere/clear`.
 - **The Updates card's notices can be dismissed (#679).** Two lines stayed
   on the Updates card until the next **Check for updates**: "automatic
   downloads are available again" (#627) and an automatic re-link

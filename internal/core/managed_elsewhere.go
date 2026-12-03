@@ -41,6 +41,21 @@
 // records back in the ledger: a file the other program replaced is then
 // the user's under #466/#483's rules - kept, never overwritten - until the
 // user restores lmm's copy (#683's restore).
+//
+// Vortex (GPL; facts only) has no per-mod state like this. It compares
+// the game folder with its deployment manifest before every deploy and
+// asks about each file something else changed: "Use newer file" (the
+// default for a replaced file), "Save change (use deployed file)" (copy it
+// into staging) or "Revert change (use staging file)"; a collection
+// install reverts without asking (Nexus-Mods/Vortex
+// docs/mod-management/EXTERNAL-CHANGES.md at e097cd25). Its only
+// "external" mod flag is a load-order entry's: "added externally by the
+// user or a 3rd party application" (src/renderer/src/extensions/
+// mod_load_order/types/types.ts). lmm diverges on purpose: an updater
+// replaces the files on every run, so a per-deploy question would come
+// back each time, and a standing per-mod choice says once that the other
+// program wins. It agrees with Vortex's default that the newer outside
+// file is kept, never reverted unasked.
 package core
 
 import (

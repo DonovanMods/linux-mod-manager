@@ -182,6 +182,51 @@ when it's confident, so a mod with a similar name is never mistaken for
 yours. Whatever it can't match is still adopted and managed, just without
 update checks.
 
+## Mods another program keeps up to date
+
+Some mods come with their own updater: an addon's companion app, a launcher,
+a tool that updates itself. If lmm managed such a mod too, the two would
+fight over its files. Tell lmm the other program manages it instead: in the
+mod's **⋯** menu, choose **Managed by another program…** and, if you like,
+type the program's name. In the terminal:
+
+```bash
+lmm mod set-managed 26886 --by "TradeSkillMaster app"
+```
+
+lmm keeps the mod in your library, marked **Managed**, and leaves its files
+alone:
+
+- deploying, switching or applying a profile, and purging never write,
+  remove or replace them;
+- uninstalling it only stops lmm tracking it (**Stop tracking**);
+- update checks skip it, because the other program updates it;
+- verifying checks only that its files are there;
+- conflict checks still know which files it has, so another mod that
+  overwrites one of them is still reported.
+
+lmm can't enable, disable, update or re-link it while another program
+manages it. To manage it with lmm again, choose **Manage with lmm again** in
+the same menu, or:
+
+```bash
+lmm mod set-managed 26886 --unset
+```
+
+Nothing on disk changes when you do that. If the other program replaced a
+file lmm had deployed, lmm keeps that file as yours and never overwrites it.
+
+A mod you haven't adopted yet can be adopted this way straight away. In the
+adopt preview, tick **Managed by another program** beside it. In the
+terminal, name the scanned entry:
+
+```bash
+lmm import --managed TradeSkillMaster --managed-by "TradeSkillMaster app"
+```
+
+A Steam Workshop item can't be handed to another program, because Steam
+already manages it (see below).
+
 ## Steam Workshop items
 
 Mods you subscribe to on the Steam Workshop are installed by Steam, and Steam
