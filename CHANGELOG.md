@@ -29,6 +29,30 @@ restore` takes them back (#683).** When another program (an addon's own
   update used to report success. An uninstall's or `deploy --purge`'s plan
   counts only the files Apply removes and lists the rest as kept, where it
   used to say "would remove 756 files" and then keep them.
+- **Adopt picks exactly the entries you name, and never offers lmm's own
+  folders (#685).** `lmm import --only <entry>` (repeatable) adopts just
+  the named entries and leaves the rest; `--managed <entry>` names its entry
+  the same way, so `lmm import --managed TradeSkillMaster --managed-by "TSM
+app"` adopts only TradeSkillMaster, where it used to adopt every untracked
+  entry and only mark that one. The web UI's adopt preview has an **Adopt**
+  box on every entry, **Select all** / **Select none**, and its **Managed by
+  another program** tick picks its entry. The scan now counts an entry as
+  tracked when lmm deployed any file under it in any profile of the game,
+  when a mod another program manages lives there, or when it holds links
+  into lmm's cache, so a mod's extra folders (EllesmereUIBags under
+  EllesmereUI, QuestieTrace under Questie) are no longer offered as new
+  local mods; the preview lists them under **Already tracked** with the mod
+  each belongs to, and a scanned entry's `tracked_by` names it in `--json`.
+  A named entry is always adopted or reported: one lmm tracks is refused
+  with the mod it belongs to, and one that duplicates an installed mod is
+  marked in the plan (`duplicate_of`) and reported as skipped with its reason
+  (`skipped_entries` on the result). A plan that names entries lists the
+  rest as `unselected`. The web UI's finished adopt job now says how many
+  entries it adopted, skipped and failed, and names each skipped or failed
+  one with its reason, where it used to say only "Done" - which is how a
+  named entry could go unadopted without a word. A mod's ID now has to
+  appear in a file name as a whole word for the scan to count the file as
+  that mod's, so a short ID no longer claims an unrelated folder.
 - **A mod can be left to the program that keeps it up to date (#684).**
   Some mods come with their own updater (an addon's companion app, a
   launcher). Mark one **Managed by another program…** in its **⋯** menu, or
