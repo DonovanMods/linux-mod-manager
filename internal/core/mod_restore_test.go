@@ -295,3 +295,79 @@ func TestRestoreReplaced_NeverListsAFileAnotherGameRecords(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "SKY2'S UPDATER", readLive(t, live))
 }
+
+// linkWithin moves dir to a sibling inside the same root and puts a link
+// to it in its place: a folder that is a link, but one staying inside the
+// root. It returns where the folder now really is.
+func linkWithin(t *testing.T, dir string) string {
+	t.Helper()
+	real := filepath.Join(filepath.Dir(dir), "real-"+filepath.Base(dir))
+	require.NoError(t, os.Rename(dir, real))
+	require.NoError(t, os.Symlink(real, dir))
+	return real
+}
+
+// #683 re-review: beneath the game root and the prefix, a deploy never
+// follows a folder that is a link at all, even one staying inside the root
+// (rootLinker's strict rule) - so a restore must not list such a file:
+// its apply would remove the user's file and then fail to place the mod's.
+func TestRestoreReplaced_GameRootFolderLinkedWithinTheRootIsSkipped(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newOriginalsService(t)
+	game := newRootGame(t, svc, domain.LinkSymlink)
+	seedNamedInstalledMod(t, svc, game, "src", "enb", "ENB", "1.0", true, enbFiles)
+	seedProfileWithMod(t, svc, "g1", "default", "src", "enb", "1.0")
+	_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+	require.NoError(t, err)
+	shader := filepath.Join(game.InstallPath, "enbseries", "effect.fx")
+	replaceWithFile(t, shader, "MY SHADER")
+	real := linkWithin(t, filepath.Dir(shader))
+
+	plan, err := svc.PlanRestoreReplaced(ctx, game, "default", "src", "enb")
+	require.NoError(t, err)
+	assert.False(t, plan.HasWork(), "%+v", plan.Restore)
+	assert.Contains(t, skippedPaths(plan)["<game root>/enbseries/effect.fx"], "link")
+	_, err = svc.ApplyRestoreReplaced(ctx, game, plan, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "MY SHADER", readLive(t, filepath.Join(real, "effect.fx")), "the user's file stays")
+}
+
+func TestRestoreReplaced_PrefixFolderLinkedWithinTheRootIsSkipped(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newOriginalsService(t)
+	prefix := newPrefixDir(t)
+	game := newBG3Game(t, svc, domain.LinkSymlink, prefix)
+	seedNamedInstalledMod(t, svc, game, "src", "pak", "MyMod", "1.0", true, bg3PakMod)
+	seedProfileWithMod(t, svc, "bg3", "default", "src", "pak", "1.0")
+	_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+	require.NoError(t, err)
+	pak := filepath.Join(modsDir(prefix), "MyMod.pak")
+	replaceWithFile(t, pak, "MY PAK")
+	real := linkWithin(t, modsDir(prefix))
+
+	plan, err := svc.PlanRestoreReplaced(ctx, game, "default", "src", "pak")
+	require.NoError(t, err)
+	assert.False(t, plan.HasWork(), "%+v", plan.Restore)
+	require.Len(t, plan.Skipped, 1)
+	assert.Contains(t, plan.Skipped[0].Reason, "link")
+	_, err = svc.ApplyRestoreReplaced(ctx, game, plan, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "MY PAK", readLive(t, filepath.Join(real, "MyMod.pak")), "the user's file stays")
+}
+
+// Under the mod path a folder that is a link staying inside it is followed,
+// as a deploy follows it: the file goes back where the link leads.
+func TestRestoreReplaced_ModPathFolderLinkedWithinTheRootIsRestored(t *testing.T) {
+	ctx := context.Background()
+	f := ledgerState(t, domain.LinkSymlink)
+	replaceWithFile(t, f.kPath(), "UPDATER K")
+	real := linkWithin(t, filepath.Dir(f.kPath()))
+
+	plan, err := f.svc.PlanRestoreReplaced(ctx, f.game, "default", "local", "k")
+	require.NoError(t, err)
+	require.Equal(t, []string{"Data/k.esp"}, pathsOf(plan.Restore))
+	_, err = f.svc.ApplyRestoreReplaced(ctx, f.game, plan, nil)
+	require.NoError(t, err)
+	assert.True(t, isLink(t, filepath.Join(real, "k.esp")))
+	assert.Equal(t, "mod k", readLive(t, filepath.Join(real, "k.esp")))
+}

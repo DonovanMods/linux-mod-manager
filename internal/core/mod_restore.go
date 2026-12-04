@@ -323,7 +323,7 @@ func (i *Installer) restoreOne(ctx context.Context, game *domain.Game, profileNa
 			return err
 		}
 	}
-	if err := i.place(game, rel, src, dst); err != nil {
+	if err := i.placeRestored(game, rel, src, dst); err != nil {
 		return err
 	}
 	if err := i.recordDeployed(ctx, game, profileName, rel, mod, i.placedFingerprint(rel, dst)); err != nil {
@@ -335,6 +335,20 @@ func (i *Installer) restoreOne(ctx context.Context, game *domain.Game, profileNa
 		i.originals.takeKeptUser(rel)
 	}
 	return nil
+}
+
+// placeRestored places a restored file as place does, except that a mod
+// path file the profile does not override is placed through a rootLinker
+// held to the mod path under followInRoot - restoreDirOf's own mod path
+// rule - so a folder swapped for a link out of the mod path between the
+// check and the write cannot carry the mod's file anywhere else. A game
+// root or prefix file's linker is contained already (linkerFor), and an
+// overridden copy is written by writeOverriddenCopy's contained write.
+func (i *Installer) placeRestored(game *domain.Game, rel domain.DeployPath, src, dst string) error {
+	if _, overridden := i.placing.content(rel); overridden || rel.Root != domain.RootModPath {
+		return i.place(game, rel, src, dst)
+	}
+	return rootLinker{inner: i.linker, root: game.ModPath, followInRoot: true}.Deploy(src, dst)
 }
 
 // pathState is what a deployed path held when a plan read it: enough to
@@ -397,15 +411,27 @@ type restoreDir struct {
 }
 
 // restoreDirOf is the folder rel's place in game is in, resolved - or an
-// error, worded as a skip's reason, when that folder is not under rel's
-// root: some folder on the way is a link that leads out of it (a
-// developer's checkout linked into the game), and lmm writes nothing
-// through one.
+// error, worded as a skip's reason, when a restore may not write there.
+// It holds each root to the rule its deploy writes by, so a path it
+// accepts is one the placement accepts too:
+//
+//   - under the mod path, a folder that is a link is followed while it
+//     stays under the mod path (rootLinker.followInRoot, the rule the
+//     placement then applies) and refused when it leads out of it (a
+//     developer's checkout linked into the game);
+//   - under the game root and the prefix, no folder beneath the root may be
+//     a link at all (rootLinker's strict rule, openInPrefix): the root
+//     itself may be reached through one, nothing beneath it.
 func restoreDirOf(game *domain.Game, rel domain.DeployPath) (restoreDir, error) {
 	dst := deployTarget(game, rel)
 	root := deployRootDir(game, rel)
 	if dst == "" || root == "" {
 		return restoreDir{}, errors.New("its folder cannot be resolved")
+	}
+	if rel.Root != domain.RootModPath {
+		if err := noLinkBeneath(root, filepath.Dir(dst), deployedUnder(game, rel)); err != nil {
+			return restoreDir{}, err
+		}
 	}
 	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -420,6 +446,34 @@ func restoreDirOf(game *domain.Game, rel domain.DeployPath) (restoreDir, error) 
 		return restoreDir{}, fmt.Errorf("a folder on its path is a link that leads out of %s (to %s); lmm never writes through one", deployedUnder(game, rel), realDir)
 	}
 	return restoreDir{root: realRoot, rel: dirRel}, nil
+}
+
+// noLinkBeneath refuses, worded as a skip's reason, a folder between root
+// and dir (root itself excluded) that is a link. A folder not there yet
+// ends the walk: nothing beneath it exists to be a link.
+func noLinkBeneath(root, dir, label string) error {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || !filepath.IsLocal(rel) && rel != "." {
+		return fmt.Errorf("its folder is not beneath %s", label)
+	}
+	walked := root
+	for _, comp := range strings.Split(rel, string(filepath.Separator)) {
+		if comp == "" || comp == "." {
+			continue
+		}
+		walked = filepath.Join(walked, comp)
+		info, err := os.Lstat(walked)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("its folder could not be checked (%v)", err)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("a folder on its path (%s) is a link, and lmm never writes beneath %s through one", walked, label)
+		}
+	}
+	return nil
 }
 
 // remove removes the regular file name from d, walking to d from its root

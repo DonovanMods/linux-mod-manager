@@ -78,7 +78,9 @@ answer, it overwrites nothing; run it again to see what is there now. A
 directory standing where a file should be is never removed: restore lists
 it as left as is. Nor does restore write through a folder that is a link
 out of the game's folders (a development copy of an addon linked into
-`AddOns`, say): it lists those files as left as is too. Restore works on the active profile, whose files the game
+`AddOns`, say): it lists those files as left as is too. In the game folder
+itself and in a Wine/Proton prefix, where lmm never deploys through a linked
+folder at all, restore leaves any file beneath a linked folder the same way. Restore works on the active profile, whose files the game
 folder holds.
 
 If the other program keeps replacing the files, restoring them only starts
