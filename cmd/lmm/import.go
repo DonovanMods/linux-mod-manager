@@ -27,6 +27,8 @@ var (
 	// --managed-by (#684).
 	importManaged   []string
 	importManagedBy string
+	// importOnly is scan mode's --only (#685): the entries to adopt.
+	importOnly []string
 )
 
 var importCmd = &cobra.Command{
@@ -78,11 +80,19 @@ catalogue name whose subtitle is set off by punctuation - "Ordinator -
 Perks of Skyrim", "HDT-SMP (Skinned Mesh Physics)" - still matches the
 short name the archive is called, as a probable match.
 
+Scan mode adopts every untracked entry unless you name entries: with
+--only (repeat it for several), it adopts exactly the named entries and
+leaves the rest alone. An entry lmm already tracks - one it deployed files
+under, in any profile of the game - is never offered, and naming one is
+refused with the mod it belongs to.
+
 Scan mode can adopt a mod another program installs and keeps up to date -
 an addon's own updater, a launcher - as managed by that program: name its
 scanned entry with --managed (repeat it for several) and the program with
---managed-by. lmm tracks such a mod where it sits and never deploys,
-updates or deep-verifies it ('lmm mod set-managed' changes it later).
+--managed-by. --managed names the entry too, so on its own it adopts only
+the managed entries; add --only for any others to adopt alongside them.
+lmm tracks such a mod where it sits and never deploys, updates or
+deep-verifies it ('lmm mod set-managed' hands an installed mod over).
 
 Either way, a mod that ends up unmatched to any remote source is
 imported as local - it deploys and installs normally, but 'lmm update'
@@ -94,7 +104,8 @@ Examples:
   lmm import --game hytale                    # Scan mod_path for untracked mods
   lmm import --game hytale --dry-run          # Preview what would be imported
   lmm import --game hytale --skip-match       # Scan without source lookup
-  lmm import --game wow --managed TradeSkillMaster --managed-by "TSM app"
+  lmm import --game wow --only Questie --only Auctionator   # Adopt just these two
+  lmm import --game wow --managed TradeSkillMaster --managed-by "TSM app"   # Adopt only TradeSkillMaster, as managed
   lmm import ./my-mod.zip --game skyrim-se    # Import specific archive
   lmm import ./mod-12345-1-0.7z --game skyrim-se --profile survival
   lmm import ./mod.zip --game skyrim-se --id 12345 --source curseforge`,
@@ -111,7 +122,8 @@ func init() {
 	importCmd.Flags().BoolVar(&importSkipMatch, "skip-match", false, "skip source lookup for untracked mods")
 	importCmd.Flags().BoolVar(&importWorkshop, "workshop", false, "track the Steam Workshop items you are subscribed to (lmm never moves their files)")
 	importCmd.Flags().BoolVar(&importRefresh, "refresh", false, "bypass cached source metadata (--workshop)")
-	importCmd.Flags().StringArrayVar(&importManaged, "managed", nil, "scan mode: adopt this scanned entry as managed by another program (repeatable)")
+	importCmd.Flags().StringArrayVar(&importOnly, "only", nil, "scan mode: adopt only this scanned entry, leaving the others (repeatable)")
+	importCmd.Flags().StringArrayVar(&importManaged, "managed", nil, "scan mode: adopt this scanned entry, as managed by another program; like --only, it names the entries adopted (repeatable)")
 	importCmd.Flags().StringVar(&importManagedBy, "managed-by", "", "scan mode: the program that manages the --managed entries (free text)")
 	addFomodFlags(importCmd)
 
@@ -149,6 +161,9 @@ func doImport(ctx context.Context, cmd *cobra.Command, service *core.Service, ga
 		if len(importManaged) > 0 || importManagedBy != "" {
 			return fmt.Errorf("--managed does not apply to --workshop: Steam already manages Workshop items")
 		}
+		if len(importOnly) > 0 {
+			return fmt.Errorf("--only applies to scan mode (no archive argument), not --workshop")
+		}
 		return runImportWorkshop(ctx, service, game, profileName)
 	}
 
@@ -160,6 +175,9 @@ func doImport(ctx context.Context, cmd *cobra.Command, service *core.Service, ga
 	// has.
 	if len(importManaged) > 0 || importManagedBy != "" {
 		return fmt.Errorf("--managed and --managed-by apply to scan mode (no archive argument); for an installed mod use 'lmm mod set-managed'")
+	}
+	if len(importOnly) > 0 {
+		return fmt.Errorf("--only applies to scan mode (no archive argument): an archive import imports that one archive")
 	}
 
 	// Single arg = import specific archive
@@ -454,6 +472,7 @@ func runImportScan(ctx context.Context, game *domain.Game, service *core.Service
 	plan, err := service.PlanAdopt(ctx, game, profileName, core.AdoptOptions{
 		SkipMatch:        importSkipMatch,
 		DryRun:           importDryRun,
+		Only:             importOnly,
 		ManagedElsewhere: importManaged,
 		ManagedBy:        importManagedBy,
 	})
@@ -462,7 +481,8 @@ func runImportScan(ctx context.Context, game *domain.Game, service *core.Service
 	}
 
 	if !jsonOutput {
-		fmt.Printf("Found %d files, %d untracked\n\n", len(plan.Scan.Tracked)+len(plan.Scan.Untracked), len(plan.Scan.Untracked))
+		untracked := len(plan.Scan.Untracked) + len(plan.Unselected)
+		fmt.Printf("Found %d files, %d untracked\n\n", len(plan.Scan.Tracked)+untracked, untracked)
 	}
 
 	// progress renders both applies' events at their point of occurrence.
@@ -593,10 +613,19 @@ func runImportScan(ctx context.Context, game *domain.Game, service *core.Service
 						sourceTag += "," + v
 					}
 				}
-				fmt.Printf("  - %s (%s)%s\n", r.Mod.Name, sourceTag, managed)
+				fmt.Printf("  - %s (%s)%s%s\n", r.Mod.Name, sourceTag, managed, duplicateNote(plan, i))
 			} else {
-				fmt.Printf("  - %s (unknown)%s\n", r.FileName, managed)
+				fmt.Printf("  - %s (unknown)%s%s\n", r.FileName, managed, duplicateNote(plan, i))
 			}
+		}
+		// #685: what a plan that names its entries leaves alone, so the
+		// list above reads as exactly what is adopted.
+		if n := len(plan.Unselected); n > 0 {
+			noun := "entries"
+			if n == 1 {
+				noun = "entry"
+			}
+			fmt.Printf("Not adopting %d other untracked %s (not named with --only or --managed)\n", n, noun)
 		}
 	}
 
@@ -791,4 +820,13 @@ func workshopEntryLine(e core.WorkshopAdoptEntry) string {
 		line += " - " + e.Note
 	}
 	return line
+}
+
+// duplicateNote is the plan readout's mark on an entry the adopt will skip
+// as a duplicate of an installed mod (#685), or "".
+func duplicateNote(plan *core.AdoptPlan, i int) string {
+	if i >= len(plan.Matches) || plan.Matches[i].DuplicateOf == "" {
+		return ""
+	}
+	return fmt.Sprintf(" — skipped: duplicate of %q", domain.SanitizeLine(plan.Matches[i].DuplicateOf))
 }

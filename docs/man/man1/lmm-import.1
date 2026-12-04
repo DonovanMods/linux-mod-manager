@@ -63,11 +63,20 @@ Perks of Skyrim", "HDT-SMP (Skinned Mesh Physics)" - still matches the
 short name the archive is called, as a probable match.
 
 .PP
+Scan mode adopts every untracked entry unless you name entries: with
+--only (repeat it for several), it adopts exactly the named entries and
+leaves the rest alone. An entry lmm already tracks - one it deployed files
+under, in any profile of the game - is never offered, and naming one is
+refused with the mod it belongs to.
+
+.PP
 Scan mode can adopt a mod another program installs and keeps up to date -
 an addon's own updater, a launcher - as managed by that program: name its
 scanned entry with --managed (repeat it for several) and the program with
---managed-by. lmm tracks such a mod where it sits and never deploys,
-updates or deep-verifies it ('lmm mod set-managed' changes it later).
+--managed-by. --managed names the entry too, so on its own it adopts only
+the managed entries; add --only for any others to adopt alongside them.
+lmm tracks such a mod where it sits and never deploys, updates or
+deep-verifies it ('lmm mod set-managed' hands an installed mod over).
 
 .PP
 Either way, a mod that ends up unmatched to any remote source is
@@ -81,7 +90,8 @@ Examples:
   lmm import --game hytale                    # Scan mod_path for untracked mods
   lmm import --game hytale --dry-run          # Preview what would be imported
   lmm import --game hytale --skip-match       # Scan without source lookup
-  lmm import --game wow --managed TradeSkillMaster --managed-by "TSM app"
+  lmm import --game wow --only Questie --only Auctionator   # Adopt just these two
+  lmm import --game wow --managed TradeSkillMaster --managed-by "TSM app"   # Adopt only TradeSkillMaster, as managed
   lmm import ./my-mod.zip --game skyrim-se    # Import specific archive
   lmm import ./mod-12345-1-0.7z --game skyrim-se --profile survival
   lmm import ./mod.zip --game skyrim-se --id 12345 --source curseforge
@@ -113,11 +123,15 @@ Examples:
 
 .PP
 \fB--managed\fP=[]
-	scan mode: adopt this scanned entry as managed by another program (repeatable)
+	scan mode: adopt this scanned entry, as managed by another program; like --only, it names the entries adopted (repeatable)
 
 .PP
 \fB--managed-by\fP=""
 	scan mode: the program that manages the --managed entries (free text)
+
+.PP
+\fB--only\fP=[]
+	scan mode: adopt only this scanned entry, leaving the others (repeatable)
 
 .PP
 \fB-p\fP, \fB--profile\fP=""
