@@ -940,7 +940,7 @@ func (i *Importer) scanModPath(ctx context.Context, game *domain.Game, installed
 					AlreadyTracked: true,
 				}
 				if tracking != nil {
-					result.TrackedBy, _ = tracking.cacheLinkOwner(filePath)
+					result.TrackedBy, _ = tracking.cacheLinkOwner(filename, filePath)
 				}
 				results = append(results, result)
 				continue
@@ -1004,6 +1004,11 @@ func (i *Importer) scanModPath(ctx context.Context, game *domain.Game, installed
 
 			results = append(results, result)
 		}
+	}
+	// #685 review: a cancelled scan ends, rather than reporting entries it
+	// never finished looking at.
+	if tracking != nil && tracking.err != nil {
+		return nil, tracking.err
 	}
 
 	return results, nil

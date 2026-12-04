@@ -67,6 +67,12 @@ type LocalScan struct {
 	// engine counted it too) and then silently skipped by the apply.
 	Backfill []domain.InstalledMod `json:"backfill"`
 
+	// UncheckedForLinks names the untracked entries the scan could not
+	// finish looking inside for links into lmm's cache, because its
+	// scan-wide budget ran out (#685): nothing proved them lmm's, so they
+	// are offered like any untracked entry, but they may be. omitempty.
+	UncheckedForLinks []string `json:"unchecked_for_links,omitempty"`
+
 	// ExtractModeWarning is true for a game that is not in copy mode, where
 	// adoption tracks mods in place without caching them - the caveat the
 	// CLI prints before the scan.
@@ -121,10 +127,19 @@ type AdoptMatch struct {
 	// state is the game's, so it is adopted that way whatever was asked.
 	// omitzero.
 	ManagedElsewhere bool `json:"managed_elsewhere,omitzero"`
-	// DuplicateOf names the already-installed mod the entry duplicates
-	// (#685): the adopt skips it, and says so. It is AdoptPlan.Duplicates'
-	// reason, per entry. omitempty.
+	// DuplicateOf names the mod the entry duplicates (#685): an installed
+	// one (AdoptPlan.Duplicates' reason, per entry), or the mod an entry
+	// earlier in the plan adopts. The adopt skips it, and says so.
+	// omitempty.
 	DuplicateOf string `json:"duplicate_of,omitempty"`
+	// DuplicateOfEntry, beside DuplicateOf, names the entry earlier in the
+	// plan whose mod this one duplicates (#685: two entries that resolve to
+	// the same source mod), when it is not an installed mod. omitempty.
+	DuplicateOfEntry string `json:"duplicate_of_entry,omitempty"`
+	// gameManagedBy is the program another profile of the game has this
+	// entry's mod handed to (#684), which adopts it as managed whatever a
+	// selection asks.
+	gameManagedBy string
 	// FileError is the reason File could not be resolved, when the source's
 	// own file listing failed. Non-fatal and distinct from Error: the match
 	// stands, the adoption is just marker-less (the CLI reports it as a
@@ -150,8 +165,10 @@ type AdoptPlan struct {
 	// mod name normalizes onto an ALREADY-INSTALLED mod's name - the
 	// plan-time preview of what ApplyAdopt will skip. ApplyAdopt re-checks
 	// as it goes, against a set that grows with each adoption, so it also
-	// catches duplicates that exist only WITHIN the batch; those cannot be
-	// known here, which is why this is a preview and not the contract.
+	// catches duplicates that exist only WITHIN the batch; those are marked
+	// per entry instead (AdoptMatch.DuplicateOfEntry, #685), and the
+	// installed set may change before Apply, which is why this is a preview
+	// and not the contract.
 	Duplicates []string `json:"duplicates"`
 	// SkipMatch records the option the plan was computed with, so a reader
 	// can tell "no source matched" from "no lookup was attempted".
@@ -164,6 +181,10 @@ type AdoptPlan struct {
 	// adopted - so Matches is exactly what the adopt takes on. omitempty:
 	// a plan that adopts everything has none.
 	Unselected []ScanResult `json:"unselected,omitempty"`
+
+	// installed is the installed-mod set the plan was computed against, for
+	// WithSelection's duplicate marks.
+	installed []domain.InstalledMod `json:"-"`
 
 	// snapshot is ruling 5's staleness precondition: the installed-mod set
 	// this plan was computed from. Both applies re-derive it and return
@@ -329,6 +350,9 @@ func (s *Service) scanLocal(ctx context.Context, game *domain.Game, opts ScanOpt
 			continue
 		}
 		scan.Untracked = append(scan.Untracked, r)
+		if slices.Contains(tracking.unchecked, r.FileName) {
+			scan.UncheckedForLinks = append(scan.UncheckedForLinks, r.FileName)
+		}
 	}
 
 	for _, im := range installedMods {
@@ -380,8 +404,13 @@ func (s *Service) PlanAdopt(ctx context.Context, game *domain.Game, profileName 
 	}
 	// #685: a named entry is adopted or refused with its reason, never
 	// dropped; naming any leaves the others alone.
-	for _, name := range slices.Concat(opts.Only, opts.ManagedElsewhere) {
-		if err := checkAdoptEntry(scan, name); err != nil {
+	for _, name := range opts.Only {
+		if err := checkAdoptEntry(scan, name, false); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range opts.ManagedElsewhere {
+		if err := checkAdoptEntry(scan, name, true); err != nil {
 			return nil, err
 		}
 	}
@@ -414,31 +443,142 @@ func (s *Service) PlanAdopt(ctx context.Context, game *domain.Game, profileName 
 		plan.Matches[i].ManagedElsewhere = managed[scan.Untracked[i].FileName]
 		// #684 re-review (4): the state is the game's, so a mod another
 		// profile has handed to another program is adopted the same way.
-		if by, ok := s.gameManagedBy(ctx, game, scan.Untracked[i]); ok && !plan.Matches[i].ManagedElsewhere {
-			plan.Matches[i].ManagedElsewhere = true
-			if plan.ManagedBy == "" {
-				plan.ManagedBy = by
+		if by, ok := s.gameManagedBy(ctx, game, scan.Untracked[i]); ok {
+			plan.Matches[i].gameManagedBy = by
+			if !plan.Matches[i].ManagedElsewhere {
+				plan.Matches[i].ManagedElsewhere = true
+				if plan.ManagedBy == "" {
+					plan.ManagedBy = by
+				}
 			}
 		}
 	}
 
 	// Both the duplicate preview and the staleness snapshot read the SAME
 	// installed-mod set the scan classified against - one read, one view.
-	importer := s.newImporter(game)
-	for i, r := range scan.Untracked {
-		if r.Mod == nil {
-			continue
-		}
-		if dup := importer.findDuplicateMod(r.Mod.Name, installedMods); dup != nil {
-			plan.Duplicates = append(plan.Duplicates, r.FileName)
-			plan.Matches[i].DuplicateOf = cmp.Or(dup.Name, domain.ModKey(dup.SourceID, dup.ID))
-		}
-	}
+	plan.installed = installedMods
+	plan.markDuplicates()
 	if plan.snapshot, err = s.snapshotOf(ctx, game.ID, installedMods); err != nil {
 		return nil, err
 	}
 
 	return plan, nil
+}
+
+// markDuplicates sets each match's DuplicateOf (and DuplicateOfEntry) and
+// the plan's Duplicates the way ApplyAdopt will decide them (#685): an
+// entry whose mod name normalizes onto an installed mod's, or onto an
+// entry's earlier in the plan - two entries that resolve to the same
+// source mod - is skipped.
+func (p *AdoptPlan) markDuplicates() {
+	var importer Importer
+	seen := slices.Clone(p.installed)
+	entryOf := map[int]string{} // index into seen -> the entry that put it there
+	p.Duplicates = nil
+	for i := range p.Matches {
+		m := &p.Matches[i]
+		m.DuplicateOf, m.DuplicateOfEntry = "", ""
+		r := m.Untracked
+		if r.Mod == nil {
+			continue
+		}
+		if dup := importer.findDuplicateMod(r.Mod.Name, seen); dup != nil {
+			m.DuplicateOf = cmp.Or(dup.Name, domain.ModKey(dup.SourceID, dup.ID))
+			// findDuplicateMod answers with a pointer into seen.
+			idx := -1
+			for j := range seen {
+				if &seen[j] == dup {
+					idx = j
+				}
+			}
+			if entry, ok := entryOf[idx]; ok {
+				m.DuplicateOfEntry = entry
+			} else {
+				p.Duplicates = append(p.Duplicates, r.FileName)
+			}
+			continue
+		}
+		entryOf[len(seen)] = r.FileName
+		seen = append(seen, domain.InstalledMod{Mod: *r.Mod})
+	}
+}
+
+// AdoptSelection narrows an AdoptPlan to the entries a frontend picked
+// after planning (#685, AdoptPlan.WithSelection): the web UI's per-entry
+// boxes, applied when the adopt is confirmed rather than by re-planning -
+// a re-plan would repeat every entry's source search on every tick.
+type AdoptSelection struct {
+	// Only, ManagedElsewhere and ManagedBy mean what AdoptOptions' fields
+	// of the same names mean.
+	Only             []string
+	ManagedElsewhere []string
+	ManagedBy        string
+}
+
+// Empty reports whether sel names nothing at all: the plan is applied as
+// it was computed.
+func (sel AdoptSelection) Empty() bool {
+	return sel.Only == nil && len(sel.ManagedElsewhere) == 0 && sel.ManagedBy == ""
+}
+
+// WithSelection returns a copy of p narrowed to sel, with no source
+// request: every picked entry keeps the match p computed for it. It picks
+// only among p's Matches - an entry p left Unselected was never looked up,
+// so naming it is ErrUnknownAdoptEntry (re-plan with it named) - and
+// refuses a tracked or unknown name as PlanAdopt does. The copy keeps p's
+// staleness precondition, and its duplicate marks are recomputed for the
+// narrowed set.
+func (p *AdoptPlan) WithSelection(sel AdoptSelection) (*AdoptPlan, error) {
+	managedBy, err := cleanManagedBy(sel.ManagedBy)
+	if err != nil {
+		return nil, err
+	}
+	all := &LocalScan{Tracked: p.Scan.Tracked}
+	for _, m := range p.Matches {
+		all.Untracked = append(all.Untracked, m.Untracked)
+	}
+	check := func(name string, managed bool) error {
+		if slices.ContainsFunc(p.Unselected, func(r ScanResult) bool { return r.FileName == name }) {
+			return fmt.Errorf("%w: %q was not looked up in this plan; plan again with it named", ErrUnknownAdoptEntry, name)
+		}
+		return checkAdoptEntry(all, name, managed)
+	}
+	for _, name := range sel.Only {
+		if err := check(name, false); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range sel.ManagedElsewhere {
+		if err := check(name, true); err != nil {
+			return nil, err
+		}
+	}
+
+	out := *p
+	scan := *p.Scan
+	out.Scan = &scan
+	out.Matches, out.Unselected, scan.Untracked = nil, slices.Clone(p.Unselected), nil
+	out.ManagedBy = ""
+	if len(sel.ManagedElsewhere) > 0 {
+		out.ManagedBy = managedBy
+	}
+	named := sel.Only != nil || len(sel.ManagedElsewhere) > 0
+	for _, m := range p.Matches {
+		name := m.Untracked.FileName
+		managed := slices.Contains(sel.ManagedElsewhere, name)
+		if named && !managed && !slices.Contains(sel.Only, name) {
+			out.Unselected = append(out.Unselected, m.Untracked)
+			continue
+		}
+		m.ManagedElsewhere = managed || m.gameManagedBy != ""
+		if !managed && m.gameManagedBy != "" && out.ManagedBy == "" {
+			out.ManagedBy = m.gameManagedBy
+		}
+		out.Matches = append(out.Matches, m)
+		scan.Untracked = append(scan.Untracked, m.Untracked)
+	}
+	out.markDuplicates()
+	return &out, nil
 }
 
 // matchUntracked resolves one untracked entry against the game's sources,
@@ -1005,7 +1145,7 @@ func (s *Service) gameManagedBy(ctx context.Context, game *domain.Game, r ScanRe
 // gives that the plan cannot adopt (#685): one the scan did not find
 // (ErrUnknownAdoptEntry), or one it found already tracked
 // (ErrAdoptEntryTracked, naming the mod it belongs to).
-func checkAdoptEntry(scan *LocalScan, name string) error {
+func checkAdoptEntry(scan *LocalScan, name string, managed bool) error {
 	if slices.ContainsFunc(scan.Untracked, func(r ScanResult) bool { return r.FileName == name }) {
 		return nil
 	}
@@ -1017,5 +1157,8 @@ func checkAdoptEntry(scan *LocalScan, name string) error {
 	if by := scan.Tracked[idx].TrackedBy; by != "" {
 		owner = fmt.Sprintf("%q", by)
 	}
-	return fmt.Errorf("%w: %q belongs to %s; to hand an installed mod to another program, mark it managed by that program instead ('lmm mod set-managed', or the mod's menu in the web UI)", ErrAdoptEntryTracked, name, owner)
+	if managed {
+		return fmt.Errorf("%w: %q belongs to %s; to hand an installed mod to another program, mark it managed by that program instead ('lmm mod set-managed', or the mod's menu in the web UI)", ErrAdoptEntryTracked, name, owner)
+	}
+	return fmt.Errorf("%w: %q belongs to %s, so there is nothing to adopt", ErrAdoptEntryTracked, name, owner)
 }

@@ -249,3 +249,41 @@ func TestAPIFlow_Adopt_NamingATrackedEntryIs400(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), `belongs to \"Mod One\"`)
 }
+
+// TestAPIFlow_Adopt_PicksApplyToThePlanWithoutReplanning pins the #685
+// review's fix through the web path: the modal plans once, and its picks -
+// "Select none", then the managed tick on TradeSkillMaster - travel with
+// Confirm as the job's options, so a tick sends no new plan request and so
+// no new source search. Exactly the picked entry is adopted, as managed.
+func TestAPIFlow_Adopt_PicksApplyToThePlanWithoutReplanning(t *testing.T) {
+	s, svc, game := newFlowFixtureServer(t)
+	seedUntrackedMod(t, game.ModPath, "TradeSkillMaster")
+	seedUntrackedMod(t, game.ModPath, "TradeSkillMaster_AppHelper")
+	before, err := svc.GetInstalledMods(t.Context(), game.ID, "default")
+	require.NoError(t, err)
+
+	planID, planBody := planFlow(t, s, game, "adopt", `{"skip_match":true}`)
+	var planned struct {
+		Plan core.AdoptPlan `json:"plan"`
+	}
+	require.NoError(t, json.Unmarshal(planBody, &planned))
+	require.Len(t, planned.Plan.Matches, 2, "the modal's plan covers every untracked entry")
+
+	j := startFlowJob(t, s, planID, `{"only":[],"managed_elsewhere":["TradeSkillMaster"],"managed_by":"TSM app"}`)
+	require.Equal(t, jobSucceeded, j.status().State, "%v", j.status().Error)
+	result, ok := j.status().Result.(*core.AdoptResult)
+	require.True(t, ok)
+	assert.Equal(t, 1, result.Adopted)
+
+	after, err := svc.GetInstalledMods(t.Context(), game.ID, "default")
+	require.NoError(t, err)
+	require.Len(t, after, len(before)+1)
+	var tsm bool
+	for _, m := range after {
+		assert.NotEqual(t, "TradeSkillMaster_AppHelper", m.Name, "an entry not picked is left alone")
+		if m.Name == "TradeSkillMaster" {
+			tsm = m.ManagedElsewhere && m.ManagedBy == "TSM app"
+		}
+	}
+	assert.True(t, tsm, "%+v", after)
+}

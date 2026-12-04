@@ -279,3 +279,107 @@ func TestScanLocal_AShortModIDInsideAWordIsNoMatch(t *testing.T) {
 	assert.Equal(t, []string{"SomeMod-12345-1-0.zip"}, fileNames(scan.Tracked))
 	assert.Equal(t, "Some Mod", scan.Tracked[0].TrackedBy)
 }
+
+// TestAdoptPlan_WithSelectionMakesNoSourceRequest pins the #685 review's
+// fix: the web UI's ticks narrow the plan it already has, so picking
+// entries repeats none of the per-entry source searches.
+func TestAdoptPlan_WithSelectionMakesNoSourceRequest(t *testing.T) {
+	svc, game := newExtractAdoptService(t)
+	ctx := context.Background()
+	src := newAdoptTestSource("curseforge")
+	src.searchMods = []domain.Mod{{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", GameID: "g1"}}
+	svc.RegisterSource(src)
+	game.SourceIDs = map[string]string{"curseforge": "g1"}
+	require.NoError(t, svc.SaveGame(ctx, game))
+	handPlaced(t, game, "TradeSkillMaster", "TradeSkillMaster_AppHelper", "Other")
+
+	plan, err := svc.PlanAdopt(ctx, game, "default", core.AdoptOptions{})
+	require.NoError(t, err)
+	require.Len(t, plan.Matches, 3)
+	searched := src.searches
+
+	picked, err := plan.WithSelection(core.AdoptSelection{Only: []string{}, ManagedElsewhere: []string{"TradeSkillMaster"}, ManagedBy: "TSM app"})
+	require.NoError(t, err)
+	assert.Equal(t, searched, src.searches, "a selection sends no new source request")
+	require.Len(t, picked.Matches, 1)
+	assert.Equal(t, "26886", picked.Matches[0].Untracked.Mod.ID, "the entry keeps the match the plan made")
+	assert.True(t, picked.Matches[0].ManagedElsewhere)
+	assert.Equal(t, "TSM app", picked.ManagedBy)
+	assert.Equal(t, []string{"Other", "TradeSkillMaster_AppHelper"}, fileNames(picked.Unselected))
+	assert.Len(t, plan.Matches, 3, "the plan itself is unchanged")
+
+	_, err = plan.WithSelection(core.AdoptSelection{Only: []string{"Nope"}})
+	require.ErrorIs(t, err, core.ErrUnknownAdoptEntry)
+
+	result, err := svc.ApplyAdopt(ctx, game, picked, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.Adopted)
+	mods, err := svc.GetInstalledMods(ctx, game.ID, "default")
+	require.NoError(t, err)
+	require.Len(t, mods, 1)
+	assert.True(t, mods[0].ManagedElsewhere)
+}
+
+// TestPlanAdopt_TwoEntriesOfOneSourceModAreMarkedAtPlanTime pins the
+// in-batch duplicate (#685 review): two entries that resolve to the same
+// source mod are marked in the plan - the second names the first - as the
+// adopt will skip it; dropping the first from the selection clears it.
+func TestPlanAdopt_TwoEntriesOfOneSourceModAreMarkedAtPlanTime(t *testing.T) {
+	svc, game := newExtractAdoptService(t)
+	ctx := context.Background()
+	src := newAdoptTestSource("curseforge")
+	src.searchMods = []domain.Mod{{ID: "7", SourceID: "curseforge", Name: "Questie", GameID: "g1"}}
+	svc.RegisterSource(src)
+	game.SourceIDs = map[string]string{"curseforge": "g1"}
+	require.NoError(t, svc.SaveGame(ctx, game))
+	handPlaced(t, game, "Questie", "Questie-1.2")
+
+	plan, err := svc.PlanAdopt(ctx, game, "default", core.AdoptOptions{})
+	require.NoError(t, err)
+	require.Len(t, plan.Matches, 2)
+	assert.Empty(t, plan.Matches[0].DuplicateOf)
+	assert.Equal(t, "Questie", plan.Matches[1].DuplicateOf)
+	assert.Equal(t, "Questie", plan.Matches[1].DuplicateOfEntry)
+	assert.Empty(t, plan.Duplicates, "Duplicates stays the installed-mod preview")
+
+	only, err := plan.WithSelection(core.AdoptSelection{Only: []string{"Questie-1.2"}})
+	require.NoError(t, err)
+	require.Len(t, only.Matches, 1)
+	assert.Empty(t, only.Matches[0].DuplicateOf, "with its twin left out, it is adopted")
+
+	result, err := svc.ApplyAdopt(ctx, game, plan, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.Adopted)
+	require.Len(t, result.SkippedEntries, 1)
+	assert.Equal(t, "Questie-1.2", result.SkippedEntries[0].Name)
+}
+
+// TestScanLocal_TheCacheLinkWalkBudgetIsScanWideAndSaid pins the #685
+// review's budget: the walk for links into lmm's cache spends one budget
+// across the whole scan, and the entries it runs out on are offered as
+// untracked but named as unchecked.
+func TestScanLocal_TheCacheLinkWalkBudgetIsScanWideAndSaid(t *testing.T) {
+	svc, game := newExtractAdoptService(t)
+	handPlaced(t, game, "A", "B", "C")
+	// Each folder is two walk entries: itself and its .toc.
+	core.SetCacheLinkWalkBudgetForTest(t, 2)
+
+	scan, err := svc.ScanLocal(context.Background(), game, core.ScanOptions{ProfileName: "default"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"A", "B", "C"}, fileNames(scan.Untracked))
+	assert.Equal(t, []string{"B", "C"}, scan.UncheckedForLinks)
+}
+
+// TestCacheLinkWalk_StopsOnACancelledContext: the walk checks its context,
+// so a cancelled scan ends rather than walking on.
+func TestCacheLinkWalk_StopsOnACancelledContext(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "x.toc"), []byte("x"), 0o644))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, ok, unchecked, err := core.CacheLinkOwnerForTest(ctx, t.TempDir(), "Entry", dir)
+	assert.False(t, ok)
+	assert.Empty(t, unchecked)
+	require.ErrorIs(t, err, context.Canceled)
+}

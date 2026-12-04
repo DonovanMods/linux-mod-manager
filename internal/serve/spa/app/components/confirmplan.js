@@ -111,12 +111,17 @@ export function ConfirmPlanModal({ modal, state, actions }) {
     (plan?.matched?.length ?? 0) === 0;
 
   // Issue 685: an adopt whose every entry the user unticked adopts
-  // nothing; Confirm waits for one.
+  // nothing; Confirm waits for one. The picks are the job's options
+  // (plan_adopt.js), so an empty `only` with nothing managed is "none".
+  const adoptPicks = modal?.applyOptions;
   const emptyAdoptPlan =
     kind === "adopt" &&
     status === "ready" &&
-    (plan?.matches?.length ?? 0) === 0 &&
-    (plan?.unselected?.length ?? 0) > 0;
+    (((plan?.matches?.length ?? 0) === 0 &&
+      (plan?.unselected?.length ?? 0) > 0) ||
+      (Array.isArray(adoptPicks?.only) &&
+        adoptPicks.only.length === 0 &&
+        (adoptPicks.managed_elsewhere?.length ?? 0) === 0));
 
   // Issue 637: an install whose file picker has every file unchecked names
   // nothing to install. plan_install.js keeps that as an empty file_ids

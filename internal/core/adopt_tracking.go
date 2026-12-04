@@ -20,10 +20,12 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/db"
 )
 
-// maxCacheLinkWalk caps how many files the scan looks at under one entry
-// for a link into lmm's cache: past it, the entry stays untracked, as a
-// folder lmm never deployed into would.
-const maxCacheLinkWalk = 20000
+// cacheLinkWalkBudget caps how many files ONE scan looks at, across every
+// entry, for a link into lmm's cache (#685 review). An entry the budget
+// runs out inside, or before, is not proven lmm's: it is offered like any
+// untracked entry, and the scan says so (LocalScan.UncheckedForLinks).
+// A variable so a test can shrink it.
+var cacheLinkWalkBudget = 200000
 
 // scanTracking is what the adopt scan knows about the game's mod_path
 // beyond the profile's installed rows: the owner of every top-level entry
@@ -39,6 +41,16 @@ type scanTracking struct {
 	// label of an installed row of that mod, for a link whose entry has no
 	// record.
 	containers map[string]string
+
+	// ctx ends the cache-link walk when it is cancelled; err is what it
+	// ended with, which the scan returns.
+	ctx context.Context
+	err error
+	// budget is how many more files the cache-link walk may look at in
+	// this scan (cacheLinkWalkBudget); unchecked names each entry it could
+	// not finish looking inside.
+	budget    int
+	unchecked []string
 }
 
 // scanTrackingFor reads the records scanTracking is built from. A read
@@ -62,6 +74,8 @@ func (s *Service) scanTrackingFor(ctx context.Context, game *domain.Game, modPat
 		owners:     map[string]string{},
 		cacheRoot:  resolvedCacheDir(s.cacheRootOf(game)),
 		containers: containers,
+		ctx:        ctx,
+		budget:     cacheLinkWalkBudget,
 	}
 	for _, read := range []func(context.Context, string) (map[domain.DeployPath][]db.PathRecord, error){
 		s.db.DeployedPathRecords, s.db.ManagedElsewherePathRecords,
@@ -107,26 +121,36 @@ func (t *scanTracking) trackedBy(name, path string, installed *domain.InstalledM
 	if installed != nil {
 		return cmp.Or(installed.Name, domain.ModKey(installed.SourceID, installed.ID)), true
 	}
-	if t == nil || t.cacheRoot == "" || path == "" {
+	if t == nil || t.cacheRoot == "" || path == "" || t.err != nil {
 		return "", false
 	}
-	return t.cacheLinkOwner(path)
+	return t.cacheLinkOwner(name, path)
 }
 
-// cacheLinkOwner looks under path, without following links out of it, for
-// a symlink into lmm's cache; when it finds one it reports the label of the
-// cache container the link points into.
-func (t *scanTracking) cacheLinkOwner(path string) (string, bool) {
+// cacheLinkOwner looks under path (the entry name), without following
+// links out of it, for a symlink into lmm's cache; when it finds one it
+// reports the label of the cache container the link points into. The walk
+// spends the scan's budget, and an entry it runs out on is recorded as
+// unchecked; a cancelled context stops it and is recorded in t.err.
+func (t *scanTracking) cacheLinkOwner(name, path string) (string, bool) {
 	errFound := errors.New("found")
+	errBudget := errors.New("budget")
 	var owner string
-	seen := 0
+	if t.budget <= 0 {
+		t.unchecked = append(t.unchecked, name)
+		return "", false
+	}
 	err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if cerr := t.ctx.Err(); cerr != nil {
+			return cerr
+		}
 		if err != nil {
 			return nil // an unreadable corner proves nothing either way
 		}
-		if seen++; seen > maxCacheLinkWalk {
-			return filepath.SkipAll
+		if t.budget <= 0 {
+			return errBudget
 		}
+		t.budget--
 		if d.Type()&fs.ModeSymlink == 0 {
 			return nil
 		}
@@ -142,8 +166,13 @@ func (t *scanTracking) cacheLinkOwner(path string) (string, bool) {
 		owner = cmp.Or(t.containers[container], container)
 		return errFound
 	})
-	if errors.Is(err, errFound) {
+	switch {
+	case errors.Is(err, errFound):
 		return owner, true
+	case errors.Is(err, errBudget):
+		t.unchecked = append(t.unchecked, name)
+	case err != nil:
+		t.err = err
 	}
 	return "", false
 }

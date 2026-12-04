@@ -5,16 +5,19 @@
 // It renders the same facts the CLI prints before its "Import these mods?"
 // prompt: the scan totals, one row per untracked entry naming whatever
 // source match was found (or the reason none was), and the duplicate
-// preview. Two choices live on each row, both PLAN-time (the plan lists
-// exactly what Confirm adopts, issue 685), so each one re-plans through
-// actions.replanWith, as the copy modal's select does:
+// preview. Two choices live on each row. Both are made HERE, in the
+// browser, and travel with Confirm as the job's options
+// (actions.setPlanOptions -> kind_adopt.go's adoptApplyRequest ->
+// core.AdoptPlan.WithSelection): a tick never re-plans, because a re-plan
+// searches the source again for every entry (issue 685 review).
 //
 //   - "Adopt" (`lmm import --only`, issue 685): which entries to adopt.
 //     Every untracked entry starts ticked, as the CLI adopts them all; Select
 //     none then a tick adopts just that one.
 //   - "Managed by another program" (`lmm import --managed`, issue 684):
 //     ticking it ticks Adopt too - a managed entry is one the user picked -
-//     and unticking Adopt unticks it.
+//     and unticking Adopt unticks it. An entry the game itself marks as
+//     managed elsewhere stays ticked.
 //
 // The entries lmm already tracks are listed under a disclosure with the mod
 // each belongs to, so an entry the user looks for and does not find in the
@@ -29,35 +32,50 @@ export function AdoptPlanView({ plan, modal, actions }) {
   const backfill = scan.backfill ?? [];
   const matches = plan.matches ?? [];
   const unselected = plan.unselected ?? [];
-  const duplicates = plan.duplicates ?? [];
-  // issue 684: the entries to adopt as managed by another program, and the
-  // program - read back from the options this plan was computed with, so
-  // the field keeps what was typed before any entry was ticked.
-  const managed = modal?.options?.managed_elsewhere ?? [];
-  const managedBy = modal?.options?.managed_by ?? "";
-  const busy = modal?.status === "planning";
+  const unchecked = scan.unchecked_for_links ?? [];
+  // The plan-time --managed names (none from the Setup page; kept for a
+  // plan opened with them) and the user's picks so far, if any.
+  const planManaged = modal?.options?.managed_elsewhere ?? [];
+  const picks = modal?.applyOptions ?? {};
+  const picked =
+    picks.only !== undefined || picks.managed_elsewhere !== undefined;
+  const managed = new Set(
+    picked ? (picks.managed_elsewhere ?? []) : planManaged,
+  );
+  const selected = new Set(
+    picked
+      ? [...(picks.only ?? []), ...managed]
+      : matches.map((m) => m.untracked.file_name),
+  );
+  const managedBy = picks.managed_by ?? modal?.options?.managed_by ?? "";
+  // gameManaged: an entry the game's own setting marks as managed
+  // elsewhere, which no tick here undoes.
+  const gameManaged = (m) =>
+    Boolean(m?.managed_elsewhere) &&
+    !planManaged.includes(m.untracked.file_name);
 
-  // Every untracked entry, picked or not, in the scan's own order (a byte
-  // order of names, which code-unit comparison keeps for these).
+  // Every untracked entry in the scan's own order (a byte order of names,
+  // which code-unit comparison keeps for these). An entry the plan left
+  // unselected (a plan made with `only`) was never looked up, so it cannot
+  // be picked here.
   const rows = [
     ...matches.map((m) => ({ name: m.untracked.file_name, match: m })),
     ...unselected.map((r) => ({ name: r.file_name, match: null })),
   ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  const selected = new Set(matches.map((m) => m.untracked.file_name));
+  const pickable = rows.filter((r) => r.match).map((r) => r.name);
   const untrackedCount = rows.length;
+  const adopting = pickable.filter((n) => selected.has(n)).length;
+  const anyManaged =
+    managed.size > 0 ||
+    matches.some((m) => selected.has(m.untracked.file_name) && gameManaged(m));
 
-  // replan re-computes the plan for this selection: `only` is always sent,
-  // so an empty selection stays "none" rather than falling back to "all".
-  function replan(nextSelected, nextManaged) {
-    const only = rows
-      .map((r) => r.name)
-      .filter((n) => nextSelected.has(n) && !nextManaged.has(n));
-    actions?.replanWith({
-      only,
-      managed_elsewhere: rows
-        .map((r) => r.name)
-        .filter((n) => nextManaged.has(n)),
-      managed_by: managedBy,
+  // pick records the selection as the job's options: `only` is always
+  // sent, so an empty selection stays "none" rather than "all".
+  function pick(nextSelected, nextManaged, nextBy = managedBy) {
+    actions?.setPlanOptions({
+      only: pickable.filter((n) => nextSelected.has(n) && !nextManaged.has(n)),
+      managed_elsewhere: pickable.filter((n) => nextManaged.has(n)),
+      managed_by: nextBy,
     });
   }
   function setAdopt(name, on) {
@@ -69,7 +87,7 @@ export function AdoptPlanView({ plan, modal, actions }) {
       nextSelected.delete(name);
       nextManaged.delete(name);
     }
-    replan(nextSelected, nextManaged);
+    pick(nextSelected, nextManaged);
   }
   function setManaged(name, on) {
     const nextSelected = new Set(selected);
@@ -80,14 +98,41 @@ export function AdoptPlanView({ plan, modal, actions }) {
     } else {
       nextManaged.delete(name);
     }
-    replan(nextSelected, nextManaged);
+    pick(nextSelected, nextManaged);
   }
-  function selectAll() {
-    replan(new Set(rows.map((r) => r.name)), new Set(managed));
+
+  // detail is a row's status line, judged against the current picks: a
+  // duplicate of another entry only while that entry is picked too.
+  function detail(m) {
+    if (!selected.has(m.untracked.file_name)) return "Not adopted";
+    if (m.duplicate_of && !m.duplicate_of_entry) {
+      return `will be skipped: duplicate of the installed mod ${m.duplicate_of}`;
+    }
+    if (m.duplicate_of_entry && selected.has(m.duplicate_of_entry)) {
+      return `will be skipped: same mod as ${m.duplicate_of_entry} (${m.duplicate_of})`;
+    }
+    const by =
+      gameManaged(m) && !managed.has(m.untracked.file_name)
+        ? plan.managed_by
+        : managedBy;
+    const managedNote =
+      managed.has(m.untracked.file_name) || gameManaged(m)
+        ? ` - managed by ${by || "another program"}`
+        : "";
+    return matchText(m) + managedNote;
   }
-  function selectNone() {
-    replan(new Set(), new Set());
-  }
+  const skipped = (m) =>
+    selected.has(m.untracked.file_name) &&
+    ((m.duplicate_of && !m.duplicate_of_entry) ||
+      (m.duplicate_of_entry && selected.has(m.duplicate_of_entry)));
+  const duplicates = matches
+    .filter(
+      (m) =>
+        m.duplicate_of &&
+        !m.duplicate_of_entry &&
+        selected.has(m.untracked.file_name),
+    )
+    .map((m) => m.untracked.file_name);
 
   const trackedSection =
     tracked.length > 0 &&
@@ -131,7 +176,7 @@ export function AdoptPlanView({ plan, modal, actions }) {
     <div class="plan plan--adopt">
       <p class="plan__summary" data-testid="adopt-summary">
         ${untrackedCount} untracked mod${untrackedCount === 1 ? "" : "s"}${" "}
-        found (${tracked.length} already tracked); adopting ${matches.length}.
+        found (${tracked.length} already tracked); adopting ${adopting}.
       </p>
 
       ${
@@ -149,8 +194,8 @@ export function AdoptPlanView({ plan, modal, actions }) {
             type="button"
             class="button button--small"
             data-action="adopt-select-all"
-            disabled=${busy || matches.length === untrackedCount}
-            onClick=${selectAll}
+            disabled=${adopting === pickable.length}
+            onClick=${() => pick(new Set(pickable), managed)}
           >
             Select all
           </button>
@@ -158,43 +203,51 @@ export function AdoptPlanView({ plan, modal, actions }) {
             type="button"
             class="button button--small"
             data-action="adopt-select-none"
-            disabled=${busy || matches.length === 0}
-            onClick=${selectNone}
+            disabled=${adopting === 0}
+            onClick=${() => pick(new Set(), new Set())}
           >
             Select none
           </button>
         </div>
         <ul class="plan__mods">
-          ${rows.map(
-            ({ name, match }) => html`
+          ${rows.map(({ name, match }) => {
+            const on = Boolean(match) && selected.has(name);
+            const forced = gameManaged(match);
+            return html`
               <li
                 key=${name}
-                class="plan__mod plan__mod--choice ${match ? "" : "plan__mod--skipped"}"
+                class="plan__mod plan__mod--choice ${on ? "" : "plan__mod--skipped"}"
                 data-entry=${name}
-                data-selected=${match ? "true" : "false"}
+                data-selected=${on ? "true" : "false"}
               >
                 <label class="form-check">
                   <input
                     type="checkbox"
                     data-action="adopt-select"
-                    checked=${Boolean(match)}
-                    disabled=${busy}
+                    aria-label=${`Adopt ${name}`}
+                    checked=${on}
+                    disabled=${!match}
                     onChange=${(e) => setAdopt(name, e.currentTarget.checked)}
                   />
                   <span class="plan__mod-name">${name}</span>
                 </label>
                 <div class="plan__choice-detail">
                   <p
-                    class="plan__note ${match?.duplicate_of ? "plan__note--warn" : ""}"
+                    class="plan__note ${match && skipped(match) ? "plan__note--warn" : ""}"
                   >
-                    ${match ? matchDetail(match, plan) : "Not adopted"}
+                    ${
+                      match
+                        ? detail(match)
+                        : "Not looked up in this plan - not adopted"
+                    }
                   </p>
                   <label class="form-check">
                     <input
                       type="checkbox"
                       data-action="adopt-managed"
-                      checked=${Boolean(match?.managed_elsewhere)}
-                      disabled=${busy}
+                      aria-label=${`${name}: managed by another program`}
+                      checked=${on && (managed.has(name) || forced)}
+                      disabled=${!match || forced}
                       onChange=${(e) =>
                         setManaged(name, e.currentTarget.checked)}
                     />
@@ -202,13 +255,13 @@ export function AdoptPlanView({ plan, modal, actions }) {
                   </label>
                 </div>
               </li>
-            `,
-          )}
+            `;
+          })}
         </ul>
       </section>
 
       ${
-        managed.length > 0 &&
+        anyManaged &&
         html`<label class="form-field">
             Program that manages the ticked mods (optional)
             <input
@@ -217,12 +270,8 @@ export function AdoptPlanView({ plan, modal, actions }) {
               value=${managedBy}
               maxlength="120"
               placeholder="e.g. the addon's own updater"
-              disabled=${busy}
               onChange=${(e) =>
-                actions?.replanWith({
-                  managed_elsewhere: managed,
-                  managed_by: e.currentTarget.value.trim(),
-                })}
+                pick(selected, managed, e.currentTarget.value.trim())}
             />
           </label>
           <p class="plan__note">
@@ -246,6 +295,22 @@ export function AdoptPlanView({ plan, modal, actions }) {
           </section>
         `
       }
+      <p class="plan__note" data-testid="adopt-same-mod-note">
+        Two picked entries that turn out to be the same source mod adopt it
+        once: the later one is skipped, and the result says so.
+      </p>
+      ${
+        unchecked.length > 0 &&
+        html`<p
+          class="plan__note plan__note--warn"
+          data-testid="adopt-unchecked"
+        >
+          ${unchecked.length}
+          ${unchecked.length === 1 ? " entry was" : " entries were"} not fully
+          checked for files lmm deployed (the scan's limit ran out), so they may
+          be lmm's: ${unchecked.join(", ")}
+        </p>`
+      }
       ${
         backfill.length > 0 &&
         html`<p class="plan__note">
@@ -260,7 +325,7 @@ export function AdoptPlanView({ plan, modal, actions }) {
 }
 
 /**
- * matchDetail is one AdoptMatch's own status line.
+ * matchText is one AdoptMatch's source status.
  *
  * The confidence band (#27) is rendered exactly as the CLI renders it
  * (cmd/lmm/import.go's scan readout): an EXACT name match stays
@@ -268,18 +333,6 @@ export function AdoptPlanView({ plan, modal, actions }) {
  * which band it is - this modal is the last thing between a probable match
  * and a mod tracked as the wrong one.
  */
-function matchDetail(m, plan) {
-  // issue 685: an entry the adopt will skip says so, and why.
-  if (m.duplicate_of) {
-    return `will be skipped: duplicate of the installed mod ${m.duplicate_of}`;
-  }
-  // issue 684: what an entry adopted as managed elsewhere will be.
-  const managed = m.managed_elsewhere
-    ? ` - managed by ${plan?.managed_by || "another program"}`
-    : "";
-  return matchText(m) + managed;
-}
-
 function matchText(m) {
   if (m.error) return `no source matched: ${m.error}`;
   if (!m.mod) return "no source match - will be adopted as a local mod";

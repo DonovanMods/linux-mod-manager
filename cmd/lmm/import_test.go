@@ -745,7 +745,14 @@ func TestRunImportScan_NamingATrackedEntryIsRefused(t *testing.T) {
 		return runImportScan(context.Background(), game, svc, "default")
 	})
 	require.ErrorIs(t, err, core.ErrAdoptEntryTracked)
-	assert.ErrorContains(t, err, `belongs to "Mine"`)
+	assert.ErrorContains(t, err, `belongs to "Mine", so there is nothing to adopt`)
+
+	// Naming it as managed points at handing the installed mod over.
+	importOnly, importManaged = nil, []string{"Mine.zip"}
+	_, err = captureStdoutErr(t, func() error {
+		return runImportScan(context.Background(), game, svc, "default")
+	})
+	require.ErrorIs(t, err, core.ErrAdoptEntryTracked)
 	assert.ErrorContains(t, err, "lmm mod set-managed")
 }
 

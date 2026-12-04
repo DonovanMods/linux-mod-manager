@@ -483,6 +483,16 @@ func runImportScan(ctx context.Context, game *domain.Game, service *core.Service
 	if !jsonOutput {
 		untracked := len(plan.Scan.Untracked) + len(plan.Unselected)
 		fmt.Printf("Found %d files, %d untracked\n\n", len(plan.Scan.Tracked)+untracked, untracked)
+		// #685 review: the scan's look for links into lmm's cache has a
+		// budget; what it could not finish is said, never hidden.
+		if n := len(plan.Scan.UncheckedForLinks); n > 0 {
+			what := "entries were"
+			if n == 1 {
+				what = "entry was"
+			}
+			fmt.Printf("Note: %d untracked %s not fully checked for files lmm deployed (the scan's limit ran out), so they may be lmm's: %s\n\n",
+				n, what, domain.SanitizeLine(strings.Join(plan.Scan.UncheckedForLinks, ", ")))
+		}
 	}
 
 	// progress renders both applies' events at their point of occurrence.
@@ -828,5 +838,10 @@ func duplicateNote(plan *core.AdoptPlan, i int) string {
 	if i >= len(plan.Matches) || plan.Matches[i].DuplicateOf == "" {
 		return ""
 	}
-	return fmt.Sprintf(" — skipped: duplicate of %q", domain.SanitizeLine(plan.Matches[i].DuplicateOf))
+	m := plan.Matches[i]
+	if m.DuplicateOfEntry != "" {
+		// Two entries that resolve to the same mod: the first is adopted.
+		return fmt.Sprintf(" — skipped: same mod as %s (%q)", domain.SanitizeLine(m.DuplicateOfEntry), domain.SanitizeLine(m.DuplicateOf))
+	}
+	return fmt.Sprintf(" — skipped: duplicate of %q", domain.SanitizeLine(m.DuplicateOf))
 }

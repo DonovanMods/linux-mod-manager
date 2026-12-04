@@ -29,7 +29,8 @@ func TestE2E_AdoptSelection_ManagedTickAloneAdoptsOnlyThatEntry(t *testing.T) {
 	require.NoError(t, err)
 
 	var summary, outcome string
-	var helperSelected string
+	var helperSelected, managedLabel string
+	var planRequests int
 	f.runInBrowser(t,
 		chromedp.Navigate(f.SetupPath("adopt")),
 		chromedp.WaitVisible(`[data-testid="setup-adopt"]`, chromedp.ByQuery),
@@ -48,6 +49,10 @@ func TestE2E_AdoptSelection_ManagedTickAloneAdoptsOnlyThatEntry(t *testing.T) {
 		pollUntil(`(`+tsmRow+`?.textContent ?? "").includes("managed by TSM app")`),
 		textContent(`[data-testid="adopt-summary"]`, &summary),
 		chromedp.Evaluate(`document.querySelector('.modal li[data-entry="TradeSkillMaster_AppHelper"]').dataset.selected`, &helperSelected),
+		chromedp.Evaluate(tsmRow+`.querySelector('[data-action="adopt-managed"]').getAttribute('aria-label')`, &managedLabel),
+		// #685 review: a tick picks in the browser and never re-plans - a
+		// re-plan searches the source again for every entry.
+		chromedp.Evaluate(`performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/v1/plans/adopt')).length`, &planRequests),
 		clickWhenSettled(`.modal [data-action="confirm"]`),
 		waitGone(`.modal`),
 		chromedp.WaitVisible(`[data-testid="setup-adopt"] .job-progress[data-state="succeeded"]`, chromedp.ByQuery),
@@ -55,6 +60,8 @@ func TestE2E_AdoptSelection_ManagedTickAloneAdoptsOnlyThatEntry(t *testing.T) {
 	)
 	assert.Contains(t, summary, "adopting 1")
 	assert.Equal(t, "false", helperSelected)
+	assert.Equal(t, 1, planRequests, "the ticks sent no new plan request")
+	assert.Equal(t, "TradeSkillMaster: managed by another program", managedLabel)
 	assert.Contains(t, outcome, "1 adopted", "the finished job says what it did, not a bare Done")
 
 	after, err := f.Svc.GetInstalledMods(t.Context(), f.Game.ID, "default")

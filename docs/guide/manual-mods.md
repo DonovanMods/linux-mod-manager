@@ -203,6 +203,17 @@ adopt before anything changes, and an entry that duplicates a mod you
 already have is marked in the preview and reported as skipped when the
 adopt finishes.
 
+Two entries can turn out to be the same mod: a mod's main folder and a
+companion folder that the source match ties to the same page, say. If you
+pick both, lmm adopts the mod once. The preview marks the second entry
+"same mod as" the first, and the finished adopt reports it as skipped.
+
+Looking for links into lmm's cache means reading every file under each
+folder, so on a very large mod directory the scan stops looking after
+200,000 files. If that happens, the preview (and `lmm import`) lists the
+entries it could not finish checking. They are still offered, but they may
+be lmm's own, so check them before you adopt them.
+
 ## Mods another program keeps up to date
 
 Some mods come with their own updater: an addon's companion app, a launcher,

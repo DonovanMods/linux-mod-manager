@@ -1243,6 +1243,9 @@ func TestJSONGoldens(t *testing.T) {
 					UpdatePolicy: domain.UpdateNotify,
 					InstalledAt:  fixedTime,
 				}},
+				// #685 review: an entry the cache-link walk's budget ran
+				// out on.
+				UncheckedForLinks:  []string{"sample-mod-1.2.3.zip"},
 				ExtractModeWarning: true,
 			},
 		},
@@ -1305,8 +1308,10 @@ func TestJSONGoldens(t *testing.T) {
 							Mod: &jsonGoldenMod, MatchedSource: "local",
 						},
 						Error: "search failed: rate limited",
-						// #685: the installed mod the entry duplicates.
-						DuplicateOf: "Already Installed",
+						// #685: the mod the entry duplicates - here the
+						// one an earlier entry of the plan adopts.
+						DuplicateOf:      "Already Installed",
+						DuplicateOfEntry: "already-installed-1.0.zip",
 					},
 				},
 				Duplicates: []string{"already-installed-1.0.zip"},

@@ -32,11 +32,13 @@ restore` takes them back (#683).** When another program (an addon's own
 - **Adopt picks exactly the entries you name, and never offers lmm's own
   folders (#685).** `lmm import --only <entry>` (repeatable) adopts just
   the named entries and leaves the rest; `--managed <entry>` names its entry
-  the same way, so `lmm import --managed TradeSkillMaster --managed-by "TSM
-app"` adopts only TradeSkillMaster, where it used to adopt every untracked
+  the same way, so `lmm import --managed TradeSkillMaster --managed-by
+"TSM app"` adopts only TradeSkillMaster, where it used to adopt every untracked
   entry and only mark that one. The web UI's adopt preview has an **Adopt**
   box on every entry, **Select all** / **Select none**, and its **Managed by
-  another program** tick picks its entry. The scan now counts an entry as
+  another program** tick picks its entry; a tick picks in the browser and
+  the picks travel with **Confirm**, so ticking never searches the sources
+  again. The scan now counts an entry as
   tracked when lmm deployed any file under it in any profile of the game,
   when a mod another program manages lives there, or when it holds links
   into lmm's cache, so a mod's extra folders (EllesmereUIBags under
@@ -46,8 +48,12 @@ app"` adopts only TradeSkillMaster, where it used to adopt every untracked
   A named entry is always adopted or reported: one lmm tracks is refused
   with the mod it belongs to, and one that duplicates an installed mod is
   marked in the plan (`duplicate_of`) and reported as skipped with its reason
-  (`skipped_entries` on the result). A plan that names entries lists the
-  rest as `unselected`. The web UI's finished adopt job now says how many
+  (`skipped_entries` on the result); so is the second of two named entries
+  that are the same source mod (`duplicate_of_entry` names the first). A plan
+  that names entries lists the rest as `unselected`. The scan looks inside
+  at most 200,000 files for links into lmm's cache; an entry it could not
+  finish checking is offered as before and listed in `unchecked_for_links`,
+  which the CLI and the preview both mention. The web UI's finished adopt job now says how many
   entries it adopted, skipped and failed, and names each skipped or failed
   one with its reason, where it used to say only "Done" - which is how a
   named entry could go unadopted without a word. A mod's ID now has to

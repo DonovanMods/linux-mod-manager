@@ -582,3 +582,20 @@ func SetChangeTimeUntrustedForTest() (restore func()) {
 	fsKeepsChangeTime = func(string) bool { return false }
 	return func() { fsKeepsChangeTime = prev }
 }
+
+// SetCacheLinkWalkBudgetForTest sets the adopt scan's scan-wide cache-link
+// walk budget (#685 review) for the rest of the test.
+func SetCacheLinkWalkBudgetForTest(t interface{ Cleanup(func()) }, n int) {
+	old := cacheLinkWalkBudget
+	cacheLinkWalkBudget = n
+	t.Cleanup(func() { cacheLinkWalkBudget = old })
+}
+
+// CacheLinkOwnerForTest runs the adopt scan's cache-link walk over path
+// (entry name) with ctx, against cacheRoot, and reports what it found, the
+// entries it could not finish, and the error it ended with.
+func CacheLinkOwnerForTest(ctx context.Context, cacheRoot, name, path string) (string, bool, []string, error) {
+	t := &scanTracking{ctx: ctx, cacheRoot: cacheRoot, budget: cacheLinkWalkBudget}
+	owner, ok := t.cacheLinkOwner(name, path)
+	return owner, ok, t.unchecked, t.err
+}
