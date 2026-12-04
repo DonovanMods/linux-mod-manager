@@ -29,7 +29,6 @@ restore` takes them back (#683).** When another program (an addon's own
   update used to report success. An uninstall's or `deploy --purge`'s plan
   counts only the files Apply removes and lists the rest as kept, where it
   used to say "would remove 756 files" and then keep them.
-||||||| parent of 2dffee53 (docs: mods another program keeps up to date (#684))
 - **A mod can be left to the program that keeps it up to date (#684).**
   Some mods come with their own updater (an addon's companion app, a
   launcher). Mark one **Managed by another program…** in its **⋯** menu, or
@@ -41,14 +40,24 @@ restore` takes them back (#683).** When another program (an addon's own
   program owns and its recorded version would read "update available"
   forever; `lmm update` counts it as "managed by another program". Verify
   checks only that its files are present, with no checksum or "replaced"
-  findings. Conflict checks still know its paths. Enable, disable, update,
-  rollback, re-link and copy to another profile are refused with the
-  program's name. **Manage with lmm again** (`--unset`) changes nothing on
-  disk: lmm claims its recorded paths again, and a file the other program
-  replaced is kept as the user's, never overwritten. `lmm import` scan mode
-  adopts an entry straight into this state with `--managed <entry>` and
-  `--managed-by`, and the web adopt preview has a per-entry checkbox. A
-  Steam Workshop item can't be handed over: Steam already manages it.
+  findings. Conflict checks still know its paths. Its line in the game's
+  `Plugins.txt`, Cyberpunk 2077 `modlist.txt` or Baldur's Gate 3
+  `modsettings.lsx` is kept where it is, through later deploys and a
+  purge, as a line lmm did not add. Enable, disable, update, rollback,
+  re-link, copy to another profile, install and archive import are refused
+  with the program's name. The state is the game's, not one profile's:
+  every profile's copy of the mod takes it, so switching or applying any
+  profile never installs, enables or removes the mod, and a profile
+  created, duplicated or imported later keeps it managed, with its paths.
+  **Manage with lmm again** (`--unset`) changes nothing on disk: lmm claims
+  its recorded paths again, a file the other program replaced is kept as
+  the user's, never overwritten, and the list line becomes lmm's again on
+  its next sync. A snapshot taken while the mod was managed restores it as
+  the ordinary mod it is now. `lmm import` scan mode adopts an entry
+  straight into this state with `--managed <entry>` and `--managed-by`,
+  recording the files under an adopted folder, and the web adopt preview
+  has a per-entry checkbox. A Steam Workshop item can't be handed over:
+  Steam already manages it.
   Underneath, a managed mod is the second kind of external mod (#269): it
   shares the `external` column and the refusals, and two additive columns,
   `managed_elsewhere` and `managed_by`, set it apart. Its deployed-file

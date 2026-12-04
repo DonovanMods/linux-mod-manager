@@ -203,7 +203,17 @@ alone:
 - update checks skip it, because the other program updates it;
 - verifying checks only that its files are there;
 - conflict checks still know which files it has, so another mod that
-  overwrites one of them is still reported.
+  overwrites one of them is still reported;
+- its line in the game's plugin or load-order list (`Plugins.txt`,
+  Cyberpunk 2077's `modlist.txt`, Baldur's Gate 3's `modsettings.lsx`)
+  stays where it is, even when you purge.
+
+The setting is for the whole game, not one profile: every profile uses the
+same game folder, so the mod is managed by the other program in all of
+them. Switching or applying a profile never installs, enables or removes
+it, and a profile you create, duplicate or import later that lists it
+treats it the same way. Installing it, or importing an archive of it,
+is refused until you turn the setting off.
 
 lmm can't enable, disable, update or re-link it while another program
 manages it. To manage it with lmm again, choose **Manage with lmm again** in
@@ -213,8 +223,10 @@ the same menu, or:
 lmm mod set-managed 26886 --unset
 ```
 
-Nothing on disk changes when you do that. If the other program replaced a
-file lmm had deployed, lmm keeps that file as yours and never overwrites it.
+That also applies to every profile. Nothing on disk changes when you do
+it. If the other program replaced a file lmm had deployed, lmm keeps that
+file as yours and never overwrites it. lmm takes the mod's line in the
+game's plugin or load-order list back the next time it updates that list.
 
 A mod you haven't adopted yet can be adopted this way straight away. In the
 adopt preview, tick **Managed by another program** beside it. In the
