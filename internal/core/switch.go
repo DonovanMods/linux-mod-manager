@@ -100,6 +100,12 @@ type SwitchPlan struct {
 	// profiles differ in external mods, and ApplyProfileSwitch emits one
 	// advisory note saying so - see NoteExternalProfileScope. omitzero.
 	ExternalUnchanged int `json:"external_unchanged,omitzero"`
+	// ManagedElsewhereUnchanged counts the mods managed by another
+	// program (#684) it left exactly as they are, apart from
+	// ExternalUnchanged (which counts only Steam Workshop items): lmm
+	// leaves their files to that program. Non-zero produces one advisory
+	// note - see NoteManagedElsewhereProfileScope. omitzero.
+	ManagedElsewhereUnchanged int `json:"managed_elsewhere_unchanged,omitzero"`
 
 	// Overrides is every file the switch changes because To's profile
 	// overrides differ from what the game directory holds (#631): its
@@ -348,7 +354,7 @@ func (s *Service) planProfileSwitchSettled(ctx context.Context, game *domain.Gam
 	// (mods enabled but absent from fromProfile.Mods sort first by key - see
 	// orderByProfile), filtered down to currentEnabled's members - not `for
 	// key, im := range currentEnabled`, which iterates map order.
-	externalUnchanged := 0
+	externalUnchanged, managedUnchanged := 0, 0
 	for _, im := range orderByProfile(currentProfile, currentMods) {
 		key := domain.ModKey(im.SourceID, im.ID)
 		if _, enabled := currentEnabled[key]; !enabled {
@@ -364,7 +370,11 @@ func (s *Service) planProfileSwitchSettled(ctx context.Context, game *domain.Gam
 			// game still loads it would be a lie. It is counted instead, so
 			// the switch can say what it left alone.
 			if im.External {
-				externalUnchanged++
+				if im.ManagedElsewhere {
+					managedUnchanged++
+				} else {
+					externalUnchanged++
+				}
 				continue
 			}
 			toDisable = append(toDisable, im)
@@ -424,6 +434,14 @@ func (s *Service) planProfileSwitchSettled(ctx context.Context, game *domain.Gam
 		// it, and the `default:` branch below reads the target row's other
 		// two flags without re-checking this one.
 		if installed && (im.External || row.External) {
+			continue
+		}
+		// #684 review: a mod another program manages is so for the whole
+		// game, whichever profile's row says it - a target that lists it
+		// without a row of its own (or with only the outgoing profile's
+		// ordinary one beside it) must not install or enable it over that
+		// program's files.
+		if managed, _ := s.db.ManagedElsewhereRow(ctx, ref.SourceID, ref.ModID, game.ID); managed != nil {
 			continue
 		}
 		if ref.Disabled {
@@ -563,15 +581,16 @@ func (s *Service) planProfileSwitchSettled(ctx context.Context, game *domain.Gam
 		Unresolved: incompleteOf(recordedTodos(targetProfile, installedKeys)),
 		GameID:     game.ID, From: currentName, To: target,
 		ToDisable: toDisable, ToEnable: toEnable, ToInstall: toInstall,
-		PriorVersions:     priorVersions,
-		ReinstallReasons:  reinstallReasons,
-		ExternalUnchanged: externalUnchanged,
-		Overrides:         overrides,
-		NoChanges:         len(toDisable) == 0 && len(toEnable) == 0 && len(toInstall) == 0 && !overrideChanged(overrides),
-		overridesDigest:   overridesDigest(targetProfile),
-		snapshot:          snapshot,
-		targetSnapshot:    targetSnapshot,
-		archiveGone:       archiveGone,
+		PriorVersions:             priorVersions,
+		ReinstallReasons:          reinstallReasons,
+		ExternalUnchanged:         externalUnchanged,
+		ManagedElsewhereUnchanged: managedUnchanged,
+		Overrides:                 overrides,
+		NoChanges:                 len(toDisable) == 0 && len(toEnable) == 0 && len(toInstall) == 0 && !overrideChanged(overrides),
+		overridesDigest:           overridesDigest(targetProfile),
+		snapshot:                  snapshot,
+		targetSnapshot:            targetSnapshot,
+		archiveGone:               archiveGone,
 	}
 	// #638: the shared paths the switch hands on, named before it runs.
 	plan.Handoffs = s.planSwitchHandOffs(ctx, game, plan)
@@ -849,6 +868,11 @@ func (s *Service) applyProfileSwitch(ctx context.Context, game *domain.Game, pla
 	// followed them across the switch.
 	if plan.ExternalUnchanged > 0 {
 		note := fmt.Sprintf(NoteExternalProfileScope, plan.ExternalUnchanged)
+		result.Notes = append(result.Notes, note)
+		emit(StepEvent{Scope: Scope{Op: OpSwitch}, Phase: DeployExternalSkipped, Detail: note})
+	}
+	if plan.ManagedElsewhereUnchanged > 0 {
+		note := fmt.Sprintf(NoteManagedElsewhereProfileScope, plan.ManagedElsewhereUnchanged)
 		result.Notes = append(result.Notes, note)
 		emit(StepEvent{Scope: Scope{Op: OpSwitch}, Phase: DeployExternalSkipped, Detail: note})
 	}

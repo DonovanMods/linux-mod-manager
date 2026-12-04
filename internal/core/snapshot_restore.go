@@ -171,6 +171,11 @@ type SnapshotRestorePlan struct {
 	// Names, deduplicated, snapshot profile first.
 	External []string `json:"external,omitempty"`
 
+	// ManagedElsewhere names the mods managed by another program (#684) in
+	// either purge set: like External they are left entirely alone, and
+	// listed apart because Steam is not what manages them. omitempty.
+	ManagedElsewhere []string `json:"managed_elsewhere,omitempty"`
+
 	// Originals is every file the snapshot recorded as replaced, each with
 	// the verdict on whether it can go back.
 	Originals []SnapshotRestoreOriginal `json:"originals"`
@@ -351,7 +356,8 @@ func (s *Service) PlanSnapshotRestore(ctx context.Context, game *domain.Game, na
 	// be previewed as one. The freshness snapshot below is still taken over
 	// the FULL set: Ruling 5 is about whether the world moved, and an
 	// external row appearing or vanishing absolutely is a move.
-	toPurge, external := partitionExternal(installed)
+	toPurge, _ := partitionExternal(installed)
+	external, managedElsewhere := splitExternalNames(installed)
 
 	snapshot, err := s.snapshotOf(ctx, game.ID, installed)
 	if err != nil {
@@ -363,7 +369,9 @@ func (s *Service) PlanSnapshotRestore(ctx context.Context, game *domain.Game, na
 		ToPurge:  toPurge,
 		External: external,
 		snapshot: snapshot,
-		doc:      doc,
+		// #684: a mod another program manages is left alone the same way.
+		ManagedElsewhere: managedElsewhere,
+		doc:              doc,
 	}
 
 	// Review finding 2: if another profile is active, its deployment is
@@ -382,10 +390,12 @@ func (s *Service) PlanSnapshotRestore(ctx context.Context, game *domain.Game, na
 		if err != nil {
 			return nil, fmt.Errorf("getting installed mods: %w", err)
 		}
-		activeToPurge, activeExternal := partitionExternal(activeMods)
+		activeToPurge, _ := partitionExternal(activeMods)
+		activeExternal, activeManaged := splitExternalNames(activeMods)
 		plan.ActiveProfile = live
 		plan.ToPurgeActive = activeToPurge
 		plan.External = appendUnseen(plan.External, activeExternal)
+		plan.ManagedElsewhere = appendUnseen(plan.ManagedElsewhere, activeManaged)
 		// The freshness precondition for the active profile too, over the
 		// FULL set for the same reason the snapshot profile's is (an
 		// external row appearing or vanishing is a move).
@@ -449,7 +459,8 @@ func (s *Service) PlanSnapshotRestore(ctx context.Context, game *domain.Game, na
 		if im, ok := externalRecord(recorded, installedByKey, key); ok {
 			row.External = true
 			row.UpdatedAt = im.UpdatedAt
-			row.ExternalMissing = !externalContentPresent(im.ExternalPath)
+			// #684: only a Steam item has a directory to look for.
+			row.ExternalMissing = im.SourceExternal() && !externalContentPresent(im.ExternalPath)
 			plan.Mods = append(plan.Mods, row)
 			continue
 		}
@@ -498,7 +509,7 @@ func (s *Service) PlanSnapshotRestore(ctx context.Context, game *domain.Game, na
 		if updated.IsZero() {
 			updated = cmp.Or(recorded[key].UpdatedAt, installedByKey[key].UpdatedAt)
 		}
-		row.DisplayVersion = s.displayVersionFor(row.External, row.SourceID, updated)
+		row.DisplayVersion = s.displayVersionFor(row.External && !recorded[key].ManagedElsewhere && !installedByKey[key].ManagedElsewhere, row.SourceID, updated)
 	}
 
 	plan.ProfileChanged = s.profileDiffersFromSnapshot(game.ID, doc)
@@ -526,8 +537,17 @@ func recordedModsByKey(doc *Snapshot) map[string]domain.InstalledMod {
 // answer there would have lmm download and deploy a second copy of
 // something Steam already loads, which is exactly what
 // CheckExternalInstallExclusivity exists to prevent.
+//
+// A mod another program managed when the snapshot was taken (#684) is the
+// exception: that state is the user's choice, not a fact Steam reports, so
+// a live row the user has since turned it off on wins (#684 review) - the
+// mod is an ordinary one again, and the restore puts it back as one rather
+// than leaving it purged.
 func externalRecord(recorded, installed map[string]domain.InstalledMod, key string) (domain.InstalledMod, bool) {
 	if im, ok := recorded[key]; ok && im.External {
+		if live, ok := installed[key]; ok && im.ManagedElsewhere && !live.External {
+			return domain.InstalledMod{}, false
+		}
 		return im, true
 	}
 	if im, ok := installed[key]; ok && im.External {
@@ -821,7 +841,7 @@ func (s *Service) reportMissingExternals(ctx context.Context, plan *SnapshotRest
 			continue
 		}
 		im, ok := byKey[domain.ModKey(row.SourceID, row.ModID)]
-		if !ok || externalContentPresent(im.ExternalPath) {
+		if !ok || !im.SourceExternal() || externalContentPresent(im.ExternalPath) {
 			continue
 		}
 		name := row.Name

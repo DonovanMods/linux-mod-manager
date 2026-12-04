@@ -421,6 +421,15 @@ var dialogScenarios = []dialogScenario{
 				clickWhenSettled(`.modal [data-action="confirm"]`),
 				chromedp.WaitVisible(`.modal[data-kind="fomod"] [data-testid="fomod-step"]`, chromedp.ByQuery)}
 		}},
+	// #684: the row menu's "Managed by another program…".
+	{name: "managed-elsewhere", fixture: "copyable", root: `.modal[data-kind="managed-elsewhere"]`, wantField: true,
+		open: func(f dialogFixture) chromedp.Tasks {
+			return chromedp.Tasks{home(f),
+				clickWhenSettled(`.library__table .mod-row [data-action="row-menu"]`),
+				chromedp.WaitVisible(`.row-menu`, chromedp.ByQuery),
+				clickWhenSettled(`.row-menu [data-action="managed-elsewhere"]`),
+				chromedp.WaitVisible(`.modal[data-kind="managed-elsewhere"] input[name="managed-by"]`, chromedp.ByQuery)}
+		}},
 	{name: "launch-drift", fixture: "launch", root: `.modal[data-kind="launch-drift"]`,
 		open: func(f dialogFixture) chromedp.Tasks {
 			return chromedp.Tasks{home(f),

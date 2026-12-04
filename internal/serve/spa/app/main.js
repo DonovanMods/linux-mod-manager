@@ -36,6 +36,8 @@ import {
   clearModLock as apiClearModLock,
   setModUpdatePolicy as apiSetModUpdatePolicy,
   setModConvert as apiSetModConvert,
+  setModManagedElsewhere as apiSetModManagedElsewhere,
+  clearModManagedElsewhere as apiClearModManagedElsewhere,
   setModCategory as apiSetModCategory,
   getModDetail,
   getModFiles,
@@ -57,6 +59,7 @@ import { DEPLOY_ORIGIN } from "./components/topbar.js";
 import { PLAY_NOT_ACTIVE_REASON } from "./components/playbutton.js";
 import { updateFromFileInputID } from "./components/updatefromfile.js";
 import { copyReplaces } from "./components/plan_mod_copy.js";
+import { openRestoreReplaced } from "./components/plan_mod_restore.js";
 import { importSwitches } from "./components/plan_profile_import.js";
 import {
   fetchJobResult,
@@ -2502,6 +2505,62 @@ async function setModConvert(sourceID, modID, enabled) {
   await refreshAfterModSetting(sourceID, modID);
 }
 
+/** openManagedElsewhereModal opens issue 684's "Managed by another program…"
+ * for one installed mod: the modal asks which program (optional) and
+ * confirms. The row menu that opens it has closed by then, so the profile
+ * picker's trigger is not a fit; openerSelector names the row's own ⋯
+ * button, which stays mounted. */
+function openManagedElsewhereModal(mod, openerSelector) {
+  store.set({
+    modal: {
+      type: "managed-elsewhere",
+      mod: { source_id: mod.source_id, id: mod.id, name: mod.name },
+      openerSelector:
+        openerSelector ??
+        `[data-mod="${CSS.escape(`${mod.source_id}:${mod.id}`)}"] [data-action="row-menu"]`,
+    },
+  });
+}
+
+/** setModManagedElsewhere/clearModManagedElsewhere are issue 684's hand-over
+ * and its undo - the same single-step shape as the settings above. The
+ * library is re-read on success (the row's mark, its hidden actions); the
+ * health and conflicts reads follow, since what verify checks and which
+ * paths lmm claims both changed. A failure rejects with the ApiError for
+ * the caller to show. */
+async function setModManagedElsewhere(sourceID, modID, by) {
+  const context = {
+    game: store.get().route.game,
+    profile: store.get().route.profile,
+  };
+  const result = await apiSetModManagedElsewhere(sourceID, modID, by, context);
+  await refreshAfterModSetting(sourceID, modID);
+  return result;
+}
+
+async function clearModManagedElsewhere(sourceID, modID) {
+  const context = {
+    game: store.get().route.game,
+    profile: store.get().route.profile,
+  };
+  const result = await apiClearModManagedElsewhere(sourceID, modID, context);
+  await refreshAfterModSetting(sourceID, modID);
+  return result;
+}
+
+/** restoreReplacedFiles opens issue 683's restore plan for a mod whose files
+ * another program replaced: the offer "Manage with lmm again" makes (issue
+ * 684, managedAgainToast), whose toast passes {source_id, mod_id, mod_name}.
+ * It only plans; the restore runs when the user confirms that plan. */
+function restoreReplacedFiles(mod) {
+  if (!mod?.source_id || !mod?.mod_id) return;
+  openRestoreReplaced({
+    actions: { openPlan },
+    finding: mod,
+    origin: `managed:${mod.source_id}:${mod.mod_id}:restore`,
+  });
+}
+
 /** setModCategory is issue 592's user category - the same single-step shape as
  * the settings above. The mods list is re-read on success, so a grouped
  * library moves the row to its new group. */
@@ -3590,6 +3649,10 @@ const actions = {
   setModUpdatePolicy,
   setModConvert,
   setModCategory,
+  openManagedElsewhereModal,
+  setModManagedElsewhere,
+  clearModManagedElsewhere,
+  restoreReplacedFiles,
   skipModUpdate,
   unskipModUpdate,
   skipAllUpdates,

@@ -20,6 +20,14 @@ import { deployedKey, deployedPath } from "../deploypath.js";
 const UNINSTALL_EXTERNAL_NOTE =
   "this only stops lmm tracking it; the item stays subscribed in Steam - unsubscribe in the Steam client to remove it";
 
+/** uninstallExternalNote is the note for either kind of external mod:
+ * core.UninstallManagedElsewhereNote, naming the program, for a mod another
+ * program manages (issue 684), else UNINSTALL_EXTERNAL_NOTE. */
+function uninstallExternalNote(mod) {
+  if (!mod?.managed_elsewhere) return UNINSTALL_EXTERNAL_NOTE;
+  return `this only stops lmm tracking it; its files stay as ${mod.managed_by || "another program"} has them`;
+}
+
 function shellQuoteArg(value) {
   if (/^[A-Za-z0-9_./-]+$/.test(value)) return value;
   return `'${value.replaceAll("'", `'"'"'`)}'`;
@@ -60,7 +68,7 @@ export function UninstallPlanView({ plan, modal, actions }) {
           // instead and the modal's own header already names the mod, so the
           // span is omitted rather than filled - exactly what
           // plan_deploy.js does for its external row.
-          !plan.external &&
+          (!plan.external || plan.mod.managed_elsewhere) &&
           html`<span class="mono">${plan.mod.version}</span>${" "}`
         }from
         profile${" "} <span class="mono">${plan.mod.profile_name}</span>.
@@ -70,7 +78,7 @@ export function UninstallPlanView({ plan, modal, actions }) {
         plan.external
           ? html`
               <p class="plan__note" data-testid="uninstall-external-note">
-                ${UNINSTALL_EXTERNAL_NOTE}
+                ${uninstallExternalNote(plan.mod)}
               </p>
               ${
                 plan.mod.external_path &&

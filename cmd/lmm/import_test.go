@@ -261,6 +261,9 @@ func setupDoImportTest(t *testing.T) (*core.Service, *domain.Game) {
 			oldProfile, oldSource, oldModID, oldForce, oldDryRun, oldSkipMatch
 		verbose, noColor, noHooks = oldVerbose, oldNoColor, oldNoHooks
 	})
+	oldManaged, oldManagedBy := importManaged, importManagedBy
+	importManaged, importManagedBy = nil, ""
+	t.Cleanup(func() { importManaged, importManagedBy = oldManaged, oldManagedBy })
 
 	return svc, game
 }
@@ -605,4 +608,56 @@ func TestRunImportScan_MatchedSource_ResolvesFileIDAndStampsMarker(t *testing.T)
 
 	assert.True(t, svc.GetGameCache(game).HasFileIDs(cache.Key{GameID: "g1", SourceID: "acme-source", ModID: "42", Version: installed.Version}, []string{"77"}),
 		"the scan-written cache entry must carry the resolved file's completion marker")
+}
+
+// TestRunImportScan_ManagedAdoptsTheNamedEntryAsManagedElsewhere pins scan
+// mode's --managed/--managed-by (#684): the named entry is listed as managed
+// by the program and adopted that way, the other one as an ordinary mod.
+func TestRunImportScan_ManagedAdoptsTheNamedEntryAsManagedElsewhere(t *testing.T) {
+	svc, game := setupDoImportTest(t)
+	game.DeployMode = domain.DeployCopy
+	require.NoError(t, os.WriteFile(filepath.Join(game.ModPath, "TSMAddon-1.0.zip"), []byte("app"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(game.ModPath, "Other-1.0.zip"), []byte("mine"), 0644))
+	importManaged = []string{"TSMAddon-1.0.zip"}
+	importManagedBy = "TSM app"
+
+	out, err := captureStdoutErr(t, func() error {
+		return runImportScan(context.Background(), game, svc, "default")
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "  - TSMAddon (local, v1.0) — managed by TSM app\n")
+	assert.Contains(t, out, "  - Other (local, v1.0)\n")
+
+	mods, err := svc.GetInstalledMods(context.Background(), game.ID, "default")
+	require.NoError(t, err)
+	require.Len(t, mods, 2)
+	for _, m := range mods {
+		assert.Equal(t, m.Name == "TSMAddon", m.ManagedElsewhere, m.Name)
+		if m.ManagedElsewhere {
+			assert.Equal(t, "TSM app", m.ManagedBy)
+		}
+	}
+}
+
+// TestRunImportScan_ManagedRefusals: --managed-by alone names no entry, and
+// an entry the scan did not find is refused before anything is adopted.
+func TestRunImportScan_ManagedRefusals(t *testing.T) {
+	svc, game := setupDoImportTest(t)
+	game.DeployMode = domain.DeployCopy
+	require.NoError(t, os.WriteFile(filepath.Join(game.ModPath, "Other-1.0.zip"), []byte("mine"), 0644))
+
+	importManagedBy = "TSM app"
+	_, err := captureStdoutErr(t, func() error {
+		return runImportScan(context.Background(), game, svc, "default")
+	})
+	require.ErrorContains(t, err, "--managed")
+
+	importManaged = []string{"Nope.zip"}
+	_, err = captureStdoutErr(t, func() error {
+		return runImportScan(context.Background(), game, svc, "default")
+	})
+	require.ErrorIs(t, err, core.ErrUnknownAdoptEntry)
+	mods, err := svc.GetInstalledMods(context.Background(), game.ID, "default")
+	require.NoError(t, err)
+	assert.Empty(t, mods)
 }

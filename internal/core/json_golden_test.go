@@ -4005,6 +4005,44 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #684: `lmm mod set-managed --json` / POST .../managed-elsewhere.
+			"managed_elsewhere_result",
+			core.ManagedElsewhereResult{
+				ModSettingResult: core.ModSettingResult{
+					Mod: domain.InstalledMod{
+						Mod:         domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", Version: "4.15.9", GameID: "wow"},
+						ProfileName: "default", InstalledAt: fixedTime, UpdatePolicy: domain.UpdateNotify,
+						Enabled: true, Deployed: true, External: true, ManagedElsewhere: true, ManagedBy: "TSM app",
+					},
+					UpdatePolicy: domain.UpdateNotify,
+				},
+				FilesSetAside: 756,
+				Notes:         []string{"Warning: could not record the profile's enabled state: permission denied"},
+			},
+		},
+		{
+			// #684: `lmm mod set-managed --unset --json`.
+			"managed_elsewhere_result_cleared",
+			core.ManagedElsewhereResult{
+				ModSettingResult: core.ModSettingResult{
+					Mod: domain.InstalledMod{
+						Mod:         domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", Version: "4.15.9", GameID: "wow"},
+						ProfileName: "default", InstalledAt: fixedTime, UpdatePolicy: domain.UpdateNotify,
+						Enabled: true, Deployed: true,
+					},
+					UpdatePolicy: domain.UpdateNotify,
+				},
+				FilesReturned: 756,
+				// #683: the files the other program replaced, with the
+				// restore offered.
+				ReplacedFiles: &core.ReplacedFiles{
+					SourceID: "curseforge", ModID: "26886", ModName: "TradeSkillMaster",
+					Paths: []core.ReplacedPath{{Path: "TradeSkillMaster/Core.lua"}, {Path: "TradeSkillMaster/TSM.toc"}},
+					Note:  "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as an addon's own updater), so lmm kept them and the game still has them: TradeSkillMaster/Core.lua, TradeSkillMaster/TSM.toc - `lmm mod restore 26886 -s curseforge` puts lmm's files back",
+				},
+			},
+		},
+		{
 			"mod_file_entry",
 			core.ModFileEntry{Path: "Data/Sample.esp", Size: 1234, Deployed: true},
 		},

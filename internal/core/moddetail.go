@@ -78,6 +78,11 @@ type InstalledDetail struct {
 	// rollback and relink actions - without a second lookup.
 	External     bool   `json:"external,omitzero"`
 	ExternalPath string `json:"external_path,omitempty"`
+	// ManagedElsewhere and ManagedBy mirror the row's #684 fields: the mod
+	// is managed by another program (External is true too), named by the
+	// user's note. omitzero/omitempty.
+	ManagedElsewhere bool   `json:"managed_elsewhere,omitzero"`
+	ManagedBy        string `json:"managed_by,omitempty"`
 	// UpdatedAt is when the source published the revision that is
 	// INSTALLED - distinct from Mod.UpdatedAt above, which describes the
 	// revision the source has NOW. The two differ exactly when an update is
@@ -177,16 +182,18 @@ func (s *Service) ModDetail(ctx context.Context, game *domain.Game, profile, sou
 		return nil, fmt.Errorf("loading installed mod: %w", err)
 	}
 
-	s.stampDisplayVersion(mod, installed.External) // #458
+	s.stampDisplayVersion(mod, installed.SourceExternal()) // #458
 	info := &InstalledDetail{
-		DisplayVersion: installed.DisplayVersion,
-		Version:        installed.Version,
-		Profile:        profile,
-		UpdatePolicy:   installed.UpdatePolicy,
-		External:       installed.External,
-		ExternalPath:   installed.ExternalPath,
-		UpdatedAt:      installed.UpdatedAt,
-		SkippedVersion: installed.SkippedVersion,
+		DisplayVersion:   installed.DisplayVersion,
+		Version:          installed.Version,
+		Profile:          profile,
+		UpdatePolicy:     installed.UpdatePolicy,
+		External:         installed.External,
+		ExternalPath:     installed.ExternalPath,
+		ManagedElsewhere: installed.ManagedElsewhere,
+		ManagedBy:        installed.ManagedBy,
+		UpdatedAt:        installed.UpdatedAt,
+		SkippedVersion:   installed.SkippedVersion,
 	}
 	if game.DeployMode == domain.DeployCompile && s.ModHasPakMergeSource(game, installed) {
 		v := installed.ConvertPaks

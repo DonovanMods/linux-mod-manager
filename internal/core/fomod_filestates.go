@@ -102,7 +102,7 @@ func (s *Service) fileStatesForWith(ctx context.Context, game *domain.Game, prof
 				gameCache := s.GetGameCache(game)
 				for _, row := range rows {
 					key := domain.ModKey(row.SourceID, row.ID)
-					if !row.Enabled || row.External || key == self || (opts.hidden != nil && opts.hidden(key)) {
+					if !row.Enabled || row.SourceExternal() || key == self || (opts.hidden != nil && opts.hidden(key)) {
 						continue
 					}
 					files, err := gameCache.ListFiles(modCacheKey(game.ID, row.Mod))

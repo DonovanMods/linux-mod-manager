@@ -88,6 +88,11 @@ const (
 	// so, and the deploy emits DeployOffStillDeployed for it (fix round 2,
 	// R9). Only a profile-wide plan without --purge or --all has one.
 	DeployModOff
+	// DeployModManagedElsewhere: a mod the user handed to another program
+	// (#684, domain.InstalledMod.ManagedElsewhere) - external like
+	// DeployModExternal, so it links nothing, but named for what it is:
+	// the event's Detail is the program's label, not a Steam directory.
+	DeployModManagedElsewhere
 )
 
 // deployModClassNames maps each DeployModClass to its wire name. Keep in
@@ -98,6 +103,8 @@ var deployModClassNames = [...]string{
 	DeployModRaw:        "raw",
 	DeployModExternal:   "external",
 	DeployModOff:        "off",
+	// #684
+	DeployModManagedElsewhere: "managed_elsewhere",
 }
 
 // offStillDeployedReason is why a profile-wide deploy leaves a mod the
@@ -325,6 +332,11 @@ type DeployPlanMod struct {
 	// the pre-lift flow reported only AFTER its --purge pass is plan DATA
 	// here, never a PlanDeploy error - see PlanDeploy's doc comment.
 	Skipped string `json:"skipped,omitempty"`
+
+	// ManagedBy is the program a DeployModManagedElsewhere mod is managed
+	// by (#684, domain.InstalledMod.ManagedByLabel), for a renderer to
+	// name. omitempty.
+	ManagedBy string `json:"managed_by,omitempty"`
 }
 
 // MergePlan is the DeployCompile merge readout in plan form (#255): the
@@ -523,7 +535,10 @@ func (s *Service) planDeploy(ctx context.Context, game *domain.Game, profileName
 		// there is no cache entry to find, and "missing cache" must never
 		// read as "re-download this" for a mod lmm never downloaded.
 		if mod.External {
-			entry.Class = DeployModExternal
+			entry.Class = externalDeployClass(mod)
+			if mod.ManagedElsewhere {
+				entry.ManagedBy = mod.ManagedByLabel()
+			}
 			plan.Mods = append(plan.Mods, entry)
 			continue
 		}
@@ -936,8 +951,8 @@ func (s *Service) deployProfile(ctx context.Context, game *domain.Game, profileN
 		emit(ModEvent{
 			Scope:  Scope{Op: OpDeploy, ModName: mod.Name, Mod: &domain.ModReference{SourceID: mod.SourceID, ModID: mod.ID}},
 			Phase:  DeployExternalSkipped,
-			Detail: mod.ExternalPath,
-			Class:  DeployModExternal,
+			Detail: externalDeployDetail(mod),
+			Class:  externalDeployClass(mod),
 		})
 	}
 

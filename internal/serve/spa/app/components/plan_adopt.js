@@ -7,18 +7,34 @@
 // source match was found (or the reason none was), and the duplicate
 // preview. Read-only, like plan_uninstall.js's reference shape - there is
 // nothing to choose here beyond --skip-match, which is a PLAN-time option
-// the Setup page's own form collects before this modal opens.
+// the Setup page's own form collects before this modal opens - and, issue
+// 684, which entries another program manages (`lmm import --managed`). That
+// choice is plan-time too (the plan marks each entry), so ticking one
+// re-plans through actions.replanWith, as the copy modal's select does.
 
 import { html } from "../render.js";
 
 /** AdoptPlanView renders core.AdoptPlan (internal/core/adopt.go). */
-export function AdoptPlanView({ plan }) {
+export function AdoptPlanView({ plan, modal, actions }) {
   const scan = plan.scan ?? {};
   const tracked = scan.tracked ?? [];
   const untracked = scan.untracked ?? [];
   const backfill = scan.backfill ?? [];
   const matches = plan.matches ?? [];
   const duplicates = plan.duplicates ?? [];
+  // issue 684: the entries to adopt as managed by another program, and the
+  // program - read back from the options this plan was computed with, so
+  // the field keeps what was typed before any entry was ticked.
+  const managed = modal?.options?.managed_elsewhere ?? [];
+  const managedBy = modal?.options?.managed_by ?? "";
+  const busy = modal?.status === "planning";
+
+  function setManaged(fileName, on) {
+    const next = on
+      ? [...managed.filter((n) => n !== fileName), fileName]
+      : managed.filter((n) => n !== fileName);
+    actions?.replanWith({ managed_elsewhere: next, managed_by: managedBy });
+  }
 
   if (untracked.length === 0) {
     return html`
@@ -60,16 +76,56 @@ export function AdoptPlanView({ plan }) {
         <ul class="plan__mods">
           ${matches.map(
             (m) => html`
-              <li key=${m.untracked.file_name}>
+              <li
+                key=${m.untracked.file_name}
+                data-entry=${m.untracked.file_name}
+              >
                 <span class="plan__mod-name">${m.untracked.file_name}</span
                 >${" "}
-                <span class="plan__mod-detail">${matchDetail(m)}</span>
+                <span class="plan__mod-detail">${matchDetail(m, plan)}</span>
+                <label class="form-check">
+                  <input
+                    type="checkbox"
+                    data-action="adopt-managed"
+                    checked=${Boolean(m.managed_elsewhere)}
+                    disabled=${busy}
+                    onChange=${(e) =>
+                      setManaged(
+                        m.untracked.file_name,
+                        e.currentTarget.checked,
+                      )}
+                  />
+                  Managed by another program
+                </label>
               </li>
             `,
           )}
         </ul>
       </section>
 
+      ${
+        managed.length > 0 &&
+        html`<label class="form-field">
+            Program that manages the ticked mods (optional)
+            <input
+              type="text"
+              name="adopt-managed-by"
+              value=${managedBy}
+              maxlength="120"
+              placeholder="e.g. the addon's own updater"
+              disabled=${busy}
+              onChange=${(e) =>
+                actions?.replanWith({
+                  managed_elsewhere: managed,
+                  managed_by: e.currentTarget.value.trim(),
+                })}
+            />
+          </label>
+          <p class="plan__note">
+            lmm tracks a mod another program manages where it sits, and never
+            deploys, updates or deep-verifies it.
+          </p>`
+      }
       ${
         duplicates.length > 0 &&
         html`
@@ -107,7 +163,15 @@ export function AdoptPlanView({ plan }) {
  * which band it is - this modal is the last thing between a probable match
  * and a mod tracked as the wrong one.
  */
-function matchDetail(m) {
+function matchDetail(m, plan) {
+  // issue 684: what an entry adopted as managed elsewhere will be.
+  const managed = m.managed_elsewhere
+    ? ` - managed by ${plan?.managed_by || "another program"}`
+    : "";
+  return matchText(m) + managed;
+}
+
+function matchText(m) {
   if (m.error) return `no source matched: ${m.error}`;
   if (!m.mod) return "no source match - will be adopted as a local mod";
   const band =

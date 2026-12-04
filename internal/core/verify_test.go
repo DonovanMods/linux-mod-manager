@@ -1888,3 +1888,26 @@ func TestVerify_FixableReason_EmptyWhenFixable(t *testing.T) {
 	assert.True(t, result.Findings[0].Fixable)
 	assert.Empty(t, result.Findings[0].FixableReason)
 }
+
+// #684 review B4: a sibling row lmm does not own the files of - a Steam
+// Workshop item, or a mod another program manages - is never a sibling
+// repair's: its version is that agent's, and a relink would write lmm's
+// copy over the agent's files.
+func TestVerify_Fix_VersionMismatch_ExternalSiblingIsLeftAlone(t *testing.T) {
+	svc, game := newVersionRepairFixGame(t, false)
+	addVersionRepairSibling(t, svc, game, "second", "1.5", []string{"2"})
+	row, err := svc.GetInstalledMod(context.Background(), "test-src", "mod1", game.ID, "second")
+	require.NoError(t, err)
+	row.External, row.ExternalPath, row.Deployed, row.LinkMethod = true, t.TempDir(), true, domain.LinkSymlink
+	require.NoError(t, svc.SaveInstalledMod(context.Background(), row))
+
+	result, events := runVersionRepairFix(t, svc, game)
+	require.Equal(t, 0, result.Issues)
+
+	second, err := svc.GetInstalledMod(context.Background(), "test-src", "mod1", game.ID, "second")
+	require.NoError(t, err)
+	assert.Equal(t, "1.5", second.Version, "an external sibling's record is not lmm's to rewrite")
+	for _, d := range repairDetails(events) {
+		assert.NotContains(t, d.Detail, "profile second")
+	}
+}

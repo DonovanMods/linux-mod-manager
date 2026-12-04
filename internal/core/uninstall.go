@@ -466,7 +466,7 @@ func (s *Service) uninstallRecorded(ctx context.Context, game *domain.Game, prof
 	}
 	result := &UninstallResult{RecordedOnly: true, ActiveProfile: live}
 	if mod.External {
-		result.Notes = append(result.Notes, "Note: "+UninstallExternalNote)
+		result.Notes = append(result.Notes, "Note: "+UninstallExternalNoteFor(mod))
 	} else {
 		if result.Stranded, err = s.strandedUninstallPaths(ctx, game, profileName, mod.SourceID, mod.ID); err != nil {
 			return result, err
@@ -578,7 +578,7 @@ func (s *Service) uninstallMod(ctx context.Context, game *domain.Game, profileNa
 			result.CacheUsedBy = usedBy
 		}
 	} else {
-		result.Notes = append(result.Notes, "Note: "+UninstallExternalNote)
+		result.Notes = append(result.Notes, "Note: "+UninstallExternalNoteFor(mod))
 	}
 
 	if err := s.deleteInstalledMod(ctx, mod.SourceID, modID, game.ID, profileName); err != nil {

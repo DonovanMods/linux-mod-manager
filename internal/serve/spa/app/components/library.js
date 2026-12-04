@@ -19,6 +19,9 @@ import {
   formatDate,
   lastUpdated,
   countExternal,
+  countManagedElsewhere,
+  externalOwner,
+  managedLabel,
   countOf,
   healthBadge,
   healthLabel,
@@ -37,6 +40,7 @@ import { ManualBadge, UpdateFromFileButton } from "./updatefromfile.js";
 import { ListedOffList, listedOffRefs } from "./listedoff.js";
 import { InlineJob } from "./jobprogress.js";
 import { copyTargets, openCopyToProfile } from "./plan_mod_copy.js";
+import { managedAgainToast } from "./managedelsewheremodal.js";
 
 const FILTER_LABELS = {
   all: "All",
@@ -321,11 +325,18 @@ export function Library({
     if (togglableSelectedRows().length > 0) return undefined;
     const rows = selectedRows();
     if (rows.length === 0) return undefined;
+    // issue 684: a row another program manages is left out for the same
+    // reason as a Steam row, so the sentence names whichever owns them.
+    const owner = rows.some((r) => r.isManaged)
+      ? rows.every((r) => r.isManaged)
+        ? "Another program"
+        : "Steam or another program"
+      : "Steam";
     if (rows.every((r) => r.isExternal))
-      return `Steam manages the selected items — lmm cannot ${action} them`;
+      return `${owner} manages the selected items — lmm cannot ${action} them`;
     if (rows.every((r) => requestedFor(r) !== undefined))
       return "The selected mods are already being enabled or disabled";
-    return `The selected mods are managed by Steam or already being enabled or disabled — lmm cannot ${action} them now`;
+    return `The selected mods are managed outside lmm or already being enabled or disabled — lmm cannot ${action} them now`;
   }
 
   // issue 432: the click is acknowledged by toggleack.js in the same frame -
@@ -371,6 +382,29 @@ export function Library({
       actions.pushToast({
         tone: "failure",
         title: `Couldn't change pak conversion for ${row.name}`,
+        detail: err instanceof ApiError ? err.message : String(err),
+      });
+    }
+  }
+
+  // manageWithLmm is issue 684's undo: the mod is managed by lmm again. The
+  // menu has closed, so the outcome is a toast, as toggleLock's failure is.
+  // Nothing on disk changes, which the toast says: a deploy places what is
+  // missing and keeps a file the other program left there as the user's -
+  // and the toast offers issue 683's restore when there are such files
+  // (managedAgainToast).
+  async function manageWithLmm(row) {
+    setMenuKey(null);
+    try {
+      const result = await actions.clearModManagedElsewhere(
+        row.source_id,
+        row.id,
+      );
+      actions.pushToast(managedAgainToast(row.name, result));
+    } catch (err) {
+      actions.pushToast({
+        tone: "failure",
+        title: `Couldn't manage ${row.name} with lmm again`,
         detail: err instanceof ApiError ? err.message : String(err),
       });
     }
@@ -568,8 +602,35 @@ export function Library({
             });
           }}
         >
-          Uninstall
+          ${row.isExternal ? "Stop tracking" : "Uninstall"}
         </button>
+        ${
+          // issue 684: hand the mod to another program, or take it back.
+          // Not for a Steam Workshop item - Steam already manages it, and
+          // core refuses (core.ReasonSourceExternalNotHandable).
+          row.isManaged
+            ? html`<button
+                type="button"
+                class="menu-item row-menu__item"
+                data-action="manage-with-lmm"
+                title="lmm manages its files again; files the other program replaced are kept as yours"
+                onClick=${() => manageWithLmm(row)}
+              >
+                Manage with lmm again
+              </button>`
+            : !row.isExternal &&
+              html`<button
+                type="button"
+                class="menu-item row-menu__item"
+                data-action="managed-elsewhere"
+                onClick=${() => {
+                  setMenuKey(null);
+                  actions.openManagedElsewhereModal(row);
+                }}
+              >
+                Managed by another program…
+              </button>`
+        }
         <button
           type="button"
           class="menu-item row-menu__item"
@@ -847,6 +908,8 @@ export function Library({
   // passed straight through from Mission Control's state), so the count
   // reads its own "mods" member.
   const externalCount = countExternal(mods?.mods);
+  // issue 684: the mods another program manages, counted the same way.
+  const managedCount = countManagedElsewhere(mods?.mods);
 
   // issue 434: what the select-all box is about to do, counted. The
   // accessible name says the NUMBER because that is the surprise the issue
@@ -860,9 +923,18 @@ export function Library({
   // The one thing the count alone cannot explain: rows that are on screen
   // and deliberately not taken.
   const skipped = visible.length - selectable.length;
+  // issue 684: Steam, another program, or both - whoever owns the rows left
+  // out.
+  const skippedManaged = visible.filter((r) => r.isManaged).length;
+  const skippedOwner =
+    skippedManaged === 0
+      ? "by Steam"
+      : skippedManaged === skipped
+        ? "by another program"
+        : "by Steam or another program";
   const selectAllTitle =
     skipped > 0
-      ? `${countOf(skipped, "row")} managed by Steam ${skipped === 1 ? "is" : "are"} not included — lmm cannot enable or disable ${skipped === 1 ? "it" : "them"}`
+      ? `${countOf(skipped, "row")} managed ${skippedOwner} ${skipped === 1 ? "is" : "are"} not included — lmm cannot enable or disable ${skipped === 1 ? "it" : "them"}`
       : undefined;
 
   // One library row - shared by the flat table and the grouped one (issue 592),
@@ -905,7 +977,7 @@ export function Library({
               // an action - it states what IS, and the
               // title carries the remedy.
               row.isExternal
-                ? `${row.name} is managed by Steam`
+                ? `${row.name} is managed by ${externalOwner(row)}`
                 : `${row.enabled ? "Disable" : "Enable"} ${row.name}`
             }
             checked=${togglePending ? requested.want : row.enabled}
@@ -931,9 +1003,11 @@ export function Library({
             }
             aria-busy=${togglePending ? "true" : null}
             title=${
-              row.isExternal
-                ? "Steam manages this item — unsubscribe in Steam, or use the game's own mod menu"
-                : undefined
+              row.isManaged
+                ? `${managedLabel(row)} manages this mod — Manage with lmm again (⋯) to enable or disable it here`
+                : row.isExternal
+                  ? "Steam manages this item — unsubscribe in Steam, or use the game's own mod menu"
+                  : undefined
             }
             onClick=${(e) => e.stopPropagation()}
             onChange=${() => toggleEnabled(row)}
@@ -1049,10 +1123,25 @@ export function Library({
           }
           ${
             row.isExternal &&
+            !row.isManaged &&
             html`<span
               class="badge"
               title="Tracked from your Steam subscription - Steam owns this item's files"
               >Steam</span
+            >`
+          }
+          ${
+            // issue 684: the library mark for a mod another
+            // program manages - the word on the row, the
+            // program in its name and title.
+            row.isManaged &&
+            html`<span
+              class="badge"
+              data-testid="row-managed"
+              role="img"
+              aria-label=${`Managed by ${managedLabel(row)}`}
+              title=${`Managed by ${managedLabel(row)} - lmm leaves its files alone`}
+              >Managed</span
             >`
           }
           ${
@@ -1130,6 +1219,12 @@ export function Library({
           externalCount > 0 &&
           html`<span class="library__tracked"
             >${`${externalCount} tracked by Steam`}</span
+          >`
+        }
+        ${
+          managedCount > 0 &&
+          html`<span class="library__tracked" data-testid="library-managed"
+            >${`${managedCount} managed by another program`}</span
           >`
         }
         <span class="library__live" role="status" data-testid="library-live"

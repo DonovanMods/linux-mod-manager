@@ -2033,6 +2033,9 @@ func doProfileApply(ctx context.Context, service *core.Service, game *domain.Gam
 		if plan.ExternalUnchanged > 0 {
 			fmt.Printf("  %s\n", fmt.Sprintf(core.NoteExternalProfileScope, plan.ExternalUnchanged))
 		}
+		if plan.ManagedElsewhereUnchanged > 0 {
+			fmt.Printf("  %s\n", fmt.Sprintf(core.NoteManagedElsewhereProfileScope, plan.ManagedElsewhereUnchanged))
+		}
 		return nil
 	}
 
@@ -2217,7 +2220,7 @@ func borrowedFrom(im domain.InstalledMod, profile string) string {
 		return ""
 	}
 	version := ""
-	if shown := displayModVersion(im.External, im.Version, im.UpdatedAt); shown != "" && shown != "-" {
+	if shown := displayModVersion(im.SourceExternal(), im.Version, im.UpdatedAt); shown != "" && shown != "-" {
 		version = " v" + shown
 	}
 	return fmt.Sprintf("%s, from profile %s's cache", version, im.ProfileName)

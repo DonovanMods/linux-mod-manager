@@ -159,9 +159,10 @@ func TestGenManTree_AngleBracketArgsSurviveForEveryCommand(t *testing.T) {
 	// [dir-or-archive...]`), +1 since #620 (`lmm load-order move <file>`),
 	// +1 since #660 (`lmm profile finish <profile>`), +2 since #668 (`lmm
 	// conflicts ack [<winner> <loser>]`, `lmm conflicts unack <winner>
-	// <loser>`), +1 since #683 (`lmm mod restore <mod-id>`).
-	assert.Equal(t, 45, checked,
-		"expected exactly 45 commands with angle-bracket Use args; update this count if the command tree changed")
+	// <loser>`), +1 since #683 (`lmm mod restore <mod-id>`), +1 since #684
+	// (`lmm mod set-managed <mod-id>`).
+	assert.Equal(t, 46, checked,
+		"expected exactly 46 commands with angle-bracket Use args; update this count if the command tree changed")
 }
 
 // TestGenManTree_AngleBracketPlaceholdersSurviveInLongHelp is the same

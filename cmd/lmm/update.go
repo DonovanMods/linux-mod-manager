@@ -533,7 +533,7 @@ func doUpdate(ctx context.Context, service *core.Service, game *domain.Game, arg
 					// #428: the same Workshop-revision-date rule
 					// printUpdateTable applies to the CURRENT/AVAILABLE
 					// columns.
-					wv := workshopVersioned(service, &u.InstalledMod.Mod, u.InstalledMod.External)
+					wv := workshopVersioned(service, &u.InstalledMod.Mod, u.InstalledMod.SourceExternal())
 					fmt.Printf("  - %s %s → %s\n", u.InstalledMod.Name,
 						displayModVersion(wv, u.InstalledMod.Version, u.InstalledMod.UpdatedAt),
 						displayUpdateTarget(wv, u.NewVersion))
@@ -737,7 +737,7 @@ func printUpdateTable(service *core.Service, updates, autoUpdates []domain.Updat
 		// date for at all (version_display.go).
 		// #428: an item lmm downloaded from the Workshop itself is not
 		// external, and both of its versions are content ids too.
-		contentID := workshopVersioned(service, &update.InstalledMod.Mod, update.InstalledMod.External)
+		contentID := workshopVersioned(service, &update.InstalledMod.Mod, update.InstalledMod.SourceExternal())
 		current := displayModVersion(contentID, update.InstalledMod.Version, update.InstalledMod.UpdatedAt)
 		available := displayUpdateTarget(contentID, update.NewVersion)
 		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",
@@ -782,7 +782,7 @@ func printExternalUpdateSummary(updates []domain.Update) {
 // by another lmm process is the common cause. Under --json the warning is
 // not printed (Ruling 15); the next run reconciles.
 func reconcileExternalRevisions(ctx context.Context, service *core.Service, game *domain.Game, profileName string, installed []domain.InstalledMod) ([]domain.InstalledMod, error) {
-	if !slices.ContainsFunc(installed, func(m domain.InstalledMod) bool { return m.External }) {
+	if !slices.ContainsFunc(installed, func(m domain.InstalledMod) bool { return m.SourceExternal() }) {
 		return installed, nil
 	}
 	result, err := service.ReconcileExternalMods(ctx, game, profileName)
@@ -970,7 +970,7 @@ func printUpdateChangelogs(service *core.Service, updates []domain.Update) {
 		}
 		// #428: same Workshop-revision-date rule as printUpdateTable's
 		// CURRENT/AVAILABLE columns.
-		wv := workshopVersioned(service, &u.InstalledMod.Mod, u.InstalledMod.External)
+		wv := workshopVersioned(service, &u.InstalledMod.Mod, u.InstalledMod.SourceExternal())
 		fmt.Printf("\n  %s (%s → %s):\n", u.InstalledMod.Name,
 			displayModVersion(wv, u.InstalledMod.Version, u.InstalledMod.UpdatedAt),
 			displayUpdateTarget(wv, u.NewVersion))
@@ -1107,7 +1107,7 @@ func batchProgress(service *core.Service, updates []domain.Update) func(core.Eve
 			u := byKey[domain.ModKey(p.SourceID, p.ModID)]
 			// #428: same Workshop-revision-date rule as printUpdateTable's
 			// CURRENT/AVAILABLE columns.
-			wv := workshopVersioned(service, &u.InstalledMod.Mod, u.InstalledMod.External)
+			wv := workshopVersioned(service, &u.InstalledMod.Mod, u.InstalledMod.SourceExternal())
 			fmt.Printf("  %s %s %s → %s\n", colorGreen("✓"), p.ModName,
 				displayModVersion(wv, u.InstalledMod.Version, u.InstalledMod.UpdatedAt),
 				displayUpdateTarget(wv, u.NewVersion))
@@ -1186,7 +1186,7 @@ func applySingleUpdateFromSource(ctx context.Context, service *core.Service, gam
 		// #428: plan.Mod.Version is a Steam Workshop content id for a
 		// Tier-1 (External) or Tier-3 (lmm-downloaded) Workshop item -
 		// displayVersionAt substitutes its revision date instead.
-		wv := workshopVersioned(service, &plan.Mod.Mod, plan.Mod.External)
+		wv := workshopVersioned(service, &plan.Mod.Mod, plan.Mod.SourceExternal())
 		pinnedAt := ""
 		if at := displayVersionAt(wv, plan.Mod.Version, plan.Mod.UpdatedAt); at != "" {
 			pinnedAt = " at " + at
@@ -1205,7 +1205,7 @@ func applySingleUpdateFromSource(ctx context.Context, service *core.Service, gam
 		}
 		// #428: same content-id-vs-revision-date substitution as the
 		// pinned branch above.
-		if at := displayVersionAt(workshopVersioned(service, &plan.Mod.Mod, plan.Mod.External), plan.Mod.Version, plan.Mod.UpdatedAt); at != "" {
+		if at := displayVersionAt(workshopVersioned(service, &plan.Mod.Mod, plan.Mod.SourceExternal()), plan.Mod.Version, plan.Mod.UpdatedAt); at != "" {
 			fmt.Printf("%s is already up to date (%s).\n", plan.Mod.Name, at)
 		} else {
 			fmt.Printf("%s is already up to date.\n", plan.Mod.Name)
@@ -1268,7 +1268,7 @@ func applySingleUpdateFromSource(ctx context.Context, service *core.Service, gam
 		// #428: oldVersion/newVersion stay the raw content id for the
 		// --json documents below (planUpdateResult, applyUpdate's result) -
 		// oldDisplay/newDisplay are for the human-facing lines only.
-		wv := workshopVersioned(service, &plan.Mod.Mod, plan.Mod.External)
+		wv := workshopVersioned(service, &plan.Mod.Mod, plan.Mod.SourceExternal())
 		oldDisplay := displayModVersion(wv, oldVersion, plan.Mod.UpdatedAt)
 		newDisplay := displayUpdateTarget(wv, newVersion)
 
@@ -1533,7 +1533,7 @@ func doUpdateRollback(ctx context.Context, service *core.Service, game *domain.G
 	// #428: plan.Mod.External/SourceID never change between here and the
 	// final report below - a rollback moves the SAME mod's version, never
 	// its source - so this is computed once and reused throughout.
-	wv := workshopVersioned(service, &plan.Mod.Mod, plan.Mod.External)
+	wv := workshopVersioned(service, &plan.Mod.Mod, plan.Mod.SourceExternal())
 
 	if plan.CacheMissing {
 		if wv {
@@ -1698,6 +1698,10 @@ func printSkipped(skips core.UpdateSkips, profile string) {
 	}
 	if skips.Local > 0 {
 		fmt.Printf("%d local mod%s skipped (no remote source to check).\n", skips.Local, plural(skips.Local))
+	}
+	if skips.ManagedElsewhere > 0 {
+		fmt.Printf("%d mod%s managed by another program skipped (that program keeps %s up to date).\n",
+			skips.ManagedElsewhere, plural(skips.ManagedElsewhere), map[bool]string{true: "it", false: "them"}[skips.ManagedElsewhere == 1])
 	}
 }
 

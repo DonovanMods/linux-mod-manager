@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"sort"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
@@ -121,14 +122,17 @@ func (s *Service) profileConflicts(ctx context.Context, game *domain.Game, profi
 		return nil, fmt.Errorf("getting installed mods: %w", err)
 	}
 
-	// #269: external mods never contend for a game path lmm can see. Their
-	// files live under Steam's own workshop tree, not under mod_path, and
-	// lmm cannot see inside a game's own Workshop loader - so including
-	// them here could only ever produce an empty provider list, or worse, a
-	// conflict report that cannot explain itself. Documented limitation.
+	// #269: Steam Workshop items never contend for a game path lmm can
+	// see. Their files live under Steam's own workshop tree, not under
+	// mod_path, and lmm cannot see inside a game's own Workshop loader - so
+	// including them here could only ever produce an empty provider list,
+	// or worse, a conflict report that cannot explain itself. Documented
+	// limitation. A mod managed by another program (#684) does take part:
+	// its files are where the game reads them, and another mod writing
+	// over them is what this report is for.
 	var enabled []domain.InstalledMod
 	for _, m := range mods {
-		if m.Enabled && !m.External {
+		if m.Enabled && !m.SourceExternal() {
 			enabled = append(enabled, m)
 		}
 	}
@@ -190,7 +194,7 @@ func (s *Service) profileConflicts(ctx context.Context, game *domain.Game, profi
 			continue
 		}
 
-		ownerSourceID, ownerModID, found, err := s.fileOwner(ctx, game.ID, profileName, path)
+		ownerSourceID, ownerModID, found, err := s.conflictOwner(ctx, game.ID, profileName, path)
 		if err != nil {
 			// GetFileOwner errs only on storage failure; conflating that with
 			// "no owner recorded" would silently under-report conflicts.
@@ -270,7 +274,42 @@ func (s *Service) conflictProviders(ctx context.Context, game *domain.Game, mods
 			fileToKeys[f.path] = append(fileToKeys[f.path], key)
 		}
 	}
+	// #684: a managed-elsewhere mod also provides the paths its set-aside
+	// records name - all it provides when lmm has no cached copy (a mod
+	// adopted where it sat).
+	for _, m := range mods {
+		if !m.ManagedElsewhere {
+			continue
+		}
+		held, err := s.db.ManagedElsewherePaths(ctx, game.ID, m.ProfileName, m.SourceID, m.ID)
+		if err != nil {
+			return nil, fmt.Errorf("listing the files of %s: %w", domain.ModKey(m.SourceID, m.ID), err)
+		}
+		key := domain.ModKey(m.SourceID, m.ID)
+		for _, p := range held {
+			if !slices.Contains(fileToKeys[p], key) {
+				fileToKeys[p] = append(fileToKeys[p], key)
+			}
+		}
+	}
 	return fileToKeys, nil
+}
+
+// conflictOwner is the mod whose copy of path is in place, for the
+// conflict report: the deployed-file ledger's owner, else the
+// managed-elsewhere mod whose set-aside records name the path (#684) -
+// another program keeps that mod's files there, and no lmm deploy has
+// taken the path since.
+func (s *Service) conflictOwner(ctx context.Context, gameID, profileName string, path domain.DeployPath) (sourceID, modID string, found bool, err error) {
+	sourceID, modID, found, err = s.fileOwner(ctx, gameID, profileName, path)
+	if err != nil || found {
+		return sourceID, modID, found, err
+	}
+	owner, err := s.db.ManagedElsewhereFileOwner(ctx, gameID, profileName, path)
+	if err != nil || owner == nil {
+		return "", "", false, err
+	}
+	return owner.SourceID, owner.ModID, true, nil
 }
 
 // pathKnown reports whether known marks winner over each other of keys (a

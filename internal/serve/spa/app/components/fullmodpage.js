@@ -69,6 +69,7 @@ import { RichText } from "../richtext.js";
 import { authorTitle, displayAuthor } from "../author.js";
 import {
   ModSettingsControls,
+  ManagedByProgram,
   ManagedBySteam,
   findingsFor,
   findingsHeading,
@@ -262,7 +263,15 @@ export function FullModPage({ state, route, onThemeChange, actions }) {
       ${
         installedMod.external &&
         html`<div class="mod-page__section">
-          <${ManagedBySteam} row=${installedMod} />
+          ${
+            // issue 684: the second kind of external row.
+            installedMod.managed_elsewhere
+              ? html`<${ManagedByProgram}
+                  row=${installedMod}
+                  actions=${actions}
+                />`
+              : html`<${ManagedBySteam} row=${installedMod} />`
+          }
         </div>`
       }
       ${

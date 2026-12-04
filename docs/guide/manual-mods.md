@@ -182,6 +182,71 @@ when it's confident, so a mod with a similar name is never mistaken for
 yours. Whatever it can't match is still adopted and managed, just without
 update checks.
 
+## Mods another program keeps up to date
+
+Some mods come with their own updater: an addon's companion app, a launcher,
+a tool that updates itself. If lmm managed such a mod too, the two would
+fight over its files. Tell lmm the other program manages it instead: in the
+mod's **⋯** menu, choose **Managed by another program…** and, if you like,
+type the program's name. In the terminal:
+
+```bash
+lmm mod set-managed 26886 --by "TradeSkillMaster app"
+```
+
+lmm keeps the mod in your library, marked **Managed**, and leaves its files
+alone:
+
+- deploying, switching or applying a profile, and purging never write,
+  remove or replace them;
+- uninstalling it only stops lmm tracking it (**Stop tracking**);
+- update checks skip it, because the other program updates it;
+- verifying checks only that its files are there;
+- conflict checks still know which files it has, so another mod that
+  overwrites one of them is still reported;
+- its line in the game's plugin or load-order list (`Plugins.txt`,
+  Cyberpunk 2077's `modlist.txt`, Baldur's Gate 3's `modsettings.lsx`)
+  stays where it is, even when you purge.
+
+The setting is for the whole game, not one profile: every profile uses the
+same game folder, so the mod is managed by the other program in all of
+them. Switching or applying a profile never installs, enables or removes
+it, and a profile you create, duplicate or import later that lists it
+treats it the same way. Installing it, or importing an archive of it,
+is refused until you turn the setting off.
+
+lmm can't enable, disable, update or re-link it while another program
+manages it. To manage it with lmm again, choose **Manage with lmm again** in
+the same menu, or:
+
+```bash
+lmm mod set-managed 26886 --unset
+```
+
+That also applies to every profile. Nothing on disk changes when you do
+it. If the other program replaced a file lmm had deployed, lmm keeps that
+file as yours and never overwrites it. lmm tells you how many such files
+there are and offers **Restore lmm's files…** (in the terminal, the
+`lmm mod restore` command it names), which puts lmm's copies back once you
+confirm its preview. The mod's line in the game's plugin or load-order list
+is lmm's again straight away, so disabling or purging the mod later takes
+the line out with its file.
+
+A mod you haven't adopted yet can be adopted this way straight away. In the
+adopt preview, tick **Managed by another program** beside it. In the
+terminal, name the scanned entry:
+
+```bash
+lmm import --managed TradeSkillMaster --managed-by "TradeSkillMaster app"
+```
+
+As with the menu, that applies to every profile that has the mod. And when
+you adopt in another profile a mod (or a file) that another program already
+manages in this game, lmm adopts it as managed by that program and says so.
+
+A Steam Workshop item can't be handed to another program, because Steam
+already manages it (see below).
+
 ## Steam Workshop items
 
 Mods you subscribe to on the Steam Workshop are installed by Steam, and Steam

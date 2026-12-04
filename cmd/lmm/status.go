@@ -243,12 +243,19 @@ func showGameStatus(ctx context.Context, service *core.Service, gameID string) e
 	// Show installed mods count for active profile
 	if st.ActiveProfile != "" {
 		fmt.Printf("\nActive Profile: %s\n", colorGreen(st.ActiveProfile))
+		// #269: an external count of N out of N is the common Workshop
+		// case, and reading "30 installed" without it invites the user to
+		// look for thirty deployments lmm never made. #684: the same for
+		// mods another program manages.
+		var qualifiers []string
 		if st.ExternalCount > 0 {
-			// #269: an external count of N out of N is the common Workshop
-			// case, and reading "30 installed" without it invites the user
-			// to look for thirty deployments lmm never made.
-			fmt.Printf("  Installed Mods: %s (%s tracked from Steam)\n",
-				colorCyan(strconv.Itoa(st.InstalledModCount)), colorCyan(strconv.Itoa(st.ExternalCount)))
+			qualifiers = append(qualifiers, colorCyan(strconv.Itoa(st.ExternalCount))+" tracked from Steam")
+		}
+		if st.ManagedElsewhereCount > 0 {
+			qualifiers = append(qualifiers, colorCyan(strconv.Itoa(st.ManagedElsewhereCount))+" managed by another program")
+		}
+		if len(qualifiers) > 0 {
+			fmt.Printf("  Installed Mods: %s (%s)\n", colorCyan(strconv.Itoa(st.InstalledModCount)), strings.Join(qualifiers, ", "))
 		} else {
 			fmt.Printf("  Installed Mods: %s\n", colorCyan(strconv.Itoa(st.InstalledModCount)))
 		}

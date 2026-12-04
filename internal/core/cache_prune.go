@@ -75,6 +75,7 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/config"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/wineprefix"
 )
 
 // CachePruneEntry is one cache entry a prune removes (or removed): one
@@ -718,6 +719,24 @@ func (s *Service) scanLocation(ctx context.Context, loc cacheLocation, scan prun
 			delete(deployed, cache.ModDirName(c.SourceID, c.ModID))
 		}
 	}
+	// #684 re-review: a mod nothing references any more can still have
+	// links into its entry in the game - one lmm stopped tracking after
+	// handing it to another program that had not replaced lmm's links.
+	// No record names those, so a prune that would remove such mods looks
+	// at the game itself; a game it cannot read leaves the location whole.
+	if refs != nil && scan.includeUninstalled && hasUnreferenced(mods, refs, deployed) {
+		links, err := s.liveCacheLinks(ctx, loc)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return out, ctxErr
+			}
+			out.skipped = "reading the game's links into the cache: " + err.Error()
+			refs = nil
+		}
+		for dir, targets := range links {
+			deployed[dir] = append(deployed[dir], targets...)
+		}
+	}
 	for _, m := range mods {
 		if strings.HasPrefix(m.Dir, domain.SourceMerged+"-") || len(m.Entries) == 0 {
 			continue
@@ -777,6 +796,16 @@ func (s *Service) deployedCacheTargets(ctx context.Context, loc cacheLocation, o
 		if err != nil {
 			return nil, err
 		}
+		// #684 re-review: a mod another program manages keeps its records
+		// set aside, and its files may still be lmm's links into the cache
+		// (the program had not replaced them yet) - in use just the same.
+		held, err := s.db.ManagedElsewherePathRecords(ctx, g.ID)
+		if err != nil {
+			return nil, err
+		}
+		for p, recs := range held {
+			records[p] = append(records[p], recs...)
+		}
 		for p, recs := range records {
 			for _, r := range recs {
 				container := cache.ModDirName(r.SourceID, r.ModID)
@@ -808,6 +837,98 @@ func (s *Service) deployedCacheTargets(ctx context.Context, loc cacheLocation, o
 		}
 	}
 	return out, nil
+}
+
+// hasUnreferenced reports whether any of mods is one nothing references
+// and nothing deployed points into - what an IncludeUninstalled prune
+// removes whole.
+func hasUnreferenced(mods []cache.ScannedMod, refs *pruneRefs, deployed map[string][]string) bool {
+	for _, m := range mods {
+		if strings.HasPrefix(m.Dir, domain.SourceMerged+"-") || len(m.Entries) == 0 {
+			continue
+		}
+		if !refs.referenced(m.Dir) && len(deployed[m.Dir]) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// liveCacheLinks is every symlink under loc's games' directories - the
+// mod_path, the install_path and the prefix's user directory - that
+// resolves inside loc, by mod container: the links no record names, which
+// a mod lmm stopped tracking can leave (#684 re-review). Linked folders
+// are not followed. Any directory it cannot read is an error, and the
+// caller then leaves the location whole.
+func (s *Service) liveCacheLinks(ctx context.Context, loc cacheLocation) (map[string][]string, error) {
+	root := resolvedCacheDir(loc.path)
+	var dirs []string
+	for _, g := range loc.sharing {
+		dirs = append(dirs, g.ModPath, g.InstallPath)
+		pr := g.PrefixRoot
+		if pr == nil {
+			pr = s.resolvedPrefixRoot(g)
+		}
+		if pr != nil && wineprefix.CheckUserDir(pr.Path, pr.User) == nil {
+			dirs = append(dirs, filepath.Join(pr.Path, "drive_c", "users", pr.User))
+		}
+	}
+	out := map[string][]string{}
+	for _, dir := range walkRoots(dirs) {
+		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				if p == dir && errors.Is(err, fs.ErrNotExist) {
+					return fs.SkipDir
+				}
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if d.Type()&fs.ModeSymlink == 0 {
+				return nil
+			}
+			resolved, ok, err := symlinkTarget(p)
+			if err != nil || !ok {
+				return err
+			}
+			rel, err := filepath.Rel(root, resolved)
+			if err != nil || rel == "." || !filepath.IsLocal(rel) {
+				return nil
+			}
+			container := strings.SplitN(filepath.ToSlash(rel), "/", 2)[0]
+			out[container] = append(out[container], resolved)
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// walkRoots is dirs cleaned, without empties, duplicates, or a directory
+// inside another one listed (a walk of the outer one covers it).
+func walkRoots(dirs []string) []string {
+	var clean []string
+	for _, d := range dirs {
+		if d != "" {
+			clean = append(clean, filepath.Clean(d))
+		}
+	}
+	slices.Sort(clean)
+	clean = slices.Compact(clean)
+	var out []string
+	for _, d := range clean {
+		if len(out) > 0 {
+			last := out[len(out)-1]
+			if rel, err := filepath.Rel(last, d); err == nil && filepath.IsLocal(rel) {
+				continue
+			}
+		}
+		out = append(out, d)
+	}
+	return out
 }
 
 // symlinkTarget is the resolved target of the deployed file at path when it

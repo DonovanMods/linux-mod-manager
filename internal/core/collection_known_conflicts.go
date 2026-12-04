@@ -49,7 +49,7 @@ func (s *Service) collectionConflictPairs(ctx context.Context, game *domain.Game
 	}
 	var mods []domain.InstalledMod
 	for _, m := range installed {
-		if !m.External && ours[domain.ModKey(m.SourceID, m.ID)] {
+		if !m.SourceExternal() && ours[domain.ModKey(m.SourceID, m.ID)] {
 			mods = append(mods, m)
 		}
 	}

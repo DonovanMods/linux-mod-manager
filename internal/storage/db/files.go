@@ -377,8 +377,21 @@ type PathRecord struct {
 // that keeps it for the same reason - which depends on the mod each record
 // names.
 func (d *DB) DeployedPathRecords(ctx context.Context, gameID string) (records map[domain.DeployPath][]PathRecord, err error) {
+	return d.pathRecords(ctx, "deployed_files", gameID)
+}
+
+// ManagedElsewherePathRecords is DeployedPathRecords for the set-aside
+// records of mods another program manages (#684): where their files were
+// when lmm last deployed them, which may still be links into lmm's cache.
+func (d *DB) ManagedElsewherePathRecords(ctx context.Context, gameID string) (records map[domain.DeployPath][]PathRecord, err error) {
+	return d.pathRecords(ctx, "managed_elsewhere_files", gameID)
+}
+
+// pathRecords reads table's (deployed_files or managed_elsewhere_files,
+// which share their columns) records of gameID, by path.
+func (d *DB) pathRecords(ctx context.Context, table, gameID string) (records map[domain.DeployPath][]PathRecord, err error) {
 	rows, err := d.QueryContext(ctx, `
-		SELECT root, relative_path, profile_name, source_id, mod_id, COALESCE(mod_path, '') FROM deployed_files
+		SELECT root, relative_path, profile_name, source_id, mod_id, COALESCE(mod_path, '') FROM `+table+`
 		WHERE game_id = ?
 		ORDER BY `+orderByPath+`, profile_name
 	`, gameID)

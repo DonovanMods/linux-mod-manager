@@ -373,6 +373,11 @@ lmm update --unskip-all
 `--skip-all` skips every update `lmm update` would list right now, and
 `--unskip-all` offers every skipped update again.
 
+A mod another program keeps up to date isn't checked at all: lmm leaves
+its updates to that program. `lmm update` counts it under "managed by
+another program". See
+[Mods another program keeps up to date](manual-mods.md#mods-another-program-keeps-up-to-date).
+
 ## Locking a mod to one version
 
 **Pinned** only stops lmm *asking* about updates. A **lock** goes further:

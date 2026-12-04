@@ -535,6 +535,11 @@ func TestServeJSONGoldens(t *testing.T) {
 			modSkipUpdateRequest{Version: "2.0"},
 		},
 		{
+			// #684: "Managed by another program…" names the program.
+			"mod_managed_elsewhere_request",
+			modManagedElsewhereRequest{By: "TradeSkillMaster app"},
+		},
+		{
 			// #667: Skip all sends the rows the Updates card shows.
 			"updates_skip_all_request",
 			updatesSkipAllRequest{Updates: []core.UpdateSkipItem{{SourceID: "nexusmods", ModID: "42", NewVersion: "2.0"}}},
@@ -795,6 +800,12 @@ func TestServeJSONGoldens(t *testing.T) {
 			// starting the job or not - so it pins nothing.
 			"adopt_plan_request",
 			adoptPlanRequest{SkipMatch: true},
+		},
+		{
+			// #684: the adopt modal's per-entry "Managed by another
+			// program" and the program's name.
+			"adopt_plan_request_managed",
+			adoptPlanRequest{ManagedElsewhere: []string{"TradeSkillMaster"}, ManagedBy: "TSM app"},
 		},
 		{
 			// #608: a fill over staged uploads; an empty list plans the

@@ -621,7 +621,7 @@ func (s *Service) planUpdateBase(ctx context.Context, game *domain.Game, profile
 		snapshot: snapshot,
 	}
 	if mod.External {
-		plan.Refusal = ReasonExternalNoUpdate
+		plan.Refusal = externalReasonFor(mod, ReasonExternalNoUpdate)
 	}
 
 	// #97: mirrors applySingleUpdate's own pre-lift profile load - a

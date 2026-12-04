@@ -26,9 +26,12 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -109,6 +112,13 @@ type AdoptMatch struct {
 	// responds at all, even with zero results, makes "no match" the honest
 	// outcome rather than a stale error from an unrelated source.
 	Error string `json:"error,omitempty"`
+	// ManagedElsewhere marks the entry to adopt as managed by another
+	// program (#684, AdoptOptions.ManagedElsewhere): tracked, never
+	// deployed, updated or deep-verified by lmm. An entry whose mod another
+	// profile of the game already has in that state is marked too: the
+	// state is the game's, so it is adopted that way whatever was asked.
+	// omitzero.
+	ManagedElsewhere bool `json:"managed_elsewhere,omitzero"`
 	// FileError is the reason File could not be resolved, when the source's
 	// own file listing failed. Non-fatal and distinct from Error: the match
 	// stands, the adoption is just marker-less (the CLI reports it as a
@@ -140,6 +150,9 @@ type AdoptPlan struct {
 	// SkipMatch records the option the plan was computed with, so a reader
 	// can tell "no source matched" from "no lookup was attempted".
 	SkipMatch bool `json:"skip_match"`
+	// ManagedBy is the program the entries marked ManagedElsewhere are
+	// adopted as managed by (AdoptOptions.ManagedBy). omitempty.
+	ManagedBy string `json:"managed_by,omitempty"`
 
 	// snapshot is ruling 5's staleness precondition: the installed-mod set
 	// this plan was computed from. Both applies re-derive it and return
@@ -159,7 +172,19 @@ type AdoptOptions struct {
 	// DryRun is passed through to the scan. It does not make the flow dry
 	// by itself: a dry run is a caller that plans and never applies.
 	DryRun bool
+	// ManagedElsewhere names the untracked entries, by file name (as the
+	// scan reports them), to adopt as managed by another program (#684):
+	// lmm tracks such a mod where it sits and never deploys, updates or
+	// deep-verifies it. A name the scan does not report as untracked is
+	// ErrUnknownAdoptEntry.
+	ManagedElsewhere []string
+	// ManagedBy is the user's note naming that program; it may be empty.
+	ManagedBy string
 }
+
+// ErrUnknownAdoptEntry refuses AdoptOptions.ManagedElsewhere naming an
+// entry the scan did not report as untracked.
+var ErrUnknownAdoptEntry = errors.New("no untracked entry by that name")
 
 // AdoptBackfillResult reports ApplyAdoptBackfill's outcome. Backfilled
 // counts rows whose metadata was fetched AND saved; a fetch failure, a save
@@ -301,12 +326,26 @@ func (s *Service) PlanAdopt(ctx context.Context, game *domain.Game, profileName 
 		scan.Backfill = nil
 	}
 
+	managedBy, err := cleanManagedBy(opts.ManagedBy)
+	if err != nil {
+		return nil, err
+	}
 	plan := &AdoptPlan{
 		GameID:    game.ID,
 		Profile:   profileName,
 		Scan:      scan,
 		SkipMatch: opts.SkipMatch,
 		Matches:   make([]AdoptMatch, len(scan.Untracked)),
+	}
+	managed := make(map[string]bool, len(opts.ManagedElsewhere))
+	for _, name := range opts.ManagedElsewhere {
+		if !slices.ContainsFunc(scan.Untracked, func(r ScanResult) bool { return r.FileName == name }) {
+			return nil, fmt.Errorf("%w: %q", ErrUnknownAdoptEntry, name)
+		}
+		managed[name] = true
+	}
+	if len(managed) > 0 {
+		plan.ManagedBy = managedBy
 	}
 
 	for i := range scan.Untracked {
@@ -315,6 +354,15 @@ func (s *Service) PlanAdopt(ctx context.Context, game *domain.Game, profileName 
 		}
 		s.stampDisplayVersion(scan.Untracked[i].Mod, false) // #458
 		plan.Matches[i].Untracked = scan.Untracked[i]
+		plan.Matches[i].ManagedElsewhere = managed[scan.Untracked[i].FileName]
+		// #684 re-review (4): the state is the game's, so a mod another
+		// profile has handed to another program is adopted the same way.
+		if by, ok := s.gameManagedBy(ctx, game, scan.Untracked[i]); ok && !plan.Matches[i].ManagedElsewhere {
+			plan.Matches[i].ManagedElsewhere = true
+			if plan.ManagedBy == "" {
+				plan.ManagedBy = by
+			}
+		}
 	}
 
 	// Both the duplicate preview and the staleness snapshot read the SAME
@@ -610,7 +658,11 @@ func (s *Service) applyAdopt(ctx context.Context, game *domain.Game, plan *Adopt
 			continue
 		}
 
-		if err := s.adoptScannedMod(ctx, game, r, plan.Profile, linkMethod, result, step); err != nil {
+		var managedBy *string
+		if m.ManagedElsewhere {
+			managedBy = &plan.ManagedBy
+		}
+		if err := s.adoptScannedMod(ctx, game, r, plan.Profile, linkMethod, managedBy, result, step); err != nil {
 			// Ruling 16 (A): adoptScannedMod's own completing profile write
 			// already finished under context.WithoutCancel before returning
 			// this error, so a cancellation here means the mod's DB row AND
@@ -656,7 +708,12 @@ func (s *Service) applyAdopt(ctx context.Context, game *domain.Game, plan *Adopt
 // pre-lift importExistingMod used. Only the cache write and the DB save are
 // fatal to the entry; the profile upsert and the merged-pak sync are
 // reported and moved past.
-func (s *Service) adoptScannedMod(ctx context.Context, game *domain.Game, r ScanResult, profileName string, linkMethod domain.LinkMethod, result *AdoptResult, step func(ScanResult, DeployPhase, string)) error {
+//
+// managedBy, when not nil, adopts the mod as managed by that program
+// (#684): no cache entry is written (lmm keeps no copy of files it does
+// not manage), the row is marked, and the entry's path is recorded as the
+// mod's set-aside file record rather than claimed in the ledger.
+func (s *Service) adoptScannedMod(ctx context.Context, game *domain.Game, r ScanResult, profileName string, linkMethod domain.LinkMethod, managedBy *string, result *AdoptResult, step func(ScanResult, DeployPhase, string)) error {
 	// #139: an exact-filename source match carries the file's own version -
 	// adopt it before the cache write so the entry, DB row, and marker all
 	// agree with what future source-side resolutions will report.
@@ -664,9 +721,19 @@ func (s *Service) adoptScannedMod(ctx context.Context, game *domain.Game, r Scan
 		r.Mod.Version = r.ResolvedFile.Version
 	}
 
+	// #684 re-review (4): a mod another profile of the game has handed to
+	// another program is that program's here too - adopted that way, under
+	// the game's label, whatever the plan asked.
+	if by, ok := s.gameManagedBy(ctx, game, r); ok {
+		if managedBy == nil {
+			label := domain.InstalledMod{ManagedBy: by}.ManagedByLabel()
+			step(r, AdoptNote, fmt.Sprintf("%s is managed by %s in another profile of this game, so it is adopted that way here too", r.FileName, label))
+		}
+		managedBy = &by
+	}
 	// For deploy_mode: copy, the mod is already in place - all that is
 	// missing is a cache entry pointing at the same bytes.
-	if game.DeployMode == domain.DeployCopy {
+	if game.DeployMode == domain.DeployCopy && managedBy == nil {
 		gameCache := s.GetGameCache(game)
 		entryKey := modCacheKey(game.ID, *r.Mod)
 		cachePath := gameCache.ModPath(entryKey)
@@ -725,7 +792,31 @@ func (s *Service) adoptScannedMod(ctx context.Context, game *domain.Game, r Scan
 		AdoptedInPlace: true, // #516: lmm never downloaded it; verify reads this
 		FileIDs:        fileIDs,
 	}
-	if err := s.saveInstalledMod(ctx, installedMod); err != nil {
+	if managedBy != nil {
+		// #684: the row, its state and where its files are land in one
+		// transaction (Ruling 16) - a cancelled adopt never leaves a row
+		// lmm would treat as its own.
+		installedMod.ManagedElsewhere, installedMod.ManagedBy, installedMod.External = true, *managedBy, true
+		paths, err := adoptedFilePaths(game.ModPath, r.FileName)
+		if err != nil {
+			return fmt.Errorf("listing its files: %w", err)
+		}
+		profiles, err := s.db.SaveManagedElsewhereMod(ctx, installedMod, game.ModPath, paths)
+		if err != nil {
+			return fmt.Errorf("saving to database: %w", err)
+		}
+		s.supersedePendingProfileBackfill(ctx, game.ID, profileName, r.Mod.SourceID, r.Mod.ID)
+		// The state is the game's (#684 re-review): every other profile's
+		// row of the mod was marked with it, and none of them stays disabled.
+		for _, p := range profiles {
+			if p == profileName {
+				continue
+			}
+			if msg := s.recordProfileDisabled(ctx, game.ID, p, r.Mod.SourceID, r.Mod.ID, false); msg != "" {
+				step(r, AdoptNote, "Warning: "+msg)
+			}
+		}
+	} else if err := s.saveInstalledMod(ctx, installedMod); err != nil {
 		return fmt.Errorf("saving to database: %w", err)
 	}
 	s.noteSourceClassification(ctx, game.ID, r.Mod) // #543
@@ -733,7 +824,7 @@ func (s *Service) adoptScannedMod(ctx context.Context, game *domain.Game, r Scan
 	// md5 is what a download of the resolved file records. Extract mode
 	// writes no cache entry, so there is nothing of lmm's to fingerprint and
 	// the row is left as it was (verify reports that entry missing anyway).
-	if game.DeployMode == domain.DeployCopy {
+	if game.DeployMode == domain.DeployCopy && managedBy == nil {
 		warn := func(format string, args ...any) {
 			step(r, AdoptNote, "Warning: "+fmt.Sprintf(format, args...))
 		}
@@ -774,4 +865,77 @@ func (s *Service) adoptScannedMod(ctx context.Context, game *domain.Game, r Scan
 	}
 
 	return nil
+}
+
+// maxAdoptedFilePaths caps how many files an adopt records for a mod
+// handed to another program: they serve conflict detection and verify's
+// presence check, and a folder past the cap is recorded by name.
+const maxAdoptedFilePaths = 10000
+
+// adoptedFilePaths is where a scanned mod handed to another program (#684)
+// has its files under modPath: each regular file under the scanned entry
+// name, sorted - what conflict detection compares with another mod's
+// files - or the entry itself when it is a file, a link, or a folder past
+// maxAdoptedFilePaths files. Nothing is followed out of the folder.
+func adoptedFilePaths(modPath, name string) ([]domain.DeployPath, error) {
+	top := filepath.Join(modPath, name)
+	info, err := os.Lstat(top)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return []domain.DeployPath{domain.ModPathFile(name)}, nil
+	}
+	var paths []domain.DeployPath
+	errTooMany := errors.New("too many files")
+	err = filepath.WalkDir(top, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if len(paths) == maxAdoptedFilePaths {
+			return errTooMany
+		}
+		rel, err := filepath.Rel(modPath, p)
+		if err != nil {
+			return err
+		}
+		paths = append(paths, domain.ModPathFile(filepath.ToSlash(rel)))
+		return nil
+	})
+	if errors.Is(err, errTooMany) || (err == nil && len(paths) == 0) {
+		return []domain.DeployPath{domain.ModPathFile(name)}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(paths, domain.CompareDeployPaths)
+	return paths, nil
+}
+
+// gameManagedBy reports the program another profile of the game has r's
+// mod handed to (#684), and whether any has: the state is the game's, so
+// an adopt of the mod anywhere in the game takes it on. A local entry's
+// identity is new on every adopt, so its files answer too: a path a
+// managed mod of the game holds is the other program's. A failed read
+// reports none - the adopt goes on as asked, as install's own check does.
+func (s *Service) gameManagedBy(ctx context.Context, game *domain.Game, r ScanResult) (string, bool) {
+	if r.Mod == nil {
+		return "", false
+	}
+	if row, err := s.db.ManagedElsewhereRow(ctx, r.Mod.SourceID, r.Mod.ID, game.ID); err == nil && row != nil {
+		return row.ManagedBy, true
+	}
+	paths, err := adoptedFilePaths(game.ModPath, r.FileName)
+	if err != nil {
+		return "", false
+	}
+	for _, p := range paths {
+		if row, err := s.db.ManagedElsewhereHolder(ctx, game.ID, p); err == nil && row != nil {
+			return row.ManagedBy, true
+		}
+	}
+	return "", false
 }

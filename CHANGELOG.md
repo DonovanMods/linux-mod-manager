@@ -29,6 +29,61 @@ restore` takes them back (#683).** When another program (an addon's own
   update used to report success. An uninstall's or `deploy --purge`'s plan
   counts only the files Apply removes and lists the rest as kept, where it
   used to say "would remove 756 files" and then keep them.
+- **A mod can be left to the program that keeps it up to date (#684).**
+  Some mods come with their own updater (an addon's companion app, a
+  launcher). Mark one **Managed by another program…** in its **⋯** menu, or
+  run `lmm mod set-managed <mod-id> --by "<program>"`, and lmm keeps it in
+  the library, marked **Managed** with the program's name, and leaves its
+  files alone. Deploy, profile switch and apply, purge and snapshot restore
+  never write, remove or take them over. Uninstall only stops tracking it.
+  Update checks skip it, because lmm would not apply an update the other
+  program owns and its recorded version would read "update available"
+  forever; `lmm update` counts it as "managed by another program". Verify
+  checks only that its files are present, with no checksum or "replaced"
+  findings. Conflict checks still know its paths. Its line in the game's
+  `Plugins.txt`, Cyberpunk 2077 `modlist.txt` or Baldur's Gate 3
+  `modsettings.lsx` is kept where it is, through later deploys and a
+  purge, as a line lmm did not add. Enable, disable, update, rollback,
+  re-link, copy to another profile, install and archive import are refused
+  with the program's name. The state is the game's, not one profile's:
+  every profile's copy of the mod takes it, so switching or applying any
+  profile never installs, enables or removes the mod, and a profile
+  created, duplicated or imported later keeps it managed, with its paths.
+  **Manage with lmm again** (`--unset`) changes nothing on disk: lmm claims
+  its recorded paths again, a file the other program replaced is kept as
+  the user's, never overwritten, and the list line is lmm's again at once
+  (the lists re-sync, and a Baldur's Gate 3 module goes back to being one
+  lmm added), so a later disable or purge takes it out with the file. When the other program replaced some of its files, the
+  result says how many (`replaced_files` on the JSON document) and offers
+  #683's restore (`lmm mod restore`, the toast's **Restore lmm's files…**);
+  it never runs it. A restore of a mod another program manages is
+  refused. A snapshot taken while the mod was managed restores it as
+  the ordinary mod it is now. `lmm import` scan mode adopts an entry
+  straight into this state with `--managed <entry>` and `--managed-by`,
+  recording the files under an adopted folder, and the web adopt preview
+  has a per-entry checkbox. That marks every profile's row of the mod, and
+  a plain adopt of an entry whose mod (or, for a local entry, whose file)
+  another profile has handed over is adopted the same way, under the same
+  program, with a note saying why. A cache prune keeps any version the
+  mod's links in the game still point into: it reads the mod's set-aside
+  records, and `--include-uninstalled` first looks for links into the
+  cache in the game folders, so a mod you stopped tracking keeps the cache
+  entry its links use (a game folder it can't read keeps that game's
+  whole cache). A Steam Workshop item can't be handed over:
+  Steam already manages it.
+  Underneath, a managed mod is the second kind of external mod (#269): it
+  shares the `external` column and the refusals, and two additive columns,
+  `managed_elsewhere` and `managed_by`, set it apart. Its deployed-file
+  records move to a new `managed_elsewhere_files` table (schema v32) so no
+  ledger walk touches its files, and they come back when the state is
+  turned off. New JSON: `managed_elsewhere`/`managed_by` on installed mods,
+  `DeployPlanMod.class` `managed_elsewhere`, `PurgePlan.managed_elsewhere`,
+  `SnapshotRestorePlan.managed_elsewhere`, `skipped.managed_elsewhere`,
+  `managed_elsewhere_unchanged` on switch and apply plans, verify's
+  `managed_elsewhere` count and finding flags, and the
+  `ManagedElsewhereResult` document from `POST
+/api/v1/mods/{source}/{id}/managed-elsewhere` (body `{by}`) and
+  `.../managed-elsewhere/clear`.
 - **The Updates card's notices can be dismissed (#679).** Two lines stayed
   on the Updates card until the next **Check for updates**: "automatic
   downloads are available again" (#627) and an automatic re-link

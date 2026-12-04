@@ -128,3 +128,43 @@ func TestAPIFlow_Adopt_DryRunIsPlanOnly(t *testing.T) {
 	rec := doAPI(s, http.MethodPost, scoped("/api/v1/plans/adopt", game), `{"dry_run":true}`)
 	assert.Equal(t, http.StatusBadRequest, rec.Code, "an unknown option is refused, never silently ignored")
 }
+
+// TestAPIFlow_Adopt_AdoptsAnEntryAsManagedElsewhere is #684's web half of
+// `lmm import --managed`: the plan marks the named entry, and the job
+// adopts it as managed by the program while the other is adopted as usual.
+func TestAPIFlow_Adopt_AdoptsAnEntryAsManagedElsewhere(t *testing.T) {
+	s, svc, game := newFlowFixtureServer(t)
+	seedUntrackedMod(t, game.ModPath, "AppMod")
+	seedUntrackedMod(t, game.ModPath, "MyMod")
+
+	rec := doAPI(s, http.MethodPost, scoped("/api/v1/plans/adopt", game), `{"skip_match":true,"managed_elsewhere":["Nope"]}`)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+	planID, planBody := planFlow(t, s, game, "adopt",
+		`{"skip_match":true,"managed_elsewhere":["AppMod"],"managed_by":"Mod Updater"}`)
+	var planned struct {
+		Plan core.AdoptPlan `json:"plan"`
+	}
+	require.NoError(t, json.Unmarshal(planBody, &planned))
+	assert.Equal(t, "Mod Updater", planned.Plan.ManagedBy)
+	marked := map[string]bool{}
+	for _, m := range planned.Plan.Matches {
+		marked[m.Untracked.FileName] = m.ManagedElsewhere
+	}
+	assert.Equal(t, map[string]bool{"AppMod": true, "MyMod": false}, marked)
+
+	j := startFlowJob(t, s, planID, "")
+	require.Equal(t, jobSucceeded, j.status().State, "%v", j.status().Error)
+
+	mods, err := svc.GetInstalledMods(t.Context(), game.ID, "default")
+	require.NoError(t, err)
+	byName := map[string]bool{}
+	for _, m := range mods {
+		byName[m.Name] = m.ManagedElsewhere
+		if m.ManagedElsewhere {
+			assert.Equal(t, "Mod Updater", m.ManagedBy)
+		}
+	}
+	assert.True(t, byName["AppMod"], "%+v", mods)
+	assert.False(t, byName["MyMod"])
+}

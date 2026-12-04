@@ -276,6 +276,11 @@ type PurgePlan struct {
 	// naming them here is how the preview says what it will NOT do, rather
 	// than leaving the user to notice the count is short.
 	External []string `json:"external,omitempty"`
+	// ManagedElsewhere names the mods managed by another program (#684),
+	// by display name: absent from Mods for External's reason - a purge
+	// never touches their files or their tracking - and listed apart from
+	// External because another program, not Steam, keeps them. omitempty.
+	ManagedElsewhere []string `json:"managed_elsewhere,omitempty"`
 
 	// MergedArtifact is what purgeMergedPak would do to the profile's
 	// merged artifact on a DeployCompile game - an effect Mods cannot
@@ -551,13 +556,15 @@ func (s *Service) PlanPurge(ctx context.Context, game *domain.Game, profileName 
 	// separately. The snapshot still covers the FULL installed set - the
 	// staleness precondition is about the profile changing underneath the
 	// plan, which an external mod appearing or vanishing absolutely is.
-	mods, external := partitionExternal(installed)
+	mods, _ := partitionExternal(installed)
+	external, managedElsewhere := splitExternalNames(installed)
 	plan := &PurgePlan{
-		Profile:        profileName,
-		Mods:           mods,
-		External:       external,
-		Uninstall:      opts.Uninstall,
-		MergedArtifact: s.mergedArtifactEffectForPurge(ctx, game, profileName),
+		Profile:          profileName,
+		Mods:             mods,
+		External:         external,
+		ManagedElsewhere: managedElsewhere,
+		Uninstall:        opts.Uninstall,
+		MergedArtifact:   s.mergedArtifactEffectForPurge(ctx, game, profileName),
 		// A removal: the adapter has no say (removalSnapshotOf).
 		snapshot: removalSnapshotOf(installed),
 		root:     recordRoot(game),
@@ -698,8 +705,8 @@ func (s *Service) planRecordedPurge(ctx context.Context, game *domain.Game, prof
 			withPaths[domain.ModKey(k.row.SourceID, k.row.ModID)] = true
 		}
 	}
-	mods, external := partitionExternal(installed)
-	plan.External = external
+	mods, _ := partitionExternal(installed)
+	plan.External, plan.ManagedElsewhere = splitExternalNames(installed)
 	for _, m := range mods {
 		if withPaths[domain.ModKey(m.SourceID, m.ID)] {
 			plan.Mods = append(plan.Mods, m)
@@ -1821,11 +1828,18 @@ func (s *Service) purgeProfile(ctx context.Context, game *domain.Game, profileNa
 	// own signature invites it), so the exclusion is enforced HERE as well
 	// as in PlanPurge - a purge must never remove a Steam Workshop item's
 	// tracking or reach for files Steam owns, whichever entry point was used.
-	mods, externalMods := partitionExternal(mods)
+	all := mods
+	mods, _ = partitionExternal(mods)
 	if sink != nil {
-		for _, name := range externalMods {
-			sink(StepEvent{Scope: Scope{Op: OpPurge, ModName: name}, Phase: PurgeExternalSkipped,
-				Detail: "tracked from Steam - purge leaves it alone"})
+		for _, m := range all {
+			if !m.External {
+				continue
+			}
+			detail := "tracked from Steam - purge leaves it alone"
+			if m.ManagedElsewhere {
+				detail = "managed by " + m.ManagedByLabel() + " - purge leaves it alone"
+			}
+			sink(StepEvent{Scope: Scope{Op: OpPurge, ModName: externalDisplayName(m)}, Phase: PurgeExternalSkipped, Detail: detail})
 		}
 	}
 
