@@ -202,7 +202,8 @@ func TestRunImportScan_DuplicateSkip_PrintsSkippedLine(t *testing.T) {
 		"Found 1 files, 1 untracked\n" +
 		"\n" +
 		"Ready to import 1 mod(s):\n" +
-		"  - CoolMod (local, v2.0)\n" +
+		// #685: the plan says why the entry will be skipped before asking.
+		"  - CoolMod (local, v2.0) — skipped: duplicate of \"CoolMod\"\n" +
 		"  ⊘ CoolMod-2.0.zip: skipped (duplicate of \"CoolMod\")\n" +
 		"\n" +
 		"Imported: 0, Skipped: 1, Failed: 0\n"

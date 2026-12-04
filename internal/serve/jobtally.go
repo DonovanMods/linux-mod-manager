@@ -40,13 +40,18 @@ import "github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 //   - "catalog_relink" (core.AutoRelinkResult, #590): Applied counts the
 //     re-links made, Failed the ones that failed, and Notes says each
 //     re-link in words.
+//   - "adopt" (core.AdoptResult, #685): Applied counts the entries
+//     adopted, Skipped and SkippedNotes the ones skipped and why (a
+//     duplicate of an installed mod), Failed and Notes the ones that
+//     failed and why - so an entry the user picked is never dropped
+//     without a word.
 //
 // The shape-specific counts are omitzero, so a client reads an absent one
 // as zero; Failed and Skipped are common to both and always present.
 type jobTally struct {
 	// Kind is the result shape: "updates", "profile_import",
-	// "profile_fill", "collection_update", "collection_finish" or
-	// "catalog_relink".
+	// "profile_fill", "collection_update", "collection_finish",
+	// "catalog_relink" or "adopt".
 	Kind string `json:"kind"`
 
 	// Applied counts an update batch's completed items.
@@ -77,7 +82,8 @@ type jobTally struct {
 
 	// Notes is one sentence per item a "catalog_relink" job re-linked
 	// (#590): "<name> moved to a new ID in <source>; re-linked (<old> ->
-	// <new>)", core.CatalogRelinked's Message.
+	// <new>)", core.CatalogRelinked's Message - or, for "adopt" (#685), one
+	// per entry that failed: "<entry> — failed: <reason>".
 	Notes []string `json:"notes,omitempty"`
 }
 
@@ -113,6 +119,18 @@ func tallyOfResult(result any) *jobTally {
 		tally := &jobTally{Kind: "catalog_relink", Applied: len(r.Relinked), Failed: len(r.Failed)}
 		for _, done := range r.Relinked {
 			tally.Notes = append(tally.Notes, done.Message)
+		}
+		return tally
+	case *core.AdoptResult:
+		if r == nil || r.Adopted+r.Skipped+r.Failed == 0 {
+			return nil
+		}
+		tally := &jobTally{Kind: "adopt", Applied: r.Adopted, Failed: r.Failed, Skipped: r.Skipped}
+		for _, item := range r.SkippedEntries {
+			tally.SkippedNotes = append(tally.SkippedNotes, item.Name+" — "+item.Reason)
+		}
+		for _, item := range r.Failures {
+			tally.Notes = append(tally.Notes, item.Name+" — failed: "+item.Reason)
 		}
 		return tally
 	case *core.ProfileFillResult:

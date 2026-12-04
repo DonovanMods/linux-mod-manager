@@ -52,5 +52,8 @@
       "convert_paks": false
     }
   ],
+  "unchecked_for_links": [
+    "sample-mod-1.2.3.zip"
+  ],
   "extract_mode_warning": true
 }

@@ -1243,6 +1243,9 @@ func TestJSONGoldens(t *testing.T) {
 					UpdatePolicy: domain.UpdateNotify,
 					InstalledAt:  fixedTime,
 				}},
+				// #685 review: an entry the cache-link walk's budget ran
+				// out on.
+				UncheckedForLinks:  []string{"sample-mod-1.2.3.zip"},
 				ExtractModeWarning: true,
 			},
 		},
@@ -1305,10 +1308,19 @@ func TestJSONGoldens(t *testing.T) {
 							Mod: &jsonGoldenMod, MatchedSource: "local",
 						},
 						Error: "search failed: rate limited",
+						// #685: the mod the entry duplicates - here the
+						// one an earlier entry of the plan adopts.
+						DuplicateOf:      "Already Installed",
+						DuplicateOfEntry: "already-installed-1.0.zip",
 					},
 				},
 				Duplicates: []string{"already-installed-1.0.zip"},
 				SkipMatch:  false,
+				// #685: an entry a plan that names its entries leaves alone.
+				Unselected: []core.ScanResult{{
+					FilePath: "/games/skyrim/Data/left-alone-1.0.zip", FileName: "left-alone-1.0.zip",
+					Mod: &jsonGoldenMod, MatchedSource: "local",
+				}},
 			},
 		},
 		{
@@ -1408,6 +1420,8 @@ func TestJSONGoldens(t *testing.T) {
 				// WHICH entry failed and why. Named by file, the way the
 				// plain "✗ <file>: <reason>" line names it.
 				Failures: []core.ItemFailure{{Name: "GoneMod-1.0.zip", Reason: "copying to cache: no such file or directory"}},
+				// #685: the skipped entry and why.
+				SkippedEntries: []core.ItemFailure{{Name: "DupMod-2.0.zip", Reason: `duplicate of "DupMod"`}},
 			},
 		},
 		{
@@ -2186,6 +2200,8 @@ func TestJSONGoldens(t *testing.T) {
 			core.ScanResult{
 				FilePath: "/home/user/Downloads/sample-mod-1.2.3.zip", FileName: "sample-mod-1.2.3.zip",
 				Mod: &jsonGoldenMod, MatchedSource: "nexusmods", AlreadyTracked: true,
+				// #685: the installed mod a tracked entry belongs to.
+				TrackedBy: "Sample Mod",
 				ResolvedFile: &domain.DownloadableFile{
 					ID: "file-1", Name: "Main File", FileName: "sample-mod-1.2.3.zip", Version: "1.2.3",
 					Size: 104857600, IsPrimary: true,

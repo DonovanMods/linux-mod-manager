@@ -222,6 +222,25 @@ func TestServeJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #685 review: the adopt modal's picks, sent when the adopt is
+			// confirmed instead of re-planning on every tick.
+			"adopt_apply_request",
+			adoptApplyRequest{Only: []string{}, ManagedElsewhere: []string{"TradeSkillMaster"}, ManagedBy: "TSM app"},
+		},
+		{
+			// #685: an adopt - what it adopted, and each entry it skipped
+			// or could not adopt, in words.
+			"job_tally_adopt",
+			jobTally{
+				Kind:         "adopt",
+				Applied:      2,
+				Failed:       1,
+				Skipped:      1,
+				SkippedNotes: []string{`TradeSkillMaster — duplicate of "TradeSkillMaster"`},
+				Notes:        []string{"BrokenAddon — failed: listing its files: permission denied"},
+			},
+		},
+		{
 			// #608: a fill - installed, failed, and the pins still pending.
 			"job_tally_profile_fill",
 			jobTally{Kind: "profile_fill", Installed: 2, Failed: 1, Skipped: 5, Warnings: 1},
@@ -794,10 +813,8 @@ func TestServeJSONGoldens(t *testing.T) {
 			verifyFixPlanRequest{ModFilter: "42"},
 		},
 		{
-			// #333's adopt plan request. Its apply half is an empty struct
-			// with no json tags - every choice the flow offers is made at
-			// plan time or IS the decision, which a frontend expresses by
-			// starting the job or not - so it pins nothing.
+			// #333's adopt plan request. Its apply half carries the
+			// modal's picks (#685 review, adopt_apply_request).
 			"adopt_plan_request",
 			adoptPlanRequest{SkipMatch: true},
 		},
@@ -806,6 +823,12 @@ func TestServeJSONGoldens(t *testing.T) {
 			// program" and the program's name.
 			"adopt_plan_request_managed",
 			adoptPlanRequest{ManagedElsewhere: []string{"TradeSkillMaster"}, ManagedBy: "TSM app"},
+		},
+		{
+			// #685: the adopt modal's per-entry "Adopt" boxes - the entries
+			// picked, beside the managed one.
+			"adopt_plan_request_only",
+			adoptPlanRequest{Only: []string{"Questie"}, ManagedElsewhere: []string{"TradeSkillMaster"}, ManagedBy: "TSM app"},
 		},
 		{
 			// #608: a fill over staged uploads; an empty list plans the

@@ -1460,7 +1460,8 @@ func TestE2E_Adopt_SeededUntrackedModBecomesTracked(t *testing.T) {
 	assert.Contains(t, summary, "mod found (", "the plural suffix and \"found\" must not fuse together")
 	assert.NotContains(t, summary, "modfound", "the plural suffix and \"found\" must not fuse together")
 	assert.NotContains(t, row, "HandPlacedModno", "the mod name and its match detail must not fuse together")
-	assert.Contains(t, row, "HandPlacedMod no source match", "the mod name and its match detail must be space-separated")
+	// #685: the detail sits on its own line under the entry's Adopt box.
+	assert.Regexp(t, `HandPlacedMod\s+no source match`, row, "the mod name and its match detail must be separated")
 
 	f.runInBrowser(t,
 		clickWhenSettled(`.modal [data-action="confirm"]`),

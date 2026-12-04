@@ -182,6 +182,38 @@ when it's confident, so a mod with a similar name is never mistaken for
 yours. Whatever it can't match is still adopted and managed, just without
 update checks.
 
+lmm never offers a folder it already tracks: one it deployed any file into,
+in any profile of the game, one a mod another program manages lives in, or
+one that holds links into lmm's cache. A mod that ships several folders
+(EllesmereUI's `EllesmereUIBags`, `EllesmereUIChat` and the rest) is tracked
+under every one of them. The preview lists those folders under **Already
+tracked**, with the mod each belongs to.
+
+By default every untracked entry is adopted. To adopt only some, untick the
+others in the preview (**Select none**, then tick the ones you want), or name
+them in the terminal; anything you don't name is left alone:
+
+```bash
+lmm import --only Questie --only Auctionator
+```
+
+An entry you name is always adopted, or lmm says why not: a name it can't
+find, or an entry it already tracks (with the mod it belongs to), stops the
+adopt before anything changes, and an entry that duplicates a mod you
+already have is marked in the preview and reported as skipped when the
+adopt finishes.
+
+Two entries can turn out to be the same mod: a mod's main folder and a
+companion folder that the source match ties to the same page, say. If you
+pick both, lmm adopts the mod once. The preview marks the second entry
+"same mod as" the first, and the finished adopt reports it as skipped.
+
+Looking for links into lmm's cache means reading every file under each
+folder, so on a very large mod directory the scan stops looking after
+200,000 files. If that happens, the preview (and `lmm import`) lists the
+entries it could not finish checking. They are still offered, but they may
+be lmm's own, so check them before you adopt them.
+
 ## Mods another program keeps up to date
 
 Some mods come with their own updater: an addon's companion app, a launcher,
@@ -232,17 +264,29 @@ confirm its preview. The mod's line in the game's plugin or load-order list
 is lmm's again straight away, so disabling or purging the mod later takes
 the line out with its file.
 
+### Adopting a mod another program manages
+
 A mod you haven't adopted yet can be adopted this way straight away. In the
-adopt preview, tick **Managed by another program** beside it. In the
-terminal, name the scanned entry:
+adopt preview, tick **Managed by another program** beside it; that also
+ticks it to be adopted. To adopt only that mod, choose **Select none**
+first. In the terminal, name the scanned entry (the folder or file as it
+sits in the game's mod folder) and the program:
 
 ```bash
-lmm import --managed TradeSkillMaster --managed-by "TradeSkillMaster app"
+lmm import --game wow --managed TradeSkillMaster --managed-by "TradeSkillMaster app"
 ```
 
+That adopts only `TradeSkillMaster`, as managed by the app, and leaves every
+other untracked entry alone. To adopt others in the same run, name them with
+`--only` too. If lmm already tracks the mod (you installed it with lmm),
+don't adopt it: hand it over with **Managed by another program…** or
+`lmm mod set-managed`, as above.
+
 As with the menu, that applies to every profile that has the mod. And when
-you adopt in another profile a mod (or a file) that another program already
-manages in this game, lmm adopts it as managed by that program and says so.
+you adopt in another profile a mod that another program already manages in
+this game (another copy of it, matched to the same mod), lmm adopts it as
+managed by that program and says so. The files such a mod already has in
+the game folder count as tracked, so they aren't offered again.
 
 A Steam Workshop item can't be handed to another program, because Steam
 already manages it (see below).

@@ -20,6 +20,7 @@
   },
   "matched_source": "nexusmods",
   "already_tracked": true,
+  "tracked_by": "Sample Mod",
   "resolved_file": {
     "id": "file-1",
     "name": "Main File",

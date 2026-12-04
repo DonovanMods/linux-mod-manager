@@ -36,6 +36,8 @@ type adoptTestSource struct {
 	modErr     error
 	files      []domain.DownloadableFile
 	filesErr   error
+	// searches counts Search calls (#685 review: a selection makes none).
+	searches int
 }
 
 func newAdoptTestSource(id string) *adoptTestSource {
@@ -55,6 +57,7 @@ func (s *adoptTestSource) ExchangeToken(ctx context.Context, code string) (*sour
 }
 
 func (s *adoptTestSource) Search(ctx context.Context, query source.SearchQuery) (source.SearchResult, error) {
+	s.searches++
 	if s.searchErr != nil {
 		return source.SearchResult{}, s.searchErr
 	}

@@ -6,6 +6,12 @@
   "warnings": [
     "merge sync produced 1 raw fallback"
   ],
+  "skipped_entries": [
+    {
+      "name": "DupMod-2.0.zip",
+      "reason": "duplicate of \"DupMod\""
+    }
+  ],
   "failures": [
     {
       "name": "GoneMod-1.0.zip",

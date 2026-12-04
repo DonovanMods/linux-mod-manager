@@ -59,20 +59,34 @@ type adoptPlanRequest struct {
 	// echoes it (AdoptPlan.SkipMatch), which is how a reader tells "no
 	// source matched" from "no lookup was attempted".
 	SkipMatch bool `json:"skip_match,omitzero"`
+	// Only mirrors `lmm import --only` (#685): the untracked entries, by
+	// file name, to adopt - the adopt modal's per-entry "Adopt" boxes.
+	// Absent adopts every untracked entry; present, even empty, adopts
+	// exactly the entries it and ManagedElsewhere name (an empty list is
+	// "Select none"). A named entry the scan did not find, or found already
+	// tracked, is a 400 naming why.
+	Only []string `json:"only,omitempty"`
 	// ManagedElsewhere and ManagedBy mirror `lmm import --managed` and
 	// `--managed-by` (#684): the untracked entries, by file name, to adopt
-	// as managed by another program, and that program. An entry the scan
-	// did not find is a 400.
+	// as managed by another program, and that program. Naming one selects
+	// it, as Only does. An entry the scan did not find is a 400.
 	ManagedElsewhere []string `json:"managed_elsewhere,omitempty"`
 	ManagedBy        string   `json:"managed_by,omitzero"`
 }
 
 // adoptApplyRequest is the "options" member POST /api/v1/jobs accepts for
-// an adopt plan: nothing. Every choice this flow offers is made at plan
-// time (--skip-match) or is the decision itself, which a frontend expresses
-// by starting the job or not (Ruling 6). It carries no json tags, so there
-// is no wire shape to pin.
-type adoptApplyRequest struct{}
+// an adopt plan: the entries the user picked in the modal (#685 review).
+// The modal's per-entry Adopt and Managed boxes are applied to the plan it
+// already has (core.AdoptPlan.WithSelection) when the adopt is confirmed,
+// rather than by re-planning on every tick - a re-plan repeated every
+// entry's source search, one rate-limited request per entry per click. All
+// three mean what adoptPlanRequest's fields of the same names mean; none
+// given applies the plan as computed.
+type adoptApplyRequest struct {
+	Only             []string `json:"only,omitempty"`
+	ManagedElsewhere []string `json:"managed_elsewhere,omitempty"`
+	ManagedBy        string   `json:"managed_by,omitzero"`
+}
 
 // pendingAdopt is what the plan store holds between Plan and Apply: the
 // plan object (pointer identity preserved, so its unexported freshness
@@ -92,6 +106,7 @@ func planAdoptKind(ctx context.Context, s *Server, sel selection, opts any) (any
 
 	plan, err := s.svc.PlanAdopt(ctx, sel.Game, sel.Profile, core.AdoptOptions{
 		SkipMatch:        req.SkipMatch,
+		Only:             req.Only,
 		ManagedElsewhere: req.ManagedElsewhere,
 		ManagedBy:        req.ManagedBy,
 	})
@@ -116,16 +131,25 @@ func applyAdoptKind(ctx context.Context, s *Server, pending, opts any, sink core
 	if !ok {
 		return nil, fmt.Errorf("adopt apply: unexpected pending type %T", pending)
 	}
-	if _, ok := opts.(adoptApplyRequest); !ok {
+	req, ok := opts.(adoptApplyRequest)
+	if !ok {
 		return nil, fmt.Errorf("adopt apply: unexpected options type %T", opts)
 	}
+	plan := p.Plan
+	if sel := (core.AdoptSelection{Only: req.Only, ManagedElsewhere: req.ManagedElsewhere, ManagedBy: req.ManagedBy}); !sel.Empty() {
+		picked, err := plan.WithSelection(sel)
+		if err != nil {
+			return &core.AdoptResult{}, err
+		}
+		plan = picked
+	}
 
-	backfill, err := s.svc.ApplyAdoptBackfill(ctx, p.Game, p.Plan, sink)
+	backfill, err := s.svc.ApplyAdoptBackfill(ctx, p.Game, plan, sink)
 	if err != nil {
 		return &core.AdoptResult{Backfilled: backfill.Backfilled}, err
 	}
 
-	result, err := s.svc.ApplyAdopt(ctx, p.Game, p.Plan, sink)
+	result, err := s.svc.ApplyAdopt(ctx, p.Game, plan, sink)
 	if result != nil {
 		result.Backfilled = backfill.Backfilled
 	}
