@@ -930,7 +930,12 @@ func migrateV31(ctx context.Context, d migrationExec) error {
 // claim, judge or remove those files; turning the state off moves them
 // back. The table keeps deployed_files' columns, and a foreign key to the
 // installed row, so an uninstall, a profile rename or a relink carries or
-// drops them with it.
+// drops them with it. Its key includes the mod: two mods another program
+// manages can both have had the same path, and each keeps its record.
+//
+// The state is per game (#684 review): every profile's row of the mod
+// carries it, because the files it names are the game directory's, shared
+// by every profile.
 func migrateV32(ctx context.Context, d migrationExec) error {
 	for _, col := range []struct{ name, decl string }{
 		{"managed_elsewhere", "INTEGER NOT NULL DEFAULT 0"},
@@ -962,7 +967,7 @@ func migrateV32(ctx context.Context, d migrationExec) error {
 			mtime INTEGER,
 			ctime INTEGER,
 			mod_path TEXT,
-			PRIMARY KEY (game_id, profile_name, root, relative_path),
+			PRIMARY KEY (game_id, profile_name, root, relative_path, source_id, mod_id),
 			FOREIGN KEY (source_id, mod_id, game_id, profile_name)
 				REFERENCES installed_mods(source_id, mod_id, game_id, profile_name)
 				ON DELETE CASCADE ON UPDATE CASCADE

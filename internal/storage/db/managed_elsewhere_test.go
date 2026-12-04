@@ -30,9 +30,10 @@ func TestModManagedElsewhere_SetMovesRecordsAndClearRestoresThem(t *testing.T) {
 	}))
 	require.NoError(t, database.SaveDeployedFile(ctx, game, profile, "TSM/b.lua", src, id))
 
-	moved, err := database.SetModManagedElsewhere(ctx, src, id, game, profile, "TSM app")
+	moved, profiles, err := database.SetModManagedElsewhere(ctx, src, id, game, "TSM app")
 	require.NoError(t, err)
 	assert.Equal(t, 2, moved)
+	assert.Equal(t, []string{profile}, profiles)
 
 	row, err := database.GetInstalledMod(ctx, src, id, game, profile)
 	require.NoError(t, err)
@@ -64,7 +65,7 @@ func TestModManagedElsewhere_SetMovesRecordsAndClearRestoresThem(t *testing.T) {
 	// Another mod records b.lua while the state lasts: it keeps it.
 	require.NoError(t, database.SaveDeployedFile(ctx, game, profile, "TSM/b.lua", src, "other"))
 
-	restored, err := database.ClearModManagedElsewhere(ctx, src, id, game, profile)
+	restored, err := database.ClearModManagedElsewhere(ctx, src, id, game)
 	require.NoError(t, err)
 	assert.Equal(t, 1, restored)
 	row, err = database.GetInstalledMod(ctx, src, id, game, profile)
@@ -88,7 +89,7 @@ func TestModManagedElsewhere_SetMovesRecordsAndClearRestoresThem(t *testing.T) {
 	assert.Empty(t, held)
 
 	// Clearing a row that is not managed elsewhere changes nothing.
-	restored, err = database.ClearModManagedElsewhere(ctx, src, id, game, profile)
+	restored, err = database.ClearModManagedElsewhere(ctx, src, id, game)
 	require.NoError(t, err)
 	assert.Zero(t, restored)
 }
@@ -100,9 +101,9 @@ func TestModManagedElsewhere_ClearWithNoRecordsIsNotDeployed(t *testing.T) {
 	installTestMod(t, database)
 	ctx := context.Background()
 
-	_, err = database.SetModManagedElsewhere(ctx, "nexusmods", "12345", "skyrim-se", "default", "")
+	_, _, err = database.SetModManagedElsewhere(ctx, "nexusmods", "12345", "skyrim-se", "")
 	require.NoError(t, err)
-	_, err = database.ClearModManagedElsewhere(ctx, "nexusmods", "12345", "skyrim-se", "default")
+	_, err = database.ClearModManagedElsewhere(ctx, "nexusmods", "12345", "skyrim-se")
 	require.NoError(t, err)
 	row, err := database.GetInstalledMod(ctx, "nexusmods", "12345", "skyrim-se", "default")
 	require.NoError(t, err)
@@ -117,7 +118,7 @@ func TestModManagedElsewhere_UninstallDropsTheSetAsideRecords(t *testing.T) {
 	ctx := context.Background()
 
 	require.NoError(t, database.SaveDeployedFile(ctx, "skyrim-se", "default", "a.esp", "nexusmods", "12345"))
-	_, err = database.SetModManagedElsewhere(ctx, "nexusmods", "12345", "skyrim-se", "default", "x")
+	_, _, err = database.SetModManagedElsewhere(ctx, "nexusmods", "12345", "skyrim-se", "x")
 	require.NoError(t, err)
 	require.NoError(t, database.DeleteInstalledMod(ctx, "nexusmods", "12345", "skyrim-se", "default"))
 	held, err := database.ManagedElsewherePaths(ctx, "skyrim-se", "default", "nexusmods", "12345")
@@ -130,8 +131,107 @@ func TestModManagedElsewhere_MissingRow(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, database.Close()) })
 	ctx := context.Background()
-	_, err = database.SetModManagedElsewhere(ctx, "s", "m", "g", "p", "")
+	_, _, err = database.SetModManagedElsewhere(ctx, "s", "m", "g", "")
 	assert.ErrorIs(t, err, domain.ErrModNotFound)
-	_, err = database.ClearModManagedElsewhere(ctx, "s", "m", "g", "p")
+	_, err = database.ClearModManagedElsewhere(ctx, "s", "m", "g")
 	assert.ErrorIs(t, err, domain.ErrModNotFound)
+}
+
+// The state is per game (#684 review): the deployed files are shared by
+// every profile, so setting and clearing it acts on each profile's row.
+func TestModManagedElsewhere_ActsOnEveryProfileOfTheGame(t *testing.T) {
+	database, err := db.New(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, database.Close()) })
+	installTestMod(t, database)
+	ctx := context.Background()
+	const game, src, id = "skyrim-se", "nexusmods", "12345"
+	other := &domain.InstalledMod{
+		Mod:         domain.Mod{ID: id, SourceID: src, Name: "Test Mod", Version: "1.0.0", GameID: game},
+		ProfileName: "survival", UpdatePolicy: domain.UpdateNotify,
+	}
+	require.NoError(t, database.SaveInstalledMod(ctx, other))
+	elsewhere := &domain.InstalledMod{
+		Mod:         domain.Mod{ID: id, SourceID: src, Name: "Test Mod", Version: "1.0.0", GameID: "fallout4"},
+		ProfileName: "default", UpdatePolicy: domain.UpdateNotify,
+	}
+	require.NoError(t, database.SaveInstalledMod(ctx, elsewhere))
+	require.NoError(t, database.SaveDeployedFile(ctx, game, "default", "a.esp", src, id))
+
+	_, profiles, err := database.SetModManagedElsewhere(ctx, src, id, game, "Wabbajack")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"default", "survival"}, profiles)
+	for _, p := range profiles {
+		row, err := database.GetInstalledMod(ctx, src, id, game, p)
+		require.NoError(t, err)
+		assert.True(t, row.ManagedElsewhere, p)
+		assert.Equal(t, "Wabbajack", row.ManagedBy, p)
+	}
+	row, err := database.GetInstalledMod(ctx, src, id, "fallout4", "default")
+	require.NoError(t, err)
+	assert.False(t, row.ManagedElsewhere, "another game's row is its own")
+
+	managed, err := database.ManagedElsewhereRow(ctx, src, id, game)
+	require.NoError(t, err)
+	require.NotNil(t, managed)
+	assert.Equal(t, "default", managed.ProfileName)
+	paths, err := database.ManagedElsewherePathsInGame(ctx, game, src, id)
+	require.NoError(t, err)
+	assert.Equal(t, []domain.DeployPath{domain.ModPathFile("a.esp")}, paths)
+
+	// A third profile's copy of the managed row gets the held records.
+	third := *other
+	third.ProfileName, third.ManagedElsewhere, third.ManagedBy = "third", true, "Wabbajack"
+	require.NoError(t, database.SaveManagedElsewhereCopy(ctx, &third))
+	held, err := database.ManagedElsewherePaths(ctx, game, "third", src, id)
+	require.NoError(t, err)
+	assert.Equal(t, []domain.DeployPath{domain.ModPathFile("a.esp")}, held)
+	row, err = database.GetInstalledMod(ctx, src, id, game, "third")
+	require.NoError(t, err)
+	assert.True(t, row.ManagedElsewhere)
+	assert.True(t, row.External)
+
+	_, err = database.ClearModManagedElsewhere(ctx, src, id, game)
+	require.NoError(t, err)
+	for _, p := range append(profiles, "third") {
+		row, err := database.GetInstalledMod(ctx, src, id, game, p)
+		require.NoError(t, err)
+		assert.False(t, row.ManagedElsewhere, p)
+		// A row is deployed again only where a record of it came back:
+		// survival never had one.
+		assert.Equal(t, p != "survival", row.Deployed, p)
+	}
+	managed, err = database.ManagedElsewhereRow(ctx, src, id, game)
+	require.NoError(t, err)
+	assert.Nil(t, managed)
+}
+
+// Two managed mods that once deployed the same path both keep their
+// record of it (#684 review): neither silently takes the other's.
+func TestModManagedElsewhere_TwoModsShareAPath(t *testing.T) {
+	database, err := db.New(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, database.Close()) })
+	ctx := context.Background()
+	for _, id := range []string{"a", "b"} {
+		mod := &domain.InstalledMod{
+			Mod:         domain.Mod{ID: id, SourceID: "s", Name: id, Version: "1", GameID: "g"},
+			ProfileName: "p", UpdatePolicy: domain.UpdateNotify, ManagedElsewhere: true, ManagedBy: "x",
+		}
+		require.NoError(t, database.SaveManagedElsewhereMod(ctx, mod, "/mods", []domain.DeployPath{domain.ModPathFile("shared.txt")}))
+	}
+	for _, id := range []string{"a", "b"} {
+		held, err := database.ManagedElsewherePaths(ctx, "g", "p", "s", id)
+		require.NoError(t, err)
+		assert.Equal(t, []domain.DeployPath{domain.ModPathFile("shared.txt")}, held, id)
+		row, err := database.GetInstalledMod(ctx, "s", id, "g", "p")
+		require.NoError(t, err)
+		assert.True(t, row.ManagedElsewhere)
+		assert.True(t, row.External)
+		assert.Equal(t, "x", row.ManagedBy)
+	}
+	owner, err := database.ManagedElsewhereFileOwner(ctx, "g", "p", domain.ModPathFile("shared.txt"))
+	require.NoError(t, err)
+	require.NotNil(t, owner)
+	assert.Equal(t, "a", owner.ModID)
 }

@@ -537,8 +537,17 @@ func recordedModsByKey(doc *Snapshot) map[string]domain.InstalledMod {
 // answer there would have lmm download and deploy a second copy of
 // something Steam already loads, which is exactly what
 // CheckExternalInstallExclusivity exists to prevent.
+//
+// A mod another program managed when the snapshot was taken (#684) is the
+// exception: that state is the user's choice, not a fact Steam reports, so
+// a live row the user has since turned it off on wins (#684 review) - the
+// mod is an ordinary one again, and the restore puts it back as one rather
+// than leaving it purged.
 func externalRecord(recorded, installed map[string]domain.InstalledMod, key string) (domain.InstalledMod, bool) {
 	if im, ok := recorded[key]; ok && im.External {
+		if live, ok := installed[key]; ok && im.ManagedElsewhere && !live.External {
+			return domain.InstalledMod{}, false
+		}
 		return im, true
 	}
 	if im, ok := installed[key]; ok && im.External {

@@ -437,6 +437,16 @@ func (s *Service) PlanImportArchive(ctx context.Context, game *domain.Game, prof
 		plan.EntryPreExists = gameCache.Exists(entry)
 	}
 
+	// #684 review B3: an archive imported under a mod another program
+	// manages - or a Steam Workshop item - would deploy over that
+	// program's files. Both the identity asked for and the one enrichment
+	// settled on are checked.
+	for _, id := range [][2]string{{ident.sourceID, ident.modID}, {plan.Mod.SourceID, plan.Mod.ID}} {
+		if err := s.checkExternalExclusivity(ctx, "import", game.ID, profileName, id[0], id[1]); err != nil {
+			return nil, err
+		}
+	}
+
 	// Conflicts come from the plan's own path list, not from a cache entry
 	// that does not exist yet - the Installer.GetConflicts twin that takes
 	// paths (#314). The linker is irrelevant to a conflict question, so the
@@ -677,6 +687,12 @@ func (s *Service) ApplyImportArchive(ctx context.Context, game *domain.Game, pro
 
 	if err := s.requireActiveProfile(ctx, game.ID, profileName, VerbImportArchive); err != nil {
 		return &ImportArchiveResult{}, err
+	}
+	// #684 review B3: handed to another program since the plan.
+	if plan != nil {
+		if err := s.checkExternalExclusivity(ctx, "import", game.ID, profileName, plan.Mod.SourceID, plan.Mod.ID); err != nil {
+			return &ImportArchiveResult{}, err
+		}
 	}
 	if err := s.checkPlanFresh(ctx, game.ID, profileName, plan.snapshot); err != nil {
 		return &ImportArchiveResult{}, err

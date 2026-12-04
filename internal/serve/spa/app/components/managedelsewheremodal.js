@@ -86,7 +86,8 @@ export function ManagedElsewhereModal({ modal, actions }) {
         launcher. lmm keeps tracking and showing it, and leaves its files alone:
         deploys, profile switches and purges never write or remove them, update
         checks skip it, and verify only checks that its files are there.
-        Conflict detection still knows its paths.
+        Conflict detection still knows its paths. It applies to every profile of
+        this game, since they all share the game folder.
       </p>
       <form id="managed-elsewhere-form" class="form-section" onSubmit=${submit}>
         <label class="form-field">

@@ -436,6 +436,14 @@ func (s *Service) planProfileSwitchSettled(ctx context.Context, game *domain.Gam
 		if installed && (im.External || row.External) {
 			continue
 		}
+		// #684 review: a mod another program manages is so for the whole
+		// game, whichever profile's row says it - a target that lists it
+		// without a row of its own (or with only the outgoing profile's
+		// ordinary one beside it) must not install or enable it over that
+		// program's files.
+		if managed, _ := s.db.ManagedElsewhereRow(ctx, ref.SourceID, ref.ModID, game.ID); managed != nil {
+			continue
+		}
 		if ref.Disabled {
 			// #431: the document says this mod is in the profile but off,
 			// so the switch neither installs nor enables it. The one thing

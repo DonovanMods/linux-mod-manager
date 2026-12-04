@@ -111,7 +111,14 @@ func (d *DB) SaveInstalledMod(ctx context.Context, mod *domain.InstalledMod) err
 		return fmt.Errorf("starting transaction: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // rollback after commit is a no-op
+	if err := d.saveInstalledModTx(ctx, tx, mod); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+// saveInstalledModTx is SaveInstalledMod inside the caller's transaction.
+func (d *DB) saveInstalledModTx(ctx context.Context, tx *sql.Tx, mod *domain.InstalledMod) error {
 	var prevVersion *string
 	if mod.PreviousVersion != "" {
 		prevVersion = &mod.PreviousVersion
@@ -167,11 +174,7 @@ func (d *DB) SaveInstalledMod(ctx context.Context, mod *domain.InstalledMod) err
 	}
 
 	// Replace file IDs within the same transaction
-	if err := replaceModFileIDsTx(ctx, tx, mod.SourceID, mod.ID, mod.GameID, mod.ProfileName, mod.FileIDs); err != nil {
-		return err
-	}
-
-	return tx.Commit()
+	return replaceModFileIDsTx(ctx, tx, mod.SourceID, mod.ID, mod.GameID, mod.ProfileName, mod.FileIDs)
 }
 
 // RelinkInstalledMod moves one installed identity and its deployment ledger in

@@ -647,6 +647,12 @@ func (r *verifyRun) repairSiblingProfiles(ctx context.Context, mod *domain.Insta
 			}
 			continue
 		}
+		// #684 review B4: a sibling whose files lmm does not own - a Steam
+		// Workshop item, a mod another program manages - is not lmm's to
+		// re-version, nor to relink over that agent's files.
+		if sibling.External {
+			continue
+		}
 		// #614: a sibling with another tree of the version lives in a
 		// directory the rename did not move - it is not this entry's.
 		if sibling.Version != recorded || sibling.Variant != mod.Variant {

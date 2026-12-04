@@ -216,6 +216,10 @@ type ProfileApplyInstall struct {
 	// CuratorMixed; Files is already the healed selection.
 	heal  *StoredFilesHeal
 	mixed []MixedVersion
+	// managed is the row an External entry copies when it is a mod another
+	// program manages (#684): the copy keeps that state and the paths its
+	// files hold, so it is the other program's here too.
+	managed *domain.InstalledMod
 }
 
 // profileApplyFailure builds the InstalledRef ApplyProfileApply records for
@@ -634,6 +638,10 @@ func (s *Service) diffProfileApply(ctx context.Context, pm *ProfileManager, game
 			mod.GameID = game.ID
 			entry.External = true
 			entry.ExternalPath = row.ExternalPath
+			if row.ManagedElsewhere {
+				managed := row
+				entry.managed = &managed
+			}
 			entry.Mod = &mod
 			entry.Version = mod.Version
 			// #365: stamp the ref's own display facts, so no renderer has
@@ -813,9 +821,9 @@ func (s *Service) externalRowsElsewhere(ctx context.Context, pm *ProfileManager,
 		}
 		mods, _ := s.GetInstalledMods(ctx, gameID, p.Name)
 		for _, im := range mods {
-			// #684: a managed-elsewhere row is one profile's choice, not a
-			// game-global Steam item to copy.
-			if !im.SourceExternal() {
+			// #684: a mod another program manages is so for the whole
+			// game, like a Steam item: copied, never fetched.
+			if !im.External {
 				continue
 			}
 			key := domain.ModKey(im.SourceID, im.ID)
@@ -1108,6 +1116,25 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 			mod := entry.Mod
 			scope.ModName = mod.Name
 
+			if entry.External && entry.managed != nil {
+				// #684: another program manages the files, for the whole
+				// game; this profile's copy says so too, with the paths
+				// its files hold. Nothing is downloaded or deployed.
+				msgs, err := s.copyRowToProfile(ctx, game, *entry.managed, plan.Profile, rowCopy{enabled: true, deployed: true, carrySettings: true})
+				if err != nil {
+					fail(fmt.Sprintf("save failed: %v", err))
+					continue
+				}
+				for _, msg := range msgs {
+					result.Notes = append(result.Notes, "Warning: "+msg)
+				}
+				copied := *entry.managed
+				copied.ProfileName = plan.Profile
+				result.Installed++
+				result.Outcomes = append(result.Outcomes, outcomeOf(&copied, ProfileApplyInstalled))
+				emit(ModEvent{Scope: scope, Phase: SwitchInstalled})
+				continue
+			}
 			if entry.External {
 				// #371/#269: Steam owns the files; this profile only needs
 				// the same tracking row. Nothing is downloaded and nothing

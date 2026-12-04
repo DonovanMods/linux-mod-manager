@@ -222,9 +222,22 @@ func externalKeys(mods []domain.InstalledMod) map[string]bool {
 // source read, so the ruled wording is what the user sees rather than
 // whatever a Tier-1 workshop source says about files it cannot serve.
 func (s *Service) CheckExternalInstallExclusivity(ctx context.Context, gameID, profileName, sourceID, modID string) error {
+	return s.checkExternalExclusivity(ctx, "install", gameID, profileName, sourceID, modID)
+}
+
+// checkExternalExclusivity is CheckExternalInstallExclusivity for the flow
+// op names (an install, an archive import). A mod managed by another
+// program (#684) is refused in every profile of its game, not only the
+// one whose row says so: its files are the game directory's, which every
+// profile shares (#684 review).
+func (s *Service) checkExternalExclusivity(ctx context.Context, op, gameID, profileName, sourceID, modID string) error {
 	mod, err := s.GetInstalledMod(ctx, sourceID, modID, gameID, profileName)
-	if err != nil {
-		return nil
+	if err != nil || !mod.External {
+		if managed, merr := s.db.ManagedElsewhereRow(ctx, sourceID, modID, gameID); merr == nil && managed != nil {
+			mod = managed
+		} else if err != nil {
+			return nil
+		}
 	}
 	// #428: the ruled wording, then which item and the exact command that
 	// stops the tracking - the reader should not have to work out either.
@@ -232,7 +245,7 @@ func (s *Service) CheckExternalInstallExclusivity(ctx context.Context, gameID, p
 	// profile, which need not be the one this install targets.
 	reason := fmt.Sprintf("%s (`lmm uninstall %s --source %s --game %s --profile %s`)",
 		ReasonExternalAlreadyTracked, modID, sourceID, gameID, mod.ProfileName)
-	return refuseExternal("install", mod, reason)
+	return refuseExternal(op, mod, reason)
 }
 
 // countManagedElsewhere reports how many of mods are managed by another

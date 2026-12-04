@@ -28,6 +28,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -770,16 +771,21 @@ func (s *Service) adoptScannedMod(ctx context.Context, game *domain.Game, r Scan
 		AdoptedInPlace: true, // #516: lmm never downloaded it; verify reads this
 		FileIDs:        fileIDs,
 	}
-	if err := s.saveInstalledMod(ctx, installedMod); err != nil {
-		return fmt.Errorf("saving to database: %w", err)
-	}
 	if managedBy != nil {
-		if _, err := s.db.SetModManagedElsewhere(ctx, r.Mod.SourceID, r.Mod.ID, game.ID, profileName, *managedBy); err != nil {
-			return fmt.Errorf("marking it managed by another program: %w", err)
+		// #684: the row, its state and where its files are land in one
+		// transaction (Ruling 16) - a cancelled adopt never leaves a row
+		// lmm would treat as its own.
+		installedMod.ManagedElsewhere, installedMod.ManagedBy, installedMod.External = true, *managedBy, true
+		paths, err := adoptedFilePaths(game.ModPath, r.FileName)
+		if err != nil {
+			return fmt.Errorf("listing its files: %w", err)
 		}
-		if err := s.db.RecordManagedElsewhereFile(ctx, game.ID, profileName, r.Mod.SourceID, r.Mod.ID, game.ModPath, domain.ModPathFile(r.FileName)); err != nil {
-			return fmt.Errorf("recording where it is: %w", err)
+		if err := s.db.SaveManagedElsewhereMod(ctx, installedMod, game.ModPath, paths); err != nil {
+			return fmt.Errorf("saving to database: %w", err)
 		}
+		s.supersedePendingProfileBackfill(ctx, game.ID, profileName, r.Mod.SourceID, r.Mod.ID)
+	} else if err := s.saveInstalledMod(ctx, installedMod); err != nil {
+		return fmt.Errorf("saving to database: %w", err)
 	}
 	s.noteSourceClassification(ctx, game.ID, r.Mod) // #543
 	// #514: a copy-mode adoption cached the scanned file's own bytes, so its
@@ -827,4 +833,52 @@ func (s *Service) adoptScannedMod(ctx context.Context, game *domain.Game, r Scan
 	}
 
 	return nil
+}
+
+// maxAdoptedFilePaths caps how many files an adopt records for a mod
+// handed to another program: they serve conflict detection and verify's
+// presence check, and a folder past the cap is recorded by name.
+const maxAdoptedFilePaths = 10000
+
+// adoptedFilePaths is where a scanned mod handed to another program (#684)
+// has its files under modPath: each regular file under the scanned entry
+// name, sorted - what conflict detection compares with another mod's
+// files - or the entry itself when it is a file, a link, or a folder past
+// maxAdoptedFilePaths files. Nothing is followed out of the folder.
+func adoptedFilePaths(modPath, name string) ([]domain.DeployPath, error) {
+	top := filepath.Join(modPath, name)
+	info, err := os.Lstat(top)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return []domain.DeployPath{domain.ModPathFile(name)}, nil
+	}
+	var paths []domain.DeployPath
+	errTooMany := errors.New("too many files")
+	err = filepath.WalkDir(top, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if len(paths) == maxAdoptedFilePaths {
+			return errTooMany
+		}
+		rel, err := filepath.Rel(modPath, p)
+		if err != nil {
+			return err
+		}
+		paths = append(paths, domain.ModPathFile(filepath.ToSlash(rel)))
+		return nil
+	})
+	if errors.Is(err, errTooMany) || (err == nil && len(paths) == 0) {
+		return []domain.DeployPath{domain.ModPathFile(name)}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(paths, domain.CompareDeployPaths)
+	return paths, nil
 }

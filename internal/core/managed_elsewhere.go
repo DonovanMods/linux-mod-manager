@@ -23,8 +23,16 @@
 // (domain.InstalledMod.ManagedBy). So the Steam-only behaviour keys on
 // domain.InstalledMod.SourceExternal, and this kind:
 //
-//   - is set and cleared by the user, per profile, on a mod from any
-//     source (SetModManagedElsewhere / ClearModManagedElsewhere);
+//   - is set and cleared by the user on a mod from any source
+//     (SetModManagedElsewhere / ClearModManagedElsewhere), for the whole
+//     game: the mod's files are the game directory's, which every profile
+//     shares, so every profile's row of it carries the state, a row copied
+//     into another profile (a switch, an apply, an import, a duplicate)
+//     keeps it, and no profile's switch or apply installs, deploys or
+//     removes the mod while it lasts (#684 review);
+//   - keeps its entries in the game's list files (Plugins.txt,
+//     modlist.txt, modsettings.lsx) as entries lmm did not add, so a sync
+//     or a purge leaves them where they are (handListEntriesOver);
 //   - is never sent to its source's update check (UpdateCheckable): lmm's
 //     recorded version stops being what is on disk the moment the other
 //     program updates it, so any offer would be a permanent false
@@ -63,11 +71,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 )
 
@@ -213,10 +223,11 @@ func cleanManagedBy(by string) (string, error) {
 	return by, nil
 }
 
-// SetModManagedElsewhere hands sourceID/modID in profileName to another
-// program (#684): from now on lmm tracks and shows the mod but never
-// writes, removes or takes over its files, does not check it for updates,
-// and verifies only that its files are there. by is the user's note
+// SetModManagedElsewhere hands sourceID/modID to another program (#684),
+// in every profile of gameID - profileName names the row the user acted
+// on, and the state is the game's. From now on lmm tracks and shows the
+// mod but never writes, removes or takes over its files, does not check
+// it for updates, and verifies only that its files are there. by is the user's note
 // naming the program; it may be empty. Setting it again changes only the
 // note.
 //
@@ -224,7 +235,9 @@ func cleanManagedBy(by string) (string, error) {
 // are set aside (not deleted), so conflict detection keeps its paths and
 // ClearModManagedElsewhere can put them back. The row becomes enabled and
 // deployed - the other program keeps its files where the game reads them -
-// and the profile's off marker, if any, is cleared to match.
+// and each profile's off marker, if any, is cleared to match. The mod's
+// list-file entries become ones lmm did not add (handListEntriesOver), and
+// the lists are synced for the live profile.
 //
 // A Steam Workshop item is refused with an ExternalModError
 // (ReasonSourceExternalNotHandable): Steam already manages it.
@@ -249,14 +262,17 @@ func (s *Service) SetModManagedElsewhere(ctx context.Context, sourceID, modID, g
 	if row.SourceID == domain.SourceMerged {
 		return nil, fmt.Errorf("%s: %w", modID, ErrMergedArtifactNotHandable)
 	}
-	moved, err := s.db.SetModManagedElsewhere(ctx, sourceID, modID, gameID, profileName, by)
+	moved, profiles, err := s.db.SetModManagedElsewhere(ctx, sourceID, modID, gameID, by)
 	if err != nil {
 		return nil, err
 	}
 	result := &ManagedElsewhereResult{FilesSetAside: moved}
-	if msg := s.recordProfileDisabled(ctx, gameID, profileName, sourceID, modID, false); msg != "" {
-		result.Notes = append(result.Notes, msg)
+	for _, p := range profiles {
+		if msg := s.recordProfileDisabled(ctx, gameID, p, sourceID, modID, false); msg != "" {
+			result.Notes = append(result.Notes, msg)
+		}
 	}
+	result.Notes = append(result.Notes, s.handListEntriesOver(ctx, gameID, sourceID, modID)...)
 	settings, err := s.modSettingResult(ctx, sourceID, modID, gameID, profileName)
 	if err != nil {
 		return nil, err
@@ -275,13 +291,16 @@ var ErrMergedArtifactNotHandable = errors.New("lmm's own merged artifact is not 
 var ErrNotManagedElsewhere = errors.New("this mod is not managed by another program")
 
 // ClearModManagedElsewhere turns #684's state off for sourceID/modID in
-// profileName: the mod is an ordinary lmm-managed mod again. Nothing on
+// every profile of gameID (profileName names the row the user acted on):
+// the mod is an ordinary lmm-managed mod again. Nothing on
 // disk changes. Its set-aside deployed-file records return to the ledger
 // (FilesReturned), so lmm claims those paths again; whatever the other
 // program put there is judged by #466/#483's rules on the next deploy or
 // verify - a file that is no longer lmm's is the user's, kept and never
 // overwritten, until the user restores lmm's copy (#683's restore). A mod
-// lmm had never deployed comes back not deployed, for `lmm deploy`.
+// lmm had never deployed comes back not deployed, for `lmm deploy`. The
+// game's lists are synced for the live profile, which takes the mod's
+// entries back as lmm's the ordinary way.
 //
 // A mod that is not managed elsewhere is ErrNotManagedElsewhere.
 func (s *Service) ClearModManagedElsewhere(ctx context.Context, sourceID, modID, gameID, profileName string) (*ManagedElsewhereResult, error) {
@@ -298,10 +317,13 @@ func (s *Service) ClearModManagedElsewhere(ctx context.Context, sourceID, modID,
 	if !row.ManagedElsewhere {
 		return nil, ErrNotManagedElsewhere
 	}
-	restored, err := s.db.ClearModManagedElsewhere(ctx, sourceID, modID, gameID, profileName)
+	restored, err := s.db.ClearModManagedElsewhere(ctx, sourceID, modID, gameID)
 	if err != nil {
 		return nil, err
 	}
+	// The mod's plugin, archive or pak is lmm's again: the next sync takes
+	// its list entry back the ordinary way.
+	notes := s.resyncLists(ctx, gameID)
 	// #683 seam: restoring lmm's copy of the files the other program
 	// replaced is #683's restore Plan/Apply, which the user runs (it
 	// overwrites files lmm now judges theirs, so it needs its own
@@ -310,16 +332,15 @@ func (s *Service) ClearModManagedElsewhere(ctx context.Context, sourceID, modID,
 	if err != nil {
 		return nil, err
 	}
-	return &ManagedElsewhereResult{ModSettingResult: *settings, FilesReturned: restored}, nil
+	return &ManagedElsewhereResult{ModSettingResult: *settings, FilesReturned: restored, Notes: notes}, nil
 }
 
-// managedElsewhereTops is where a managed-elsewhere mod's files start in
-// the game: the distinct first path components of the paths lmm knows for
-// it - its set-aside deployed-file records, else its cached copy's
-// deployable files - each under its own root, sorted. A prefix path is
-// left out when the game's prefix is not resolved. Empty when lmm knows
-// none.
-func (s *Service) managedElsewhereTops(ctx context.Context, game *domain.Game, mod *domain.InstalledMod) ([]domain.DeployPath, error) {
+// managedElsewhereKnownPaths is where lmm last knew a managed-elsewhere
+// mod's files to be: its set-aside deployed-file records (or, for a mod
+// adopted that way, the files found under it), else its cached copy's
+// deployable files, each under its own root, sorted. A prefix path is left
+// out when the game's prefix is not resolved. Empty when lmm knows none.
+func (s *Service) managedElsewhereKnownPaths(ctx context.Context, game *domain.Game, mod *domain.InstalledMod) ([]domain.DeployPath, error) {
 	paths, err := s.db.ManagedElsewherePaths(ctx, game.ID, mod.ProfileName, mod.SourceID, mod.ID)
 	if err != nil {
 		return nil, err
@@ -337,20 +358,125 @@ func (s *Service) managedElsewhereTops(ctx context.Context, game *domain.Game, m
 			paths = append(paths, f.path)
 		}
 	}
-	seen := make(map[domain.DeployPath]bool)
-	var tops []domain.DeployPath
-	for _, p := range paths {
-		if p.IsPrefix() && game.PrefixRoot == nil {
-			continue
-		}
-		first, _, _ := strings.Cut(filepath.ToSlash(p.Rel), "/")
-		top := domain.DeployPath{Root: p.Root, Rel: first}
-		if first == "" || seen[top] {
-			continue
-		}
-		seen[top] = true
-		tops = append(tops, top)
+	paths = slices.DeleteFunc(paths, func(p domain.DeployPath) bool { return p.IsPrefix() && game.PrefixRoot == nil })
+	slices.SortFunc(paths, domain.CompareDeployPaths)
+	return slices.Compact(paths), nil
+}
+
+// handListEntriesOver hands the mod's entries in the game's list files
+// (#684 review B1/B2) to the other program: its plugin names (Plugins.txt),
+// archive names (Cyberpunk 2077's modlist.txt) and pak modules (Baldur's
+// Gate 3's modsettings.lsx) leave every owned set lmm keeps, so its next
+// sync, and a purge, see them as entries lmm did not add - kept where they
+// are, never taken out as lmm's own whose file it stopped deploying. The
+// game's lists are then synced for its live profile. It returns the
+// advisories to carry as notes.
+func (s *Service) handListEntriesOver(ctx context.Context, gameID, sourceID, modID string) []string {
+	game, err := s.GetGame(gameID)
+	if err != nil {
+		return nil // no game, no lists
 	}
-	slices.SortFunc(tops, domain.CompareDeployPaths)
-	return tops, nil
+	paths, err := s.db.ManagedElsewherePathsInGame(ctx, gameID, sourceID, modID)
+	if err != nil {
+		return []string{fmt.Sprintf("the game's list files were not updated: %v", err)}
+	}
+	held := make(map[string]bool)
+	for _, p := range paths {
+		held[strings.ToLower(path.Base(filepath.ToSlash(p.Rel)))] = true
+	}
+	for _, u := range s.heldPakModules(game, paths) {
+		held[strings.ToLower(u)] = true
+	}
+	var notes []string
+	disown := func(store *prefixOriginals, plugins bool) {
+		if store == nil || len(held) == 0 {
+			return
+		}
+		rows, err := store.list()
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("the game's list files were not updated: %v", err))
+			return
+		}
+		for _, r := range rows {
+			kept := slices.DeleteFunc(slices.Clone(r.Owned), func(o string) bool { return held[strings.ToLower(o)] })
+			if len(kept) == len(r.Owned) {
+				continue
+			}
+			if plugins {
+				err = store.setOwned(r.Prefix, r.User, r.Path, kept)
+			} else {
+				err = store.setOwnedAdded(r.Prefix, r.User, r.Path, kept, r.Added)
+			}
+			if err != nil {
+				notes = append(notes, fmt.Sprintf("%s: lmm still counts the mod's entry as its own: %v", r.Path, err))
+			}
+		}
+	}
+	disown(s.prefixOriginalsFor(gameID), true)
+	disown(s.loadOrderOriginalsFor(gameID), false)
+	return append(notes, s.resyncLists(ctx, gameID)...)
+}
+
+// heldPakModules are the module UUIDs of the paks among paths that a
+// modsettings.lsx load order covers (#646), read from the paks themselves:
+// the list names a module, not its file. A pak lmm cannot read is left
+// out.
+func (s *Service) heldPakModules(game *domain.Game, paths []domain.DeployPath) []string {
+	var out []string
+	for _, spec := range s.loadOrderSpecs(game) {
+		if spec.Format != adapter.FileListModSettings || spec.Dir.Root != adapter.SpecRootUserDir {
+			continue
+		}
+		var names []string
+		for _, p := range paths {
+			if !p.IsPrefix() {
+				continue
+			}
+			dir, name := path.Split(filepath.ToSlash(p.Rel))
+			if strings.EqualFold(strings.TrimSuffix(dir, "/"), spec.Dir.Path) && spec.Covers(name) {
+				names = append(names, name)
+			}
+		}
+		if len(names) == 0 {
+			continue
+		}
+		root := game.PrefixRoot
+		if root == nil {
+			root = s.resolvedPrefixRoot(game)
+		}
+		if root == nil {
+			continue
+		}
+		dir, err := prefixPath{prefix: root.Path, user: root.User, comps: splitRel(spec.Dir.Path)}.open(false)
+		if err != nil {
+			continue
+		}
+		for _, name := range names {
+			mods, err := s.pakModules(dir, name)
+			if err != nil {
+				continue
+			}
+			for _, m := range mods {
+				out = append(out, m.UUID)
+			}
+		}
+		_ = dir.Close()
+	}
+	return out
+}
+
+// resyncLists syncs gameID's list files (plugins, file load orders) for
+// its live profile, as a deploy's choke point does, returning their
+// warnings: after a mod's #684 state changes, its entries' ownership has.
+func (s *Service) resyncLists(ctx context.Context, gameID string) []string {
+	game, err := s.GetGame(gameID)
+	if err != nil {
+		return nil
+	}
+	profile, err := s.liveProfile(ctx, gameID)
+	if err != nil || profile == "" {
+		return nil
+	}
+	warnings := s.syncPluginList(ctx, game, profile).warnings()
+	return append(warnings, loadOrderWarnings(s.syncLoadOrders(ctx, game, profile))...)
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/config"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -291,7 +292,18 @@ func TestManagedElsewhere_VerifyChecksPresenceOnly(t *testing.T) {
 	require.NoError(t, err)
 	assertAppFiles(t, paths)
 
-	require.NoError(t, os.RemoveAll(filepath.Join(game.ModPath, "TSM")))
+	// One of its files gone is still present: an updater removes files a
+	// new version no longer ships.
+	require.NoError(t, os.Remove(paths[0]))
+	report, err = svc.VerifyReport(ctx, game, "default", core.VerifyOptions{Tier: core.VerifyFull, Force: true}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "ok", findingFor(report.Result).Status)
+
+	// #684 review: the files themselves are checked, not the folder they
+	// start with - a folder can stay after the mod is gone (or be one every
+	// mod shares, like a Bethesda game's Data).
+	require.NoError(t, os.Remove(paths[1]))
+	require.DirExists(t, filepath.Join(game.ModPath, "TSM"))
 	report, err = svc.VerifyReport(ctx, game, "default", core.VerifyOptions{Tier: core.VerifyFull, Force: true}, nil)
 	require.NoError(t, err)
 	f = findingFor(report.Result)
@@ -462,4 +474,208 @@ func TestManagedElsewhere_SnapshotRestoreLeavesItAloneAndNamesTheProgram(t *test
 	row, err := svc.GetInstalledMod(ctx, "src", "tsm", game.ID, "default")
 	require.NoError(t, err)
 	assert.True(t, row.ManagedElsewhere)
+}
+
+// #684 review: a snapshot taken while the mod was managed elsewhere,
+// restored after the user cleared the state - the mod's state now is the
+// user's later choice, so the restore treats it as the ordinary mod it is
+// and puts it back, never leaving it purged as if another program had it.
+func TestManagedElsewhere_SnapshotRestoreAfterClearPrefersTheCurrentState(t *testing.T) {
+	svc := newFlowsTestService(t)
+	game := managedTestGame(t)
+	require.NoError(t, svc.SaveGame(context.Background(), game))
+	paths := seedManagedMod(t, svc, game)
+	ctx := context.Background()
+
+	_, err := svc.CreateSnapshot(ctx, game, "default", "while-managed")
+	require.NoError(t, err)
+	_, err = svc.ClearModManagedElsewhere(ctx, "src", "tsm", game.ID, "default")
+	require.NoError(t, err)
+
+	plan, err := svc.PlanSnapshotRestore(ctx, game, "while-managed")
+	require.NoError(t, err)
+	assert.Empty(t, plan.ManagedElsewhere)
+	require.Len(t, plan.Mods, 1)
+	assert.False(t, plan.Mods[0].External, "%+v", plan.Mods[0])
+	assert.True(t, plan.Mods[0].Cached, "%+v", plan.Mods[0])
+
+	_, err = svc.ApplySnapshotRestore(ctx, game, plan, core.SnapshotRestoreOptions{}, nil)
+	require.NoError(t, err)
+	row, err := svc.GetInstalledMod(ctx, "src", "tsm", game.ID, "default")
+	require.NoError(t, err)
+	assert.False(t, row.ManagedElsewhere)
+	assert.True(t, row.Enabled)
+	assert.True(t, row.Deployed, "the restore put it back")
+	assertAppFiles(t, paths) // the other program's files are the user's now, kept (#466)
+}
+
+// #684 review B3: importing an archive under a managed mod's identity
+// would deploy over the other program's files; the plan refuses it, in
+// the program's words, before anything is extracted.
+func TestManagedElsewhere_ImportArchiveRefusesIt(t *testing.T) {
+	svc := newFlowsTestService(t)
+	game := managedTestGame(t)
+	paths := seedManagedMod(t, svc, game)
+	ctx := context.Background()
+
+	archive := createTestZip(t, t.TempDir(), map[string]string{"TSM/Core.lua": "an archive's copy", "TSM/TSM.toc": "## Version: 4.16"})
+	_, err := svc.PlanImportArchive(ctx, game, "default", archive, core.ImportArchiveOptions{SourceID: "src", ModID: "tsm"})
+	assertExternalRefusal(t, err, "import")
+	assert.Contains(t, err.Error(), "already tracked as managed by TSM app")
+	assertAppFiles(t, paths)
+}
+
+// The state is per game (#684 review): the mod's files are the game
+// directory's, which every profile shares, so setting it marks every
+// profile's row, and a switch between two profiles that both list the mod
+// neither deploys, disables nor installs it.
+func TestManagedElsewhere_PerGame_SwitchBetweenProfilesThatListIt(t *testing.T) {
+	svc := newFlowsTestService(t)
+	game := managedTestGame(t)
+	ctx := context.Background()
+	seedNamedInstalledMod(t, svc, game, "src", "tsm", "TradeSkillMaster", "4.15.9", true, map[string][]byte{"TSM/Core.lua": []byte("lmm's copy")})
+	seedProfileWithMod(t, svc, game.ID, "default", "src", "tsm", "4.15.9")
+	plan, err := svc.PlanDeploy(ctx, game, "default", core.DeployOptions{})
+	require.NoError(t, err)
+	_, err = svc.ApplyDeploy(ctx, game, plan, core.DeployOptions{}, nil)
+	require.NoError(t, err)
+	// "other" lists the mod too, with a row of its own (not deployed).
+	seedProfileWithMod(t, svc, game.ID, "other", "src", "tsm", "4.15.9")
+	row, err := svc.GetInstalledMod(ctx, "src", "tsm", game.ID, "default")
+	require.NoError(t, err)
+	row.ProfileName, row.Deployed = "other", false
+	require.NoError(t, svc.SaveInstalledMod(ctx, row))
+
+	core := filepath.Join(game.ModPath, "TSM", "Core.lua")
+	require.NoError(t, os.Remove(core))
+	require.NoError(t, os.WriteFile(core, []byte(appContent), 0o644))
+	_, err = svc.SetModManagedElsewhere(ctx, "src", "tsm", game.ID, "default", "TSM app")
+	require.NoError(t, err)
+
+	other, err := svc.GetInstalledMod(ctx, "src", "tsm", game.ID, "other")
+	require.NoError(t, err)
+	assert.True(t, other.ManagedElsewhere, "every profile's row is marked")
+	assert.Equal(t, "TSM app", other.ManagedBy)
+
+	for _, to := range []string{"other", "default"} {
+		sp, err := svc.PlanProfileSwitch(ctx, game, to)
+		require.NoError(t, err)
+		assert.Empty(t, sp.ToDisable, to)
+		assert.Empty(t, sp.ToEnable, to)
+		assert.Empty(t, sp.ToInstall, to)
+		_, err = svc.ApplyProfileSwitch(ctx, game, sp, nil)
+		require.NoError(t, err)
+		assertAppFiles(t, []string{core})
+	}
+
+	// Clearing it clears every profile's row.
+	_, err = svc.ClearModManagedElsewhere(ctx, "src", "tsm", game.ID, "default")
+	require.NoError(t, err)
+	other, err = svc.GetInstalledMod(ctx, "src", "tsm", game.ID, "other")
+	require.NoError(t, err)
+	assert.False(t, other.ManagedElsewhere)
+	assertAppFiles(t, []string{core})
+}
+
+// A profile that lists a managed mod but has no row of it - one created
+// or imported after the state was set - is not a reason to install it: a
+// switch to it leaves the other program's files alone, and an apply
+// tracks the mod there as the other program's, with where its files are.
+func TestManagedElsewhere_PerGame_ProfileWithoutARow(t *testing.T) {
+	svc := newFlowsTestService(t)
+	game := managedTestGame(t)
+	paths := seedManagedMod(t, svc, game)
+	ctx := context.Background()
+	pm := svc.NewProfileManager()
+	_, err := pm.Create(ctx, game.ID, "plain")
+	require.NoError(t, err)
+	_, err = pm.Create(ctx, game.ID, "lister")
+	require.NoError(t, err)
+	require.NoError(t, pm.UpsertMod(ctx, game.ID, "lister", domain.ModReference{SourceID: "src", ModID: "tsm", Version: "4.15.9"}))
+
+	for _, to := range []string{"plain", "lister"} {
+		sp, err := svc.PlanProfileSwitch(ctx, game, to)
+		require.NoError(t, err)
+		assert.Empty(t, sp.ToInstall, to)
+		assert.Empty(t, sp.ToEnable, to)
+		_, err = svc.ApplyProfileSwitch(ctx, game, sp, nil)
+		require.NoError(t, err)
+		assertAppFiles(t, paths)
+	}
+
+	ap, err := svc.PlanProfileApply(ctx, game, "lister")
+	require.NoError(t, err)
+	_, err = svc.ApplyProfileApply(ctx, game, ap, core.ProfileApplyOptions{}, nil)
+	require.NoError(t, err)
+	assertAppFiles(t, paths)
+	row, err := svc.GetInstalledMod(ctx, "src", "tsm", game.ID, "lister")
+	require.NoError(t, err)
+	assert.True(t, row.ManagedElsewhere, "the copy is the other program's too")
+	assert.Equal(t, "TSM app", row.ManagedBy)
+
+	assertHeldPathsKnown(t, svc, game, "lister")
+}
+
+// assertHeldPathsKnown asserts profile's copy of the managed mod "tsm"
+// knows where its files are: conflict detection there names it as the
+// owner of TSM/Core.lua.
+func assertHeldPathsKnown(t *testing.T, svc *core.Service, game *domain.Game, profile string) {
+	t.Helper()
+	ctx := context.Background()
+	seedNamedInstalledMod(t, svc, game, "src", "patch-"+profile, "TSM Patch", "1.0", true, map[string][]byte{"TSM/Core.lua": []byte("patch")})
+	row, err := svc.GetInstalledMod(ctx, "src", "patch-"+profile, game.ID, "default")
+	require.NoError(t, err)
+	row.ProfileName = profile
+	require.NoError(t, svc.SaveInstalledMod(ctx, row))
+	require.NoError(t, svc.NewProfileManager().UpsertMod(ctx, game.ID, profile, domain.ModReference{SourceID: "src", ModID: "patch-" + profile, Version: "1.0"}))
+	conflicts, err := svc.GetProfileConflicts(ctx, game, profile)
+	require.NoError(t, err)
+	require.Len(t, conflicts, 1, "%+v", conflicts)
+	assert.Equal(t, "TSM/Core.lua", conflicts[0].Path)
+	assert.Equal(t, "src:tsm", conflicts[0].Owner.Key)
+}
+
+// #684 review: a profile import that copies a managed mod's row keeps it
+// the other program's - per game - with where its files are, and never
+// claims an lmm deployment of it.
+func TestManagedElsewhere_PerGame_ProfileImportKeepsItManaged(t *testing.T) {
+	svc := newFlowsTestService(t)
+	game := managedTestGame(t)
+	paths := seedManagedMod(t, svc, game)
+	ctx := context.Background()
+
+	data, err := config.ExportProfile(&domain.Profile{Name: "imported", GameID: game.ID,
+		Mods: []domain.ModReference{{SourceID: "src", ModID: "tsm", Version: "4.15.9", FileIDs: []string{"f1"}}}})
+	require.NoError(t, err)
+	plan, err := svc.PlanImport(ctx, game, data)
+	require.NoError(t, err)
+	_, err = svc.ApplyImport(ctx, game, plan, core.ProfileImportOptions{Install: true}, nil)
+	require.NoError(t, err)
+	assertAppFiles(t, paths)
+
+	row, err := svc.GetInstalledMod(ctx, "src", "tsm", game.ID, "imported")
+	require.NoError(t, err)
+	assert.True(t, row.ManagedElsewhere)
+	assert.Equal(t, "TSM app", row.ManagedBy)
+	assert.True(t, row.External)
+	assertHeldPathsKnown(t, svc, game, "imported")
+}
+
+// #684 review: a duplicated profile's copy of a managed mod is the other
+// program's too, and knows where its files are.
+func TestManagedElsewhere_PerGame_DuplicateCarriesTheHeldPaths(t *testing.T) {
+	svc := newFlowsTestService(t)
+	game := managedTestGame(t)
+	paths := seedManagedMod(t, svc, game)
+	ctx := context.Background()
+	require.NoError(t, svc.SaveGame(ctx, game))
+
+	_, err := svc.DuplicateProfile(ctx, game.ID, "default", "dup")
+	require.NoError(t, err)
+	row, err := svc.GetInstalledMod(ctx, "src", "tsm", game.ID, "dup")
+	require.NoError(t, err)
+	assert.True(t, row.ManagedElsewhere)
+	assert.Equal(t, "TSM app", row.ManagedBy)
+	assertHeldPathsKnown(t, svc, game, "dup")
+	assertAppFiles(t, paths)
 }

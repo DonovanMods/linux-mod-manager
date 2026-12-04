@@ -18,8 +18,14 @@ lmm keeps tracking and showing the mod, and leaves its files alone: deploy,
 profile switch and apply, purge and uninstall never write, remove or take
 them over (uninstall only stops tracking it). 'lmm update' does not check
 it, and 'lmm verify' checks only that its files are there. Conflict
-detection still knows its paths. Enabling, disabling, updating, rolling
-back or relinking it is refused until you turn the state off.
+detection still knows its paths, and its line in the game's plugin or
+load-order list stays as it is. Enabling, disabling, updating, rolling back,
+relinking, installing or importing it is refused until you turn the state
+off.
+
+.PP
+The state is the game's, not one profile's: every profile's copy of the mod
+takes it, since they all share the game folder.
 
 .PP
 --by names the program (free text, shown beside the mod).

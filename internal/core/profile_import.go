@@ -1333,7 +1333,8 @@ func (s *Service) importCachedMod(ctx context.Context, game *domain.Game, profil
 
 	// The shared per-profile mint (#437/#438): a fresh row - this profile's
 	// own update policy and history, not row's - deployed when
-	// installer.Install just succeeded, or when Steam has it.
+	// installer.Install just succeeded, or when Steam or another program
+	// (#684, whose state the copy keeps: it is per game) has it.
 	msgs, err := s.copyRowToProfile(ctx, game, row, profileName, rowCopy{enabled: true, deployed: deploy || row.External, policy: policy})
 	if err != nil {
 		return domain.ModReference{}, nil, fmt.Errorf("save failed: %v", err)

@@ -2555,16 +2555,19 @@ func withoutManagedElsewhere(files []DeployedFile, installed []domain.InstalledM
 }
 
 // managedPresence is externalPresencePass's row for a mod managed by
-// another program (#684): the mod is present when any of its top-level
-// entries - the folders or files its known paths start with - is in the
-// game. Nothing about their content is checked, and no row says a file
-// was replaced: the other program replaces them by design. A missing mod
+// another program (#684): the mod is present when any of the files lmm
+// knows for it (managedElsewhereKnownPaths) is in the game - not merely
+// the folder they start with, which can outlive the mod or be one every
+// mod shares (#684 review) - and not all of them: an updater removes the
+// files a new version no longer ships. Nothing about their content is
+// checked, and no row says a file was replaced: the other program
+// replaces them by design. A missing mod
 // has no --fix; the other program is where it is put back.
 func (r *verifyRun) managedPresence(mod *domain.InstalledMod) error {
 	r.result.ManagedElsewhere++
 	label := mod.ManagedByLabel()
 	row := VerifyFinding{ModID: mod.ID, ModName: mod.Name, SourceID: mod.SourceID, External: true, ManagedElsewhere: true, ManagedBy: label}
-	tops, err := r.svc.managedElsewhereTops(r.ctx, r.game, mod)
+	known, err := r.svc.managedElsewhereKnownPaths(r.ctx, r.game, mod)
 	if err != nil {
 		if cerr := r.ctx.Err(); cerr != nil {
 			return cerr
@@ -2575,14 +2578,14 @@ func (r *verifyRun) managedPresence(mod *domain.InstalledMod) error {
 		r.finding(row, VerifyEvent{})
 		return nil
 	}
-	if len(tops) == 0 {
+	if len(known) == 0 {
 		row.Status = "ok"
 		row.Note = fmt.Sprintf("managed by %s - lmm knows none of its files, so it cannot check they are there", label)
 		r.finding(row, VerifyEvent{})
 		return nil
 	}
-	for _, top := range tops {
-		if _, err := os.Lstat(deployTarget(r.game, top)); err == nil {
+	for _, p := range known {
+		if _, err := os.Lstat(deployTarget(r.game, p)); err == nil {
 			row.Status = "ok"
 			row.Note = fmt.Sprintf("managed by %s - present; %s keeps its files, so lmm checks only that they are there", label, label)
 			r.finding(row, VerifyEvent{})
