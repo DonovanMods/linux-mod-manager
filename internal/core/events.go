@@ -77,6 +77,9 @@ const (
 	// OpCachePrune is `lmm cache prune` - removing old cached versions of
 	// mods (#678). A flow's own prune afterwards keeps the flow's Op.
 	OpCachePrune Op = "cache_prune"
+	// OpModRestore is `lmm mod restore` - ApplyRestoreReplaced putting a
+	// mod's own files back where they were replaced outside lmm (#683).
+	OpModRestore Op = "mod_restore"
 )
 
 // Scope is embedded in every event: which operation, which mod (if any),

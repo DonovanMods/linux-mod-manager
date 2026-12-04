@@ -167,7 +167,7 @@ func TestDeployedIdentity_EveryRemovalKeepsAFileTheUserReplaced(t *testing.T) {
 					messages := path.run(t, f)
 
 					assert.Equal(t, want, readLive(t, f.kPath()), "the user's file survives")
-					assert.True(t, containsLine(messages, "Data/k.esp", "changed after lmm deployed it"),
+					assert.True(t, containsLine(messages, "Data/k.esp", "changed"),
 						"the flow says it kept the file, and why: %q", messages)
 				})
 			}
@@ -235,7 +235,7 @@ func TestDeployedIdentity_AnUnfingerprintedRowIsJudgedByTheCachedCopy(t *testing
 
 			if tc.kept {
 				assert.Equal(t, "edited before v18", readLive(t, f.kPath()))
-				assert.Equal(t, []string{"Data/k.esp was left in place: it differs from the mod's cached copy, and lmm recorded no checksum when it deployed it, so lmm treats it as yours"}, result.Warnings)
+				assert.Equal(t, []string{"Mod k: 1 of its files was replaced or changed outside lmm (by you or another program, such as an addon's own updater), so lmm left it in place: Data/k.esp"}, result.Warnings)
 				return
 			}
 			assert.NoFileExists(t, f.kPath())
@@ -281,7 +281,7 @@ func TestDeployedIdentity_ADeployDoesNotOverwriteAFileTheUserReplaced(t *testing
 				require.NoError(t, err)
 				assert.Equal(t, "USER FILE", readLive(t, f.kPath()))
 				assert.Equal(t, "mod k2", readLive(t, filepath.Join(f.game.ModPath, "Data", "k2.esp")))
-				assert.True(t, containsLine(result.Warnings, "Data/k.esp was not replaced", "delete it, then deploy again"), "%q", result.Warnings)
+				assert.True(t, containsLine(result.Warnings, "Data/k.esp", "kept it", "lmm mod restore k -s local"), "%q", result.Warnings)
 				assert.ElementsMatch(t, []string{"Data/k.esp", "Data/k2.esp"}, f.recorded(t, "default", "k"))
 			}
 
@@ -307,13 +307,13 @@ func TestDeployedIdentity_ADeployWithPurgeDoesNotOverwriteAFileTheUserReplaced(t
 	require.NoError(t, err)
 	assert.Equal(t, "USER FILE", readLive(t, f.kPath()))
 	assert.Equal(t, "mod k2", readLive(t, filepath.Join(f.game.ModPath, "Data", "k2.esp")))
-	assert.True(t, containsLine(result.Warnings, "Data/k.esp was not replaced"), "%q", result.Warnings)
+	assert.True(t, containsLine(result.Warnings, "Data/k.esp", "kept it"), "%q", result.Warnings)
 
 	// And the next deploy still knows it is the user's.
 	result, err = f.svc.DeployProfile(ctx, f.game, "default", core.DeployOptions{}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "USER FILE", readLive(t, f.kPath()))
-	assert.True(t, containsLine(result.Warnings, "Data/k.esp was not replaced"), "%q", result.Warnings)
+	assert.True(t, containsLine(result.Warnings, "Data/k.esp", "kept it"), "%q", result.Warnings)
 }
 
 // TestDeployedIdentity_VerifyReportsAChangedFileAndFixLeavesIt: verify
@@ -332,7 +332,8 @@ func TestDeployedIdentity_VerifyReportsAChangedFileAndFixLeavesIt(t *testing.T) 
 		}
 	}
 	require.NotNil(t, found, "%+v", report.Result.Findings)
-	assert.Equal(t, "Data/k.esp", found.FileID)
+	require.Len(t, found.Paths, 1)
+	assert.Equal(t, "Data/k.esp", found.Paths[0].Path, "#683: grouped per mod, every path listed")
 	assert.Equal(t, "k", found.ModID)
 	assert.False(t, found.Fixable)
 	assert.NotEmpty(t, found.FixableReason)
@@ -366,7 +367,7 @@ func TestDeployedIdentity_ACopiedTimestampDoesNotPassForLmmsFile(t *testing.T) {
 	result, err := f.svc.UninstallMod(ctx, f.game, "default", "local", "k", core.UninstallOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, "USER!", readLive(t, f.kPath()))
-	assert.True(t, containsLine(result.Warnings, "Data/k.esp was left in place"), "%q", result.Warnings)
+	assert.True(t, containsLine(result.Warnings, "Data/k.esp", "left it in place"), "%q", result.Warnings)
 	assert.NoFileExists(t, filepath.Join(f.game.ModPath, "Data", "k2.esp"), "an untouched file still goes")
 }
 

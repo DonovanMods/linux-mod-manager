@@ -27,6 +27,7 @@ import { ErrorDetails } from "./errordetails.js";
 import { planRendererFor } from "./planrenderers.js";
 import { VersionPrompt } from "./plan_update_from_archive.js";
 import { copyReplaces } from "./plan_mod_copy.js";
+import { restoreHasWork } from "./plan_mod_restore.js";
 import { codeSpans } from "../errortext.js";
 
 /**
@@ -99,6 +100,10 @@ export function ConfirmPlanModal({ modal, state, actions }) {
     kind === "collection_update" &&
     status === "ready" &&
     (Boolean(plan?.up_to_date) || (plan?.unsupported?.length ?? 0) > 0);
+  // Issue 683: a restore with no file left to overwrite (each was put
+  // back, or each is skipped) has nothing to start.
+  const emptyRestorePlan =
+    kind === "mod_restore" && status === "ready" && !restoreHasWork(plan);
   // Issue 608: a fill none of whose files matched has nothing to install.
   const emptyFillPlan =
     kind === "profile_fill" &&
@@ -180,7 +185,7 @@ export function ConfirmPlanModal({ modal, state, actions }) {
             type="button"
             class="button button--primary"
             data-action="confirm"
-            disabled=${status !== "ready" || emptyUpdatesPlan || relinkRefused || fromFileRefused || emptyCopyPlan || collectionUpdateBlocked || emptyFillPlan || noInstallFiles || !nameTyped}
+            disabled=${status !== "ready" || emptyUpdatesPlan || relinkRefused || fromFileRefused || emptyCopyPlan || collectionUpdateBlocked || emptyFillPlan || emptyRestorePlan || noInstallFiles || !nameTyped}
             onClick=${actions.confirmPlan}
           >
             ${busy ? "Starting…" : (effectiveConfirmLabel ?? "Confirm")}

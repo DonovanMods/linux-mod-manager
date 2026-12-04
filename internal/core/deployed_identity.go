@@ -202,6 +202,12 @@ type deployedJudge struct {
 	// there is none to compare with (#466 review D10): the proof a record
 	// with no fingerprint can still have.
 	cached func(st db.DeployedFileState, rel domain.DeployPath) string
+	// estimate trusts a regular file whose size and modification time are
+	// what a fingerprint recorded, on a filesystem whose inode change time
+	// cannot be trusted (#683 review), rather than hashing it: a plan's
+	// estimate of what its apply keeps, never a removal's or a restore's
+	// own judgement, which hash.
+	estimate bool
 }
 
 // judge decides whether dst, the deployed path rel of the judge's game,
@@ -277,6 +283,13 @@ func (jd deployedJudge) judge(ctx context.Context, rel domain.DeployPath, dst st
 				return j
 			}
 		}
+	} else if jd.estimate {
+		for _, st := range prints {
+			if st.Fingerprint.Size == info.Size() && st.Fingerprint.MTime == info.ModTime().UnixNano() {
+				j.verdict = deployedOurs
+				return j
+			}
+		}
 	}
 	sum, _, err := hashFile(dst)
 	if err != nil {
@@ -293,10 +306,18 @@ func (jd deployedJudge) judge(ctx context.Context, rel domain.DeployPath, dst st
 			return j
 		}
 	}
-	j.verdict, j.reason = deployedUsers, "its content changed after lmm deployed it"
+	j.verdict, j.reason = deployedUsers, contentChangedNote
 	j.sharesCache = jd.sharesCache(info, states, rel)
 	return j
 }
+
+// The reasons a copy or hard link lmm deployed is no longer its own: its
+// content changed against the fingerprint lmm recorded, or - recorded
+// without one - against the mod's cached copy.
+const (
+	contentChangedNote = "its content changed after lmm deployed it"
+	cacheDiffersNote   = "it differs from the mod's cached copy, and lmm recorded no checksum when it deployed it"
+)
 
 // symlinkReplacementState returns a representative record when mode is not
 // a symlink and every installed row recording the path says it was deployed
@@ -400,7 +421,7 @@ func (jd deployedJudge) judgeUnprinted(j deployedJudgement, info fs.FileInfo, st
 	}
 	if compared && jd.onlyClaimant(states, rel) {
 		j.verdict, j.cacheProof = deployedUsers, true
-		j.reason = "it differs from the mod's cached copy, and lmm recorded no checksum when it deployed it"
+		j.reason = cacheDiffersNote
 		j.sharesCache = jd.sharesCache(info, states, rel)
 		return j
 	}
@@ -530,7 +551,10 @@ var statfsType = func(path string) (int64, error) {
 // vfat and exFAT have none - their "ctime" is the mtime, which a user can
 // set, at a granularity of up to two seconds - and NTFS, FUSE and anything
 // unknown are not trusted either: a file there is always hashed.
-func fsKeepsChangeTime(path string) bool {
+//
+// A variable so a test can stand in for NTFS on a filesystem that keeps
+// one (SetChangeTimeUntrustedForTest).
+var fsKeepsChangeTime = func(path string) bool {
 	typ, err := statfsType(path)
 	return err == nil && changeTimeFilesystems[typ]
 }

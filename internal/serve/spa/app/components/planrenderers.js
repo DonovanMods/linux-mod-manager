@@ -40,6 +40,7 @@ import { ProfileSyncPlanView } from "./plan_profile_sync.js";
 import { RelinkPlanView } from "./plan_mod_relink.js";
 import { CopyModPlanView } from "./plan_mod_copy.js";
 import { FomodReconfigurePlanView } from "./plan_mod_fomod.js";
+import { RestoreReplacedPlanView } from "./plan_mod_restore.js";
 import { SnapshotRestorePlanView } from "./plan_snapshot_restore.js";
 import { CollectionUpdatePlanView } from "./plan_collection_update.js";
 import { ProfileFillPlanView } from "./plan_profile_fill.js";
@@ -82,6 +83,9 @@ const renderers = {
   // issue 615: "Reconfigure installer…" - its questions follow in the
   // installer wizard.
   mod_fomod: FomodReconfigurePlanView,
+  // issue 683: "Restore lmm's files…" on a Health row of files replaced
+  // outside lmm - every file it overwrites, listed.
+  mod_restore: RestoreReplacedPlanView,
   // issue 613: "Update collection…" in the profiles modal.
   collection_update: CollectionUpdatePlanView,
   // issue 608: filling a collection profile's pending mods from the

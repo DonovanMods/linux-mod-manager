@@ -263,6 +263,24 @@ type heldPath struct {
 	path       domain.DeployPath
 	games      []string
 	userReason string
+	// replacement marks a userReason keep of a file lmm recorded deploying
+	// that was replaced or changed outside it (#683): reported grouped per
+	// mod (reportHeld) rather than as a line of its own. changed
+	// is the judgement's (keptReplaced).
+	replacement, changed bool
+}
+
+// reportHeld reports a path a removal of mod left: grouped per mod when it
+// is a replacement (#683), else as removalNote's line.
+func (i *Installer) reportHeld(mod *domain.Mod, h heldPath) {
+	if h.replacement && mod != nil && i.originals != nil {
+		i.originals.noteReplaced(keptReplaced{
+			sourceID: mod.SourceID, modID: mod.ID, name: mod.Name, rel: h.path,
+			changed: h.changed,
+		})
+		return
+	}
+	i.noteHeld(h.removalNote())
 }
 
 // removalNote is what a removal that left h reports.
@@ -477,12 +495,14 @@ func (i *Installer) keepOnRemoval(ctx context.Context, jd deployedJudge, file do
 	switch j.verdict {
 	case deployedUsers:
 		rel := file
-		i.rememberKept(rel, keptFile{record: j.kept, reason: j.reason, sharesCache: j.sharesCache})
+		replacement, changed := isReplacement(j)
+		i.rememberKept(rel, keptFile{record: j.kept, reason: j.reason, sharesCache: j.sharesCache, replacement: replacement})
 		if !j.unchecked && j.recorded && (j.regular || j.kept != nil) {
 			// Its record goes: a later deploy that sets it aside says so.
 			i.markKeptUser(rel)
 		}
-		return removalCheck{keep: true, held: heldPath{path: rel, userReason: j.reason}, keepRecord: j.unchecked}
+		held := heldPath{path: rel, userReason: j.reason, replacement: replacement, changed: changed}
+		return removalCheck{keep: true, held: held, keepRecord: j.unchecked}
 	case deployedUnverified:
 		return removalCheck{unverified: true, legacy: j.legacy}
 	}
@@ -496,6 +516,9 @@ type keptFile struct {
 	record      *db.DeployedFileState
 	reason      string
 	sharesCache bool
+	// replacement: the file was replaced or changed outside lmm (#683),
+	// reported grouped per mod.
+	replacement bool
 }
 
 // rememberKept records that a removal left rel as the user's (keptUser).
@@ -554,11 +577,15 @@ type deployCheck struct {
 // did not make (review D2), or an unrecorded file the originals store
 // cannot preserve because it already holds an earlier original of the
 // path.
-func (i *Installer) keepOnDeploy(ctx context.Context, jd deployedJudge, file domain.DeployPath, dstPath string) deployCheck {
+func (i *Installer) keepOnDeploy(ctx context.Context, jd deployedJudge, file domain.DeployPath, dstPath string, mod *domain.Mod) deployCheck {
 	rel := file
 	if kf, ok := i.keptBefore(rel); ok {
 		if _, err := os.Lstat(dstPath); !errors.Is(err, fs.ErrNotExist) {
-			i.noteHeld(userFileOverwriteNote(rel, kf.reason, kf.sharesCache))
+			if kf.replacement && mod != nil {
+				i.noteReplaced(mod, rel, kf.reason, true)
+			} else {
+				i.noteHeld(userFileOverwriteNote(rel, kf.reason, kf.sharesCache))
+			}
 			return deployCheck{keep: true, restore: kf.record}
 		}
 	}
@@ -575,7 +602,12 @@ func (i *Installer) keepOnDeploy(ctx context.Context, jd deployedJudge, file dom
 		i.noteHeld(uncapturableOverwriteNote(rel, j.reason))
 		return deployCheck{keep: true}
 	case j.recorded:
-		i.noteHeld(userFileOverwriteNote(rel, j.reason, j.sharesCache))
+		if ok, _ := isReplacement(j); ok && mod != nil {
+			// #683: grouped per mod, one line for all of its files.
+			i.noteReplaced(mod, rel, j.reason, true)
+		} else {
+			i.noteHeld(userFileOverwriteNote(rel, j.reason, j.sharesCache))
+		}
 		return deployCheck{keep: true, restore: j.kept}
 	case !j.regular:
 		i.noteHeld(uncapturableOverwriteNote(rel, j.reason))
@@ -854,7 +886,7 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 			continue
 		}
 		// #466: nor the user's.
-		check := i.keepOnDeploy(ctx, i.judgeFor(game, profileName, others, nil), file, dstPath)
+		check := i.keepOnDeploy(ctx, i.judgeFor(game, profileName, others, nil), file, dstPath, mod)
 		if check.keep {
 			i.lastSkipped++
 			if check.restore != nil {
@@ -1114,7 +1146,7 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 		// D5).
 		rc := i.keepOnRemoval(ctx, i.judgeFor(game, profileName, others, &cachedMod{cache: oldCache, game: game, mod: oldMod, method: i.linker.Method()}), file, dstPath)
 		if rc.keep {
-			i.noteHeld(rc.held.removalNote())
+			i.reportHeld(oldMod, rc.held)
 			if rc.keepRecord {
 				keepRecords[file] = true
 			}
@@ -1181,7 +1213,7 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 			continue
 		}
 		// #466: nor the user's.
-		check := i.keepOnDeploy(ctx, newJudge, file, dstPath)
+		check := i.keepOnDeploy(ctx, newJudge, file, dstPath, newMod)
 		if check.keep {
 			if check.restore != nil {
 				kept[file] = check.restore
@@ -1602,7 +1634,7 @@ func (i *Installer) uninstallHandingOff(ctx context.Context, game *domain.Game, 
 func (i *Installer) uninstallReporting(ctx context.Context, game *domain.Game, mod *domain.Mod, profileName string, ho *handOff) error {
 	removed, held, err := i.uninstall(ctx, game, mod, profileName, ho)
 	for _, h := range held {
-		i.noteHeld(h.removalNote())
+		i.reportHeld(mod, h)
 	}
 	// Pruned even on failure: the paths in removed are gone either way, so
 	// the directories they emptied are lmm's to tidy either way.
@@ -1701,7 +1733,7 @@ func (i *Installer) uninstall(ctx context.Context, game *domain.Game, mod *domai
 		// symlink profile's recorded path is the user's replacement of
 		// lmm's link. It stays; its record goes with the others below.
 		if i.keepReplacedLinks && i.linker.Method() == domain.LinkSymlink && !rc.ownCopy && replacedLink(dstPath) {
-			i.noteHeld(fmt.Sprintf("%s was left in place: it is a regular file where lmm deployed a link, so it is yours now", file))
+			i.noteHeld(fmt.Sprintf("%s was left in place: a regular file is where lmm deployed a link, so it was replaced %s", file, replacedOutside))
 			continue
 		}
 

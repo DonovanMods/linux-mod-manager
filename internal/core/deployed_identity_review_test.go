@@ -473,7 +473,7 @@ func TestDeployedIdentity_AHardLinkEditedInPlaceNamesAReinstall(t *testing.T) {
 	require.NoError(t, os.Remove(g.kPath()))
 	require.NoError(t, os.WriteFile(g.kPath(), []byte("USER FILE"), 0o644))
 	result = g.deploy(t, "default", core.DeployOptions{})
-	assert.True(t, containsLine(result.Warnings, "Data/k.esp was not replaced", "delete it, then deploy again"), "%q", result.Warnings)
+	assert.True(t, containsLine(result.Warnings, "Data/k.esp", "kept it", "lmm mod restore k -s local"), "%q", result.Warnings)
 }
 
 func TestDeployedIdentity_AFailedReplacePutsBackTheOldRecordsExactly(t *testing.T) {
@@ -532,7 +532,7 @@ func TestDeployedIdentity_AnImportCountsOnlyTheFilesItWrote(t *testing.T) {
 
 	assert.Equal(t, "USER FILE", readLive(t, f.kPath()))
 	assert.Equal(t, 1, second.Deployed, "only the file it wrote")
-	assert.True(t, containsLine(second.Warnings, "Data/k.esp was not replaced"), "%q", second.Warnings)
+	assert.True(t, containsLine(second.Warnings, "Data/k.esp", "kept it"), "%q", second.Warnings)
 }
 
 // TestDeployedIdentity_ADeployThatSetsAKeptFileAsideSaysSo (#466 review

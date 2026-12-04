@@ -1363,7 +1363,7 @@ func TestService_DeployProfile_PurgePreservesReplacedDirectory(t *testing.T) {
 	assert.Nil(t, found, "a replaced directory is user content, not an undeploy failure")
 	assert.Empty(t, result.Notes)
 	assert.DirExists(t, filepath.Join(deployedPath, "obstruction"))
-	assert.True(t, containsLine(result.Warnings, "plugin.esp", "you replaced lmm's link", "left"), "%q", result.Warnings)
+	assert.True(t, containsLine(result.Warnings, "plugin.esp", "replaced outside lmm", "left"), "%q", result.Warnings)
 }
 
 // TestService_DeployProfile_PurgeBeforeEachSkip_WarningTextExact pins the

@@ -789,6 +789,7 @@ func runSwitch(ctx context.Context, service *core.Service, game *domain.Game, ta
 		printOverrideChanges(plan.Overrides)
 		printHandOffs("", plan.Handoffs)            // #638
 		printStoredFiles("", plan.Heals, nil)       // #662
+		printReplacedFiles("", plan.ReplacedFiles)  // #683
 		printCachePrunePreview("", plan.CachePrune) // #678
 	}
 
@@ -2080,6 +2081,7 @@ func doProfileApply(ctx context.Context, service *core.Service, game *domain.Gam
 		printOverrideChanges(plan.Overrides)
 		printHandOffs("", plan.Handoffs)                    // #638
 		printStoredFiles("", plan.Heals, plan.CuratorMixed) // #662
+		printReplacedFiles("", plan.ReplacedFiles)          // #683
 		printCachePrunePreview("", plan.CachePrune)         // #678
 	}
 

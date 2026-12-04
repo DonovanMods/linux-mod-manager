@@ -66,7 +66,7 @@ func seedSharedOriginal(t *testing.T, svc *core.Service, game *domain.Game, c sh
 func assertNoReplacedLinkClaim(t *testing.T, msgs []string, what string) {
 	t.Helper()
 	for _, m := range msgs {
-		assert.NotContains(t, m, "you replaced lmm's link", "%s: lmm never deployed that path, so the user replaced nothing", what)
+		assert.NotContains(t, m, "replaced outside lmm", "%s: lmm never deployed that path, so the user replaced nothing", what)
 		assert.NotContains(t, m, "was not replaced", "%s: the original is captured, not left in place", what)
 	}
 }
@@ -198,9 +198,9 @@ func TestSharedPathOverAnOriginal_TheUsersReplacementIsStillKept(t *testing.T) {
 				res, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
 				require.NoError(t, err)
 				assert.Equal(t, "the user's own file", readFileString(t, dst), "the user's file is never silently overwritten")
-				want := "its content changed after lmm deployed it"
+				want := "changed outside lmm"
 				if method == domain.LinkSymlink {
-					want = "you replaced lmm's link with your own file"
+					want = "replaced outside lmm"
 				}
 				assert.True(t, anyContains(res.Warnings, want), "the deploy says why it left the file: %q", res.Warnings)
 				require.Len(t, readOriginalsManifest(t, dataDir, game.ID), 1, "the original lmm set aside is still kept")

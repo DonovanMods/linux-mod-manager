@@ -511,6 +511,12 @@ type UpdatePlan struct {
 	// A prediction; the result's CachePruned says what it freed. Absent
 	// when it frees nothing.
 	CachePrune *CachePruneSummary `json:"cache_prune,omitempty"`
+	// ReplacedFiles is the mod's deployed files that were replaced or
+	// changed outside lmm (#683): the update keeps them, so the game will
+	// not get the new version of those files until they are restored
+	// (PlanRestoreReplaced). Additive; absent when there are none, and on a
+	// plan whose update its apply refuses (locked, external).
+	ReplacedFiles []ReplacedFiles `json:"replaced_files,omitempty"`
 	// snapshot is the installed-mod set this plan was computed against
 	// (Ruling 5): ApplyUpdate re-derives it under beginOp and returns
 	// ErrStalePlan when it no longer matches. Unexported and outside the
@@ -653,6 +659,9 @@ func (s *Service) planUpdateFrom(ctx context.Context, game *domain.Game, profile
 		plan.Refusal = lockedRefUnlockOnlyMessage(mod.Mod, profileName, ref)
 	}
 	if !plan.Locked && !plan.External {
+		if plan.ReplacedFiles, err = s.updatesReplaced(ctx, game, profileName, []domain.Update{upd}); err != nil {
+			return nil, err
+		}
 		plan.CachePrune = s.predictCachePrune(ctx, game, []pruneChange{{
 			GameID: game.ID, Profile: profileName, SourceID: mod.SourceID, ModID: mod.ID,
 			Version: upd.NewVersion, Previous: mod.Version,
@@ -816,6 +825,12 @@ type UpdateApplyResult struct {
 	// mod's old cached versions beyond cache.keep_previous_versions.
 	// Absent when it removed nothing.
 	CachePruned *CachePruneSummary `json:"cache_pruned,omitempty"`
+	// ReplacedFiles is each mod whose files the flow kept because they were
+	// replaced or changed outside lmm (#683): the game still has them, not
+	// the mod's own, until they are restored (PlanRestoreReplaced). Its
+	// Warnings carry the same, one line per mod. Additive; absent when
+	// there are none.
+	ReplacedFiles []ReplacedFiles `json:"replaced_files,omitempty"`
 }
 
 // ErrModLocked reports an update apply refused because the profile ref is
@@ -1425,6 +1440,7 @@ func (s *Service) commitUpdate(ctx context.Context, game *domain.Game, profileNa
 	// Review finding 5: an update deploys over whatever is at the path, so
 	// a capture it could not take is reported here, on the same channel.
 	s.takeCaptureWarnings(game.ID, OpUpdate, UpdateWarning, &result.Warnings, emit)
+	result.ReplacedFiles = s.takeReplacedFiles(game.ID)
 
 	// #197 postsmoke fix: also emit UpdateWarning - appending to
 	// result.Warnings alone is not loud enough, since applyUpdate

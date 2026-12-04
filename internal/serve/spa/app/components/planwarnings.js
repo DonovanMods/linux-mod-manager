@@ -57,3 +57,31 @@ export function UnresolvedWarning({ unresolved }) {
     </section>
   `;
 }
+
+/**
+ * ReplacedFilesNotes renders a plan's or result's `replaced_files` (issue
+ * 683, core.ReplacedFiles): for each mod, how many of its files were
+ * replaced outside lmm and that the flow keeps them - core's own sentence,
+ * which names the restore command. "Restore lmm's files" on the Health
+ * card is the web UI's way to that restore. Nothing when there are none.
+ */
+export function ReplacedFilesNotes({ groups, testID = "plan-replaced-files" }) {
+  const list = (groups ?? []).filter(
+    (g) => typeof g?.note === "string" && g.note,
+  );
+  if (list.length === 0) return null;
+  return html`
+    <ul class="plan__warnings" data-testid=${testID}>
+      ${list.map(
+        (g) =>
+          html`<li
+            key=${`${g.source_id}:${g.mod_id}`}
+            class="plan__note plan__note--warn"
+            data-replaced=${`${g.source_id}:${g.mod_id}`}
+          >
+            ${codeSpans(g.note)}
+          </li>`,
+      )}
+    </ul>
+  `;
+}

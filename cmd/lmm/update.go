@@ -1002,6 +1002,7 @@ func applyUpdateBatch(ctx context.Context, service *core.Service, game *domain.G
 
 	if !jsonOutput && attempting > 0 {
 		fmt.Printf("\nApplying %d update(s)...\n", attempting)
+		printReplacedFiles("  ", plan.ReplacedFiles) // #683
 	}
 
 	opts := core.UpdateBatchOptions{Force: updateForce, SkipHooks: noHooks}
@@ -1297,6 +1298,7 @@ func applySingleUpdateFromSource(ctx context.Context, service *core.Service, gam
 
 		if !jsonOutput {
 			fmt.Printf("Updating %s %s → %s...\n", plan.Mod.Name, oldDisplay, newDisplay)
+			printReplacedFiles("  ", plan.ReplacedFiles)  // #683
 			printCachePrunePreview("  ", plan.CachePrune) // #678
 			if plan.Update.Changelog != "" {
 				cl := plan.Changelog
@@ -1338,7 +1340,14 @@ func applySingleUpdateFromSource(ctx context.Context, service *core.Service, gam
 			return emitJSON(result)
 		}
 
-		fmt.Printf("\n%s Updated: %s %s → %s\n", colorGreen("✓"), plan.Mod.Name, oldDisplay, newDisplay)
+		if n := replacedCount(result.ReplacedFiles); n > 0 {
+			// #683: not a plain success - the game still has the files
+			// that were replaced outside lmm, not the new version's.
+			fmt.Printf("\n%s Updated: %s %s → %s, but %d file(s) replaced outside lmm were kept, so the game does not have the new version of them (%s)\n",
+				colorYellow("⚠"), plan.Mod.Name, oldDisplay, newDisplay, n, restoreHint(result.ReplacedFiles))
+		} else {
+			fmt.Printf("\n%s Updated: %s %s → %s\n", colorGreen("✓"), plan.Mod.Name, oldDisplay, newDisplay)
+		}
 		fmt.Println("  Previous version preserved for rollback")
 		return nil
 	}

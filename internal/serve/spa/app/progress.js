@@ -134,6 +134,7 @@ const mutationKindLabels = {
   disable: "Disabling",
   snapshot_restore: "Restoring snapshot",
   mod_copy: "Copying to profile",
+  mod_restore: "Restoring files",
   catalog_relink: "Re-linking",
   cache_prune: "Pruning the cache",
 };
@@ -175,6 +176,7 @@ const jobKindTitles = {
   install: "Install",
   mod_copy: "Copy to profile",
   mod_fomod: "Installer reconfiguration",
+  mod_restore: "Restore files",
   mod_relink: "Mod re-link",
   profile_apply: "Profile apply",
   profile_fill: "Install from downloads",

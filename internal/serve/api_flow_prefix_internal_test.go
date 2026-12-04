@@ -80,7 +80,8 @@ func TestFlowPrefix_DeployHealthAndPurge(t *testing.T) {
 	require.NoError(t, os.WriteFile(pak, []byte("swapped"), 0o644))
 	rec = doAPI(s, http.MethodGet, scoped("/api/v1/health", game)+"&force=1", "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), `"file_id": "`+bg3ModsRel+`/one.pak"`)
+	// #683: one row for the mod, the pak in its "paths" with its root.
+	assert.Contains(t, rec.Body.String(), `"path": "`+bg3ModsRel+`/one.pak"`)
 	assert.Contains(t, rec.Body.String(), `"root": "prefix"`)
 	assert.Contains(t, rec.Body.String(), "<prefix>/"+bg3ModsRel+"/one.pak")
 

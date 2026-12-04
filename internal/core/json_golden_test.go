@@ -187,6 +187,18 @@ func sampleFomodQuestion() core.FomodQuestion {
 	}
 }
 
+// sampleReplacedFiles is one mod's files replaced outside lmm (#683).
+func sampleReplacedFiles() []core.ReplacedFiles {
+	return []core.ReplacedFiles{{
+		SourceID: "curseforge", ModID: "26886", ModName: "TradeSkillMaster",
+		Paths: []core.ReplacedPath{
+			{Path: "Interface/AddOns/TradeSkillMaster/App/API.lua"},
+			{Path: "Interface/AddOns/TradeSkillMaster/TradeSkillMaster.toc"},
+		},
+		Note: "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as an addon's own updater), and will be kept; the game will not get v4.15.11 until they are restored (`lmm mod restore 26886 -s curseforge`)",
+	}}
+}
+
 func TestJSONGoldens(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -793,6 +805,60 @@ func TestJSONGoldens(t *testing.T) {
 		{
 			"switch_plan_heals",
 			core.SwitchPlan{GameID: "skyrim-se", From: "default", To: "hardcore", Heals: sampleHeals()},
+		},
+		// #683: files replaced outside lmm, grouped per mod.
+		{"replaced_path", core.ReplacedPath{Path: "Interface/AddOns/TradeSkillMaster/App/API.lua"}},
+		{"replaced_files", sampleReplacedFiles()[0]},
+		{
+			"verify_finding_replaced",
+			core.VerifyFinding{
+				ModID: "26886", ModName: "TradeSkillMaster", SourceID: "curseforge",
+				Status:        core.VerifyStatusDeployedModified,
+				Note:          "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as an addon's own updater), so lmm leaves them in place: Interface/AddOns/TradeSkillMaster/App/API.lua, Interface/AddOns/TradeSkillMaster/TradeSkillMaster.toc",
+				FixableReason: "--fix never writes over files lmm did not put there - `lmm mod restore 26886 -s curseforge` puts lmm's back, after asking",
+				Paths:         sampleReplacedFiles()[0].Paths,
+				Restorable:    true,
+			},
+		},
+		{"deploy_plan_replaced", core.DeployPlan{Profile: "default", Mods: []core.DeployPlanMod{}, Purge: []string{}, Hooks: []string{}, ReplacedFiles: sampleReplacedFiles()}},
+		{"deploy_result_replaced", core.DeployResult{Deployed: 1, Warnings: []string{sampleReplacedFiles()[0].Note}, ReplacedFiles: sampleReplacedFiles()}},
+		{"update_plan_replaced", core.UpdatePlan{Mod: domain.InstalledMod{Mod: domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", Version: "4.15.9"}}, ReplacedFiles: sampleReplacedFiles()}},
+		{"update_apply_result_replaced", core.UpdateApplyResult{Mod: domain.ModReference{SourceID: "curseforge", ModID: "26886", Version: "4.15.11"}, Name: "TradeSkillMaster", FromVersion: "4.15.9", ToVersion: "4.15.11", Status: core.UpdateUpdated, ReplacedFiles: sampleReplacedFiles()}},
+		{"update_batch_plan_replaced", core.UpdateBatchPlan{GameID: "wow", Profile: "default", Updates: []domain.Update{}, ReplacedFiles: sampleReplacedFiles()}},
+		{"switch_plan_replaced", core.SwitchPlan{GameID: "wow", From: "default", To: "raid", ReplacedFiles: sampleReplacedFiles()}},
+		{"switch_result_replaced", core.SwitchResult{Enabled: 1, ReplacedFiles: sampleReplacedFiles()}},
+		{"profile_apply_plan_replaced", core.ProfileApplyPlan{GameID: "wow", Profile: "default", ReplacedFiles: sampleReplacedFiles()}},
+		{"profile_apply_result_replaced", core.ProfileApplyResult{Enabled: 1, ReplacedFiles: sampleReplacedFiles()}},
+		{
+			"uninstall_plan_kept",
+			core.UninstallPlan{
+				Mod:   domain.InstalledMod{Mod: domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", Version: "4.15.9"}},
+				Files: []string{"Interface/AddOns/TradeSkillMaster/Core.lua"},
+				Hooks: []string{},
+				Kept: []core.PurgeKeptPath{{
+					Path: "Interface/AddOns/TradeSkillMaster/App/API.lua", Reason: core.PurgeKeptUserFile,
+					Note: "lmm's link was replaced outside lmm (by you or another program, such as an addon's own updater)",
+				}},
+			},
+		},
+		{"restore_skipped_path", core.RestoreSkippedPath{ReplacedPath: core.ReplacedPath{Path: "Interface/AddOns/TradeSkillMaster/Locale"}, Reason: "a directory is there now; lmm never removes a directory - move it aside, then restore again"}},
+		{
+			"restore_replaced_plan",
+			core.RestoreReplacedPlan{
+				Profile: "default",
+				Mod:     domain.InstalledMod{Mod: domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", Version: "4.15.11"}, Enabled: true, Deployed: true},
+				Restore: sampleReplacedFiles()[0].Paths,
+				Skipped: []core.RestoreSkippedPath{{ReplacedPath: core.ReplacedPath{Path: "Interface/AddOns/TradeSkillMaster/Locale"}, Reason: "a directory is there now; lmm never removes a directory - move it aside, then restore again"}},
+				Note:    "Restore overwrites 2 files of TradeSkillMaster that were replaced outside lmm (by you or another program, such as an addon's own updater) with the mod's own v4.15.11. What is there now is lost.",
+			},
+		},
+		{
+			"restore_replaced_result",
+			core.RestoreReplacedResult{
+				Mod:      domain.ModReference{SourceID: "curseforge", ModID: "26886", Version: "4.15.11"},
+				Name:     "TradeSkillMaster",
+				Restored: sampleReplacedFiles()[0].Paths,
+			},
 		},
 		{
 			"import_plan_heals",

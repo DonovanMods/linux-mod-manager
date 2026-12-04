@@ -250,6 +250,11 @@ var dialogFixtures = map[string]func(t *testing.T) dialogFixture{
 		f.seedFillProfile(t)
 		return dialogFixture{e2eFixture: f.e2eFixture, files: map[string]string{"ten": f.ten}}
 	},
+	// #683: a mod whose deployed files another program replaced.
+	"replaced": func(t *testing.T) dialogFixture {
+		f, _ := newE2EReplacedFilesFixture(t)
+		return dialogFixture{e2eFixture: f}
+	},
 	// #660: a collection profile with an item of each kind left to finish.
 	"finish": func(t *testing.T) dialogFixture {
 		f := newE2EFillFixture(t)
@@ -506,6 +511,12 @@ var dialogScenarios = []dialogScenario{
 			return chromedp.Tasks{chromedp.Navigate(f.ModPagePath("fake", "bugs")),
 				clickWhenSettled(`[data-action="reconfigure-fomod"]`),
 				planOpen("mod_fomod")}
+		}},
+	{name: "mod_restore", fixture: "replaced", root: `.modal[data-kind="mod_restore"]`,
+		open: func(f dialogFixture) chromedp.Tasks {
+			return chromedp.Tasks{chromedp.Navigate(f.HomePath()),
+				clickWhenSettled(`[data-action="restore-replaced"]`),
+				planOpen("mod_restore")}
 		}},
 	{name: "rollback", fixture: "rollback", root: `.modal[data-kind="rollback"]`,
 		open: func(f dialogFixture) chromedp.Tasks {

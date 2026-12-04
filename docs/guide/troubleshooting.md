@@ -49,6 +49,43 @@ verify also reports that file as missing from the cache, and the same
 repair downloads it again. A mod imported from an archive has to be
 imported again instead.
 
+### Files replaced outside lmm
+
+Sometimes something other than lmm replaces a mod's deployed files: you,
+or another program such as an addon's own updater. lmm never overwrites a
+file it did not put there, so a deploy, an update, a profile switch or
+apply, and **Repair** (`lmm verify --fix`) all leave those files in place,
+and the game keeps them instead of the mod's version. Each of those says
+how many files it keeps, per mod. An uninstall leaves them too, and its
+preview counts only the files it really removes, listing the rest under
+**Kept in place**.
+
+Verify reports them as one line per mod, such as "TradeSkillMaster: 756 of
+its files were replaced outside lmm", with a few of the paths. In the
+terminal, `lmm verify --verbose` or `--json` lists every path.
+
+To take the mod's own files back, choose **Restore lmm's files…** on that
+Health row, or run:
+
+```bash
+lmm mod restore <mod-id> --dry-run
+lmm mod restore <mod-id>
+```
+
+Restore lists every file it will overwrite and asks first; what is there
+now is lost. If one of the listed files changes between that list and your
+answer, it overwrites nothing; run it again to see what is there now. A
+directory standing where a file should be is never removed: restore lists
+it as left as is. Nor does restore write through a folder that is a link
+out of the game's folders (a development copy of an addon linked into
+`AddOns`, say): it lists those files as left as is too. In the game folder
+itself and in a Wine/Proton prefix, where lmm never deploys through a linked
+folder at all, restore leaves any file beneath a linked folder the same way. Restore works on the active profile, whose files the game
+folder holds.
+
+If the other program keeps replacing the files, restoring them only starts
+the race again: turn off that program's own updating for the mod first.
+
 The **Verify** button is in the library toolbar. In the terminal:
 
 ```bash

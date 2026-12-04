@@ -1,0 +1,38 @@
+{
+  "mod": {
+    "id": "26886",
+    "source_id": "curseforge",
+    "name": "TradeSkillMaster",
+    "version": "4.15.9",
+    "author": "",
+    "summary": "",
+    "description": "",
+    "game_id": "",
+    "category": "",
+    "downloads": 0,
+    "picture_url": "",
+    "source_url": "",
+    "files": [],
+    "dependencies": [],
+    "profile_name": "",
+    "update_policy": "notify",
+    "installed_at": "0001-01-01T00:00:00Z",
+    "enabled": false,
+    "deployed": false,
+    "link_method": "symlink",
+    "manual_download": false,
+    "convert_paks": false
+  },
+  "files": [
+    "Interface/AddOns/TradeSkillMaster/Core.lua"
+  ],
+  "keep_cache": false,
+  "hooks": [],
+  "kept": [
+    {
+      "path": "Interface/AddOns/TradeSkillMaster/App/API.lua",
+      "reason": "user_file",
+      "note": "lmm's link was replaced outside lmm (by you or another program, such as an addon's own updater)"
+    }
+  ]
+}

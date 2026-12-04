@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Files replaced outside lmm are one finding per mod, and `lmm mod
+restore` takes them back (#683).** When another program (an addon's own
+  updater, say) replaced 756 of a mod's deployed links, `lmm verify`
+  printed 756 warnings that blamed you and told you to delete each file.
+  It now prints one line per mod, "TradeSkillMaster: 756 of its files were
+  replaced outside lmm (by you or another program, such as an addon's own
+  updater)", with a sample of paths; `--verbose` and `--json` list every
+  path (the row's new `paths`, plus `restorable`). `lmm mod restore
+<mod-id>` (and **Restore lmm's files…** on the web UI's Health row) lists
+  every file it will overwrite with the mod's own, asks first, and writes
+  nothing if any listed file changed since the list, or a file it needs from
+  the cache is gone. It never writes through a folder that links out of
+  the game's folders (an addon's development checkout linked in). `--fix` alone still
+  never overwrites such a file. Deploy, update, profile switch and profile
+  apply now say in the plan, and again in the result, how many files they
+  will keep and that the game will not get the new version of them until
+  they are restored (`replaced_files` on each plan and result), where an
+  update used to report success. An uninstall's or `deploy --purge`'s plan
+  counts only the files Apply removes and lists the rest as kept, where it
+  used to say "would remove 756 files" and then keep them.
 - **The Updates card's notices can be dismissed (#679).** Two lines stayed
   on the Updates card until the next **Check for updates**: "automatic
   downloads are available again" (#627) and an automatic re-link

@@ -249,6 +249,8 @@ func renderUninstallPlan(plan *core.UninstallPlan, profileName string) {
 				fmt.Printf("    - %s\n", f)
 			}
 		}
+		// #683: what the apply leaves, counted by the apply's judgement.
+		printRemovalKept("  ", plan.Kept)
 		printStrandedUninstallHint(plan.Mod.GameID, profileName, plan.Stranded, true)
 		printHandOffs("  ", plan.Handoffs) // #638
 		switch {

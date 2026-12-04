@@ -1199,7 +1199,7 @@ func TestDoVerify_Fix_VersionMismatch_Deployed_PreservesReplacedLinkJSON(t *test
 		}
 		if f.ModID == "mod1" && f.Status == core.VerifyStatusDeployedModified {
 			foundReplacement = true
-			assert.Contains(t, f.Note, "you replaced lmm's link")
+			assert.Contains(t, f.Note, "replaced outside lmm")
 		}
 	}
 	assert.True(t, foundVersion, "expected a mod1 version-check entry in JSON files: %+v", result.Findings)

@@ -59,6 +59,11 @@ type UpdateBatchPlan struct {
 	// cache.keep_previous_versions. A prediction; absent when they free
 	// nothing.
 	CachePrune *CachePruneSummary `json:"cache_prune,omitempty"`
+	// ReplacedFiles is each selected mod whose deployed files were
+	// replaced or changed outside lmm (#683): its update keeps them, so the
+	// game will not get the new version of those files until they are
+	// restored. Additive; absent when there are none.
+	ReplacedFiles []ReplacedFiles `json:"replaced_files,omitempty"`
 	// snapshot is the installed-mod set this plan was computed against
 	// (Ruling 5): ApplyUpdateBatch re-derives it under beginOp and returns
 	// ErrStalePlan when it no longer matches. Unexported and outside the
@@ -268,6 +273,9 @@ func (s *Service) PlanUpdateBatchFrom(ctx context.Context, game *domain.Game, pr
 			}
 		}
 		plan.CachePrune = s.predictBatchPrune(ctx, game, profileName, plan.Updates)
+		if plan.ReplacedFiles, err = s.updatesReplaced(ctx, game, profileName, plan.Updates); err != nil {
+			return nil, err
+		}
 		return plan, nil
 	}
 
@@ -291,7 +299,28 @@ func (s *Service) PlanUpdateBatchFrom(ctx context.Context, game *domain.Game, pr
 		}
 	}
 	plan.CachePrune = s.predictBatchPrune(ctx, game, profileName, plan.Updates)
+	if plan.ReplacedFiles, err = s.updatesReplaced(ctx, game, profileName, plan.Updates); err != nil {
+		return nil, err
+	}
 	return plan, nil
+}
+
+// updatesReplaced is ReplacedFiles for the mods updates move (#683): each
+// one's replaced files, worded with the version the game will not get. A
+// locked or external update is left out - its apply refuses it.
+func (s *Service) updatesReplaced(ctx context.Context, game *domain.Game, profileName string, updates []domain.Update) ([]ReplacedFiles, error) {
+	var mods []domain.InstalledMod
+	to := map[string]string{}
+	for _, upd := range updates {
+		if upd.Locked || upd.InstalledMod.External {
+			continue
+		}
+		mods = append(mods, upd.InstalledMod)
+		to[domain.ModKey(upd.InstalledMod.SourceID, upd.InstalledMod.ID)] = upd.NewVersion
+	}
+	return s.replacedFilesOf(ctx, game, profileName, mods, func(r ReplacedFiles) string {
+		return r.planNote(to[domain.ModKey(r.SourceID, r.ModID)])
+	}, true)
 }
 
 // predictBatchPrune is predictCachePrune over a batch's updates: each

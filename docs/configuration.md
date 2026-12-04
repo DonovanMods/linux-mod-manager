@@ -78,7 +78,11 @@ is and reported ("… was left in place: its content changed after lmm
 deployed it, so lmm treats it as yours"); a purge also stops tracking it.
 A deploy does not write over it either — it says so, and a deploy after
 you delete the file puts the mod's version back. `lmm verify` reports such
-a file as `deployed_modified`, which `--fix` leaves alone.
+a file as `deployed_modified`, which `--fix` leaves alone. Under every
+link method, verify groups the files of one mod replaced or changed outside
+lmm into a single `deployed_modified` row whose `paths` lists each file,
+and `lmm mod restore` puts the mod's own files back after listing them
+(see [Files replaced outside lmm](guide/troubleshooting.md#files-replaced-outside-lmm)).
 
 A file lmm cannot read to compare is kept the same way, and its record is
 kept exactly as it was. A file deployed before checksums were recorded

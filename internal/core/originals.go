@@ -253,6 +253,12 @@ type originalsStore struct {
 	// (Service.beginOp): a value is the fingerprinted record the path was
 	// judged against and why it was kept.
 	kept map[domain.DeployPath]keptFile
+	// replaced is every file the running flow kept since the last drain
+	// because it was replaced or changed outside lmm (#683); a drain
+	// reports them as one line per mod, and keeps the grouping in
+	// lastReplaced for the flow's result (takeReplacedReport).
+	replaced     []keptReplaced
+	lastReplaced replacedReport
 }
 
 // snapshotsDirFor returns a game's snapshot directory,
@@ -297,6 +303,22 @@ func (s *originalsStore) note(msg string) {
 	s.mu.Lock()
 	s.failures = append(s.failures, msg)
 	s.mu.Unlock()
+}
+
+// noteReplaced records k on the running flow's grouped report (#683).
+func (s *originalsStore) noteReplaced(k keptReplaced) {
+	s.mu.Lock()
+	s.replaced = append(s.replaced, k)
+	s.mu.Unlock()
+}
+
+// takeReplacedReport is the grouping the last drain reported, cleared.
+func (s *originalsStore) takeReplacedReport() replacedReport {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.lastReplaced
+	s.lastReplaced = replacedReport{}
+	return out
 }
 
 // rememberKept records that a removal left rel as the user's (#466).
@@ -401,6 +423,7 @@ func (s *originalsStore) takeKeptUser(path domain.DeployPath) bool {
 func (s *originalsStore) forgetKept() {
 	s.mu.Lock()
 	s.kept, s.failures, s.unverified, s.handOffs = nil, nil, nil, nil
+	s.replaced, s.lastReplaced = nil, replacedReport{}
 	s.mu.Unlock()
 }
 
@@ -422,7 +445,13 @@ func (s *originalsStore) takeFailures() []string {
 		}
 	}
 	out = append(out, unverifiedNotes(s.unverified)...)
-	s.failures, s.unverified, s.kept = nil, nil, nil
+	// #683: the files kept because they were replaced outside lmm, one
+	// line per mod rather than one per file.
+	if len(s.replaced) > 0 {
+		s.lastReplaced = groupKeptReplaced(s.replaced)
+		out = append(out, s.lastReplaced.lines()...)
+	}
+	s.failures, s.unverified, s.kept, s.replaced = nil, nil, nil, nil
 	return out
 }
 

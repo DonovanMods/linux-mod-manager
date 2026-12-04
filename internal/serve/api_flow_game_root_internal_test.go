@@ -68,8 +68,10 @@ func TestFlowGameRoot_DeployHealthAndPurge(t *testing.T) {
 	require.NoError(t, os.WriteFile(shader, []byte("mine"), 0o644))
 	rec = doAPI(s, http.MethodGet, scoped("/api/v1/health", game)+"&force=1", "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), `"file_id": "enbseries/effect.fx"`)
+	// #683: one row for the mod, every path in "paths", each with its root.
+	assert.Contains(t, rec.Body.String(), `"path": "enbseries/effect.fx"`)
 	assert.Contains(t, rec.Body.String(), `"root": "install_path"`)
+	assert.Contains(t, rec.Body.String(), `"restorable": true`)
 	assert.Contains(t, rec.Body.String(), "<game root>/enbseries/effect.fx", "the note names the root in prose")
 	assert.Contains(t, rec.Body.String(), `"status": "deployed_modified"`)
 	assert.NotContains(t, rec.Body.String(), `\u0000`)

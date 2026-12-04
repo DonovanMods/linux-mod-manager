@@ -16,7 +16,7 @@ import {
   ApplyOption,
 } from "./planoptions.js";
 import { PlanOverrides } from "./planoverrides.js";
-import { UnresolvedWarning } from "./planwarnings.js";
+import { ReplacedFilesNotes, UnresolvedWarning } from "./planwarnings.js";
 
 /** DeployPlanView renders core.DeployPlan (internal/core/deploy.go). */
 export function DeployPlanView({ plan, modal, state, actions }) {
@@ -57,6 +57,7 @@ export function DeployPlanView({ plan, modal, state, actions }) {
         Deploying into profile <span class="mono">${plan.profile}</span>.
       </p>
       <${UnresolvedWarning} unresolved=${plan.unresolved} />
+      <${ReplacedFilesNotes} groups=${plan.replaced_files} />
 
       ${
         purge.length > 0 &&

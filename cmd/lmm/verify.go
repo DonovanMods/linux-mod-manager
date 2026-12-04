@@ -222,9 +222,10 @@ wrote it, or a list that is gone - a warning --fix rewrites) and
 "fixed_load_order_drift", "mod_path_missing" (the
 game's mod_path is not a directory while it has mods to deploy, or is not
 the one lmm deployed files under - a warning whose note names the repair),
-"deployed_modified" (a copied or hard-linked file whose content changed
-after lmm deployed it - a warning --fix leaves alone, since the file is
-yours), "deployed_overridden" (a mod's file the profile's overrides replace,
+"deployed_modified" (a mod's deployed files that were replaced or changed
+outside lmm - by you or another program, such as an addon's own updater -
+one row per mod with every path in "paths": a warning --fix leaves alone;
+'lmm mod restore' puts the mod's own files back, after asking), "deployed_overridden" (a mod's file the profile's overrides replace,
 deployed as a copy holding the override - neither an issue nor a warning,
 and --fix leaves it), "override_stale" and "fixed_override_stale" (such a
 copy left behind after the override was taken out of the profile - --fix
@@ -758,8 +759,24 @@ func renderVerifyFinding(ev core.VerifyEvent) {
 		fmt.Println(colorGreen("Fixed: " + f.Note))
 
 	case core.VerifyStatusDeployedModified:
-		// #466: a copy or hardlink the user changed; the note names it and
-		// the fixable reason says how to take the mod's version back.
+		if len(f.Paths) > 0 {
+			// #683: one row per mod whose files were replaced outside
+			// lmm - the note names a sample, --json lists every path.
+			fmt.Printf("%s %s - REPLACED OUTSIDE LMM (%s)\n", colorYellow("?"), cmp.Or(f.ModName, f.ModID), f.Note)
+			fmt.Printf("  %s\n", f.FixableReason)
+			if len(f.Paths) > 3 && !verbose {
+				fmt.Printf("  all %d files: --verbose, --json, or `lmm mod restore %s -s %s --dry-run`\n", len(f.Paths), f.ModID, f.SourceID)
+			}
+			if verbose {
+				for _, p := range f.Paths {
+					fmt.Printf("    %s\n", p)
+				}
+			}
+			break
+		}
+		// #466: a copy or hardlink whose file could not be judged; the
+		// note names it and the fixable reason says how to take the mod's
+		// version back.
 		fmt.Printf("%s %s - CHANGED SINCE DEPLOY (%s)\n", colorYellow("?"), f.ModName, f.Note)
 		fmt.Printf("  %s\n", f.FixableReason)
 
