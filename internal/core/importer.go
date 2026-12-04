@@ -855,6 +855,12 @@ type ScanResult struct {
 	Mod            *domain.Mod `json:"mod,omitempty"`   // Detected/created mod info
 	MatchedSource  string      `json:"matched_source"`  // a configured source's ID (any registered source, not just curseforge/nexusmods), or "local"
 	AlreadyTracked bool        `json:"already_tracked"` // True if already in lmm database
+	// TrackedBy names the installed mod a tracked entry belongs to (#685):
+	// the mod lmm deployed files under it for, in any profile of the game,
+	// the mod another program manages there, the mod it is named after, or
+	// the mod whose cache entry a link under it points into. Empty for an
+	// untracked entry, and for a copy-mode link lmm cannot attribute.
+	TrackedBy string `json:"tracked_by,omitempty"`
 
 	// ResolvedFile is the matched source's own file this scanned archive
 	// corresponds to (#139), when the import flow could resolve one (exact
@@ -872,7 +878,11 @@ type ScanOptions struct {
 // scanModPath scans the game's mod_path for untracked mods. Unexported
 // with the scan-import lift (#291): ScanLocal is the only caller, and a
 // frontend reaches it through that.
-func (i *Importer) scanModPath(ctx context.Context, game *domain.Game, installedMods []domain.InstalledMod, opts ScanOptions) ([]ScanResult, error) {
+//
+// tracking (#685), when not nil, is what else marks an entry as lmm's: a
+// deployed-file or managed-elsewhere record under it, in any profile, or a
+// link into lmm's cache inside it.
+func (i *Importer) scanModPath(ctx context.Context, game *domain.Game, installedMods []domain.InstalledMod, opts ScanOptions, tracking *scanTracking) ([]ScanResult, error) {
 	if game.ModPath == "" {
 		return nil, fmt.Errorf("game has no mod_path configured")
 	}
@@ -924,21 +934,29 @@ func (i *Importer) scanModPath(ctx context.Context, game *domain.Game, installed
 			info, err := os.Lstat(filePath)
 			if err == nil && info.Mode()&os.ModeSymlink != 0 {
 				// It's a symlink - already tracked
-				results = append(results, ScanResult{
+				result := ScanResult{
 					FilePath:       filePath,
 					FileName:       filename,
 					AlreadyTracked: true,
-				})
+				}
+				if tracking != nil {
+					result.TrackedBy, _ = tracking.cacheLinkOwner(filePath)
+				}
+				results = append(results, result)
 				continue
 			}
 
-			// Check if already tracked by comparing to installed mods
-			alreadyTracked := i.isFileTracked(filename, installedMods)
+			// Check if already tracked: a record of lmm's for it, or an
+			// installed mod it is named after (#685).
+			// A file is not walked for links: the symlink check above is
+			// that test for one.
+			trackedBy, alreadyTracked := tracking.trackedBy(filename, "", i.trackingMod(filename, installedMods))
 
 			result := ScanResult{
 				FilePath:       filePath,
 				FileName:       filename,
 				AlreadyTracked: alreadyTracked,
+				TrackedBy:      trackedBy,
 			}
 
 			if !alreadyTracked {
@@ -964,13 +982,18 @@ func (i *Importer) scanModPath(ctx context.Context, game *domain.Game, installed
 			dirName := entry.Name()
 			dirPath := filepath.Join(modPath, dirName)
 
-			// Check if already tracked
-			alreadyTracked := i.isFileTracked(dirName, installedMods)
+			// #685: tracked when lmm deployed anything under it (any
+			// profile), a mod another program manages holds a file there,
+			// it is named after an installed mod, or it holds a link into
+			// lmm's cache - never by the name alone, which missed every
+			// extra top-level folder a mod ships.
+			trackedBy, alreadyTracked := tracking.trackedBy(dirName, dirPath, i.trackingMod(dirName, installedMods))
 
 			result := ScanResult{
 				FilePath:       dirPath,
 				FileName:       dirName,
 				AlreadyTracked: alreadyTracked,
+				TrackedBy:      trackedBy,
 			}
 
 			if !alreadyTracked {
@@ -988,24 +1011,32 @@ func (i *Importer) scanModPath(ctx context.Context, game *domain.Game, installed
 
 // isFileTracked checks if a file is already tracked by comparing to installed mods
 func (i *Importer) isFileTracked(filename string, installedMods []domain.InstalledMod) bool {
+	return i.trackingMod(filename, installedMods) != nil
+}
+
+// trackingMod is the installed mod isFileTracked matches filename to, or
+// nil.
+func (i *Importer) trackingMod(filename string, installedMods []domain.InstalledMod) *domain.InstalledMod {
 	// Strip extension for comparison
 	baseName := strings.TrimSuffix(filename, filepath.Ext(filename))
 	baseNameLower := strings.ToLower(baseName)
 	filenameLower := strings.ToLower(filename)
 
-	for _, mod := range installedMods {
+	for idx := range installedMods {
+		mod := &installedMods[idx]
 		modNameLower := strings.ToLower(mod.Name)
 
 		// Check various ways the mod might be identified (case-insensitive)
 		if modNameLower == baseNameLower || modNameLower == filenameLower {
-			return true
+			return mod
 		}
-		// Check if the mod's cached filename matches
-		if strings.Contains(filenameLower, strings.ToLower(mod.ID)) {
-			return true
+		// Check if the mod's cached filename matches. An empty ID is no
+		// match: every name contains it.
+		if mod.ID != "" && strings.Contains(filenameLower, strings.ToLower(mod.ID)) {
+			return mod
 		}
 	}
-	return false
+	return nil
 }
 
 // findDuplicateMod checks if a mod with similar name already exists (for

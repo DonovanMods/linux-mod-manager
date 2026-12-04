@@ -412,8 +412,10 @@ func TestManagedElsewhere_AdoptCanAdoptAModAsManagedElsewhere(t *testing.T) {
 	_, err := svc.PlanAdopt(ctx, game, "default", core.AdoptOptions{SkipMatch: true, ManagedElsewhere: []string{"Nope.zip"}})
 	require.ErrorIs(t, err, core.ErrUnknownAdoptEntry)
 
+	// #685: naming entries adopts exactly those, so the plain one is named
+	// with Only beside the managed one.
 	plan, err := svc.PlanAdopt(ctx, game, "default", core.AdoptOptions{
-		SkipMatch: true, ManagedElsewhere: []string{"TSMAddon-1.0.zip"}, ManagedBy: "TSM app",
+		SkipMatch: true, Only: []string{"Other-1.0.zip"}, ManagedElsewhere: []string{"TSMAddon-1.0.zip"}, ManagedBy: "TSM app",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "TSM app", plan.ManagedBy)
@@ -818,13 +820,19 @@ func TestManagedElsewhere_PlainAdoptOfAModManagedElsewhereInTheGameAdoptsItManag
 
 		check(t, svc, game, adoptInto(t, svc, game, "survival", "AcmeMod-2.0.zip", false))
 	})
-	// A local entry is a new identity on every adopt: its file, which a
-	// managed mod of the game holds, says whose it is.
+	// A local entry is a new identity on every adopt, so its file says
+	// whose it is: a file a managed mod of the game holds is tracked
+	// (#685), in every profile, and naming it is refused with that mod.
 	t.Run("same file", func(t *testing.T) {
 		svc, game := newAdoptTestService(t)
 		writeLooseMod(t, game, "TSMAddon-1.0.zip", "the app's")
 		adoptInto(t, svc, game, "default", "TSMAddon-1.0.zip", true)
 
-		check(t, svc, game, adoptInto(t, svc, game, "survival", "TSMAddon-1.0.zip", false))
+		plan := adoptInto(t, svc, game, "survival", "TSMAddon-1.0.zip", false)
+		assert.Empty(t, plan.Matches, "the held file is not offered again")
+		require.Len(t, plan.Scan.Tracked, 1)
+		assert.Equal(t, "TSMAddon", plan.Scan.Tracked[0].TrackedBy)
+		_, err := svc.PlanAdopt(context.Background(), game, "survival", core.AdoptOptions{SkipMatch: true, Only: []string{"TSMAddon-1.0.zip"}})
+		require.ErrorIs(t, err, core.ErrAdoptEntryTracked)
 	})
 }

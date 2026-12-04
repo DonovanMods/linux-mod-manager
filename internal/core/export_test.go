@@ -150,7 +150,7 @@ func (s *Service) GetInstallerForProfileForTest(ctx context.Context, game *domai
 // classification rules (copy vs extract mode, symlink detection, tilde
 // expansion) are pinned directly by importer_test.go.
 func (i *Importer) ScanModPathForTest(ctx context.Context, game *domain.Game, installedMods []domain.InstalledMod, opts ScanOptions) ([]ScanResult, error) {
-	return i.scanModPath(ctx, game, installedMods, opts)
+	return i.scanModPath(ctx, game, installedMods, opts, nil)
 }
 
 // FindDuplicateModForTest exposes findDuplicateMod, unexported by the same
