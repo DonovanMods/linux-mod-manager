@@ -59,10 +59,17 @@ type adoptPlanRequest struct {
 	// echoes it (AdoptPlan.SkipMatch), which is how a reader tells "no
 	// source matched" from "no lookup was attempted".
 	SkipMatch bool `json:"skip_match,omitzero"`
+	// Only mirrors `lmm import --only` (#685): the untracked entries, by
+	// file name, to adopt - the adopt modal's per-entry "Adopt" boxes.
+	// Absent adopts every untracked entry; present, even empty, adopts
+	// exactly the entries it and ManagedElsewhere name (an empty list is
+	// "Select none"). A named entry the scan did not find, or found already
+	// tracked, is a 400 naming why.
+	Only []string `json:"only,omitempty"`
 	// ManagedElsewhere and ManagedBy mirror `lmm import --managed` and
 	// `--managed-by` (#684): the untracked entries, by file name, to adopt
-	// as managed by another program, and that program. An entry the scan
-	// did not find is a 400.
+	// as managed by another program, and that program. Naming one selects
+	// it, as Only does. An entry the scan did not find is a 400.
 	ManagedElsewhere []string `json:"managed_elsewhere,omitempty"`
 	ManagedBy        string   `json:"managed_by,omitzero"`
 }
@@ -92,6 +99,7 @@ func planAdoptKind(ctx context.Context, s *Server, sel selection, opts any) (any
 
 	plan, err := s.svc.PlanAdopt(ctx, sel.Game, sel.Profile, core.AdoptOptions{
 		SkipMatch:        req.SkipMatch,
+		Only:             req.Only,
 		ManagedElsewhere: req.ManagedElsewhere,
 		ManagedBy:        req.ManagedBy,
 	})

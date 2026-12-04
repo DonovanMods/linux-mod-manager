@@ -1030,13 +1030,38 @@ func (i *Importer) trackingMod(filename string, installedMods []domain.Installed
 		if modNameLower == baseNameLower || modNameLower == filenameLower {
 			return mod
 		}
-		// Check if the mod's cached filename matches. An empty ID is no
-		// match: every name contains it.
-		if mod.ID != "" && strings.Contains(filenameLower, strings.ToLower(mod.ID)) {
+		// Check if the mod's cached filename carries its ID ("Mod-12345-
+		// 1-0.7z"), as a whole word: a one-letter or short ID inside
+		// another word ("a" in "Beta Mod") is no match (#685), and an empty
+		// ID never is.
+		if containsWord(filenameLower, strings.ToLower(mod.ID)) {
 			return mod
 		}
 	}
 	return nil
+}
+
+// containsWord reports whether word occurs in s with no letter or digit
+// directly before or after it.
+func containsWord(s, word string) bool {
+	if word == "" {
+		return false
+	}
+	isWordByte := func(b byte) bool {
+		return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+	}
+	for from := 0; from <= len(s)-len(word); {
+		idx := strings.Index(s[from:], word)
+		if idx < 0 {
+			return false
+		}
+		start, end := from+idx, from+idx+len(word)
+		if (start == 0 || !isWordByte(s[start-1])) && (end == len(s) || !isWordByte(s[end])) {
+			return true
+		}
+		from = start + 1
+	}
+	return false
 }
 
 // findDuplicateMod checks if a mod with similar name already exists (for

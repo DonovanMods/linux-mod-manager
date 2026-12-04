@@ -5,12 +5,20 @@
 // It renders the same facts the CLI prints before its "Import these mods?"
 // prompt: the scan totals, one row per untracked entry naming whatever
 // source match was found (or the reason none was), and the duplicate
-// preview. Read-only, like plan_uninstall.js's reference shape - there is
-// nothing to choose here beyond --skip-match, which is a PLAN-time option
-// the Setup page's own form collects before this modal opens - and, issue
-// 684, which entries another program manages (`lmm import --managed`). That
-// choice is plan-time too (the plan marks each entry), so ticking one
-// re-plans through actions.replanWith, as the copy modal's select does.
+// preview. Two choices live on each row, both PLAN-time (the plan lists
+// exactly what Confirm adopts, issue 685), so each one re-plans through
+// actions.replanWith, as the copy modal's select does:
+//
+//   - "Adopt" (`lmm import --only`, issue 685): which entries to adopt.
+//     Every untracked entry starts ticked, as the CLI adopts them all; Select
+//     none then a tick adopts just that one.
+//   - "Managed by another program" (`lmm import --managed`, issue 684):
+//     ticking it ticks Adopt too - a managed entry is one the user picked -
+//     and unticking Adopt unticks it.
+//
+// The entries lmm already tracks are listed under a disclosure with the mod
+// each belongs to, so an entry the user looks for and does not find in the
+// list above says why (issue 685).
 
 import { html } from "../render.js";
 
@@ -18,9 +26,9 @@ import { html } from "../render.js";
 export function AdoptPlanView({ plan, modal, actions }) {
   const scan = plan.scan ?? {};
   const tracked = scan.tracked ?? [];
-  const untracked = scan.untracked ?? [];
   const backfill = scan.backfill ?? [];
   const matches = plan.matches ?? [];
+  const unselected = plan.unselected ?? [];
   const duplicates = plan.duplicates ?? [];
   // issue 684: the entries to adopt as managed by another program, and the
   // program - read back from the options this plan was computed with, so
@@ -29,14 +37,77 @@ export function AdoptPlanView({ plan, modal, actions }) {
   const managedBy = modal?.options?.managed_by ?? "";
   const busy = modal?.status === "planning";
 
-  function setManaged(fileName, on) {
-    const next = on
-      ? [...managed.filter((n) => n !== fileName), fileName]
-      : managed.filter((n) => n !== fileName);
-    actions?.replanWith({ managed_elsewhere: next, managed_by: managedBy });
+  // Every untracked entry, picked or not, in the scan's own order (a byte
+  // order of names, which code-unit comparison keeps for these).
+  const rows = [
+    ...matches.map((m) => ({ name: m.untracked.file_name, match: m })),
+    ...unselected.map((r) => ({ name: r.file_name, match: null })),
+  ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const selected = new Set(matches.map((m) => m.untracked.file_name));
+  const untrackedCount = rows.length;
+
+  // replan re-computes the plan for this selection: `only` is always sent,
+  // so an empty selection stays "none" rather than falling back to "all".
+  function replan(nextSelected, nextManaged) {
+    const only = rows
+      .map((r) => r.name)
+      .filter((n) => nextSelected.has(n) && !nextManaged.has(n));
+    actions?.replanWith({
+      only,
+      managed_elsewhere: rows
+        .map((r) => r.name)
+        .filter((n) => nextManaged.has(n)),
+      managed_by: managedBy,
+    });
+  }
+  function setAdopt(name, on) {
+    const nextSelected = new Set(selected);
+    const nextManaged = new Set(managed);
+    if (on) {
+      nextSelected.add(name);
+    } else {
+      nextSelected.delete(name);
+      nextManaged.delete(name);
+    }
+    replan(nextSelected, nextManaged);
+  }
+  function setManaged(name, on) {
+    const nextSelected = new Set(selected);
+    const nextManaged = new Set(managed);
+    if (on) {
+      nextManaged.add(name);
+      nextSelected.add(name);
+    } else {
+      nextManaged.delete(name);
+    }
+    replan(nextSelected, nextManaged);
+  }
+  function selectAll() {
+    replan(new Set(rows.map((r) => r.name)), new Set(managed));
+  }
+  function selectNone() {
+    replan(new Set(), new Set());
   }
 
-  if (untracked.length === 0) {
+  const trackedSection =
+    tracked.length > 0 &&
+    html`<details class="plan__disclosure" data-testid="adopt-tracked">
+      <summary class="plan__disclosure-summary">
+        Already tracked (${tracked.length}) - not offered again
+      </summary>
+      <ul class="plan__paths">
+        ${tracked.map(
+          (r) =>
+            html`<li key=${r.file_name}>
+              <span class="mono">${r.file_name}</span>${
+                r.tracked_by ? ` - ${r.tracked_by}` : ""
+              }
+            </li>`,
+        )}
+      </ul>
+    </details>`;
+
+  if (untrackedCount === 0) {
     return html`
       <div class="plan plan--adopt">
         <p class="plan__note">
@@ -51,16 +122,16 @@ export function AdoptPlanView({ plan, modal, actions }) {
             refreshed.
           </p>`
         }
+        ${trackedSection}
       </div>
     `;
   }
 
   return html`
     <div class="plan plan--adopt">
-      <p class="plan__summary">
-        ${untracked.length} untracked
-        mod${untracked.length === 1 ? "" : "s"}${" "} found (${tracked.length}
-        already tracked).
+      <p class="plan__summary" data-testid="adopt-summary">
+        ${untrackedCount} untracked mod${untrackedCount === 1 ? "" : "s"}${" "}
+        found (${tracked.length} already tracked); adopting ${matches.length}.
       </p>
 
       ${
@@ -72,31 +143,64 @@ export function AdoptPlanView({ plan, modal, actions }) {
       }
 
       <section class="plan__section">
-        <h3 class="plan__heading">To adopt (${matches.length})</h3>
+        <h3 class="plan__heading">Untracked (${untrackedCount})</h3>
+        <div class="form-actions">
+          <button
+            type="button"
+            class="button button--small"
+            data-action="adopt-select-all"
+            disabled=${busy || matches.length === untrackedCount}
+            onClick=${selectAll}
+          >
+            Select all
+          </button>
+          <button
+            type="button"
+            class="button button--small"
+            data-action="adopt-select-none"
+            disabled=${busy || matches.length === 0}
+            onClick=${selectNone}
+          >
+            Select none
+          </button>
+        </div>
         <ul class="plan__mods">
-          ${matches.map(
-            (m) => html`
+          ${rows.map(
+            ({ name, match }) => html`
               <li
-                key=${m.untracked.file_name}
-                data-entry=${m.untracked.file_name}
+                key=${name}
+                class="plan__mod plan__mod--choice ${match ? "" : "plan__mod--skipped"}"
+                data-entry=${name}
+                data-selected=${match ? "true" : "false"}
               >
-                <span class="plan__mod-name">${m.untracked.file_name}</span
-                >${" "}
-                <span class="plan__mod-detail">${matchDetail(m, plan)}</span>
                 <label class="form-check">
                   <input
                     type="checkbox"
-                    data-action="adopt-managed"
-                    checked=${Boolean(m.managed_elsewhere)}
+                    data-action="adopt-select"
+                    checked=${Boolean(match)}
                     disabled=${busy}
-                    onChange=${(e) =>
-                      setManaged(
-                        m.untracked.file_name,
-                        e.currentTarget.checked,
-                      )}
+                    onChange=${(e) => setAdopt(name, e.currentTarget.checked)}
                   />
-                  Managed by another program
+                  <span class="plan__mod-name">${name}</span>
                 </label>
+                <div class="plan__choice-detail">
+                  <p
+                    class="plan__note ${match?.duplicate_of ? "plan__note--warn" : ""}"
+                  >
+                    ${match ? matchDetail(match, plan) : "Not adopted"}
+                  </p>
+                  <label class="form-check">
+                    <input
+                      type="checkbox"
+                      data-action="adopt-managed"
+                      checked=${Boolean(match?.managed_elsewhere)}
+                      disabled=${busy}
+                      onChange=${(e) =>
+                        setManaged(name, e.currentTarget.checked)}
+                    />
+                    Managed by another program
+                  </label>
+                </div>
               </li>
             `,
           )}
@@ -150,6 +254,7 @@ export function AdoptPlanView({ plan, modal, actions }) {
           refreshed.
         </p>`
       }
+      ${trackedSection}
     </div>
   `;
 }
@@ -164,6 +269,10 @@ export function AdoptPlanView({ plan, modal, actions }) {
  * and a mod tracked as the wrong one.
  */
 function matchDetail(m, plan) {
+  // issue 685: an entry the adopt will skip says so, and why.
+  if (m.duplicate_of) {
+    return `will be skipped: duplicate of the installed mod ${m.duplicate_of}`;
+  }
   // issue 684: what an entry adopted as managed elsewhere will be.
   const managed = m.managed_elsewhere
     ? ` - managed by ${plan?.managed_by || "another program"}`

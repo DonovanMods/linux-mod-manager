@@ -528,6 +528,14 @@ export function resultTallyLabel(tally) {
     if ((tally.warnings ?? 0) > 0) parts.push(`${tally.warnings} warnings`);
     return parts.join(" · ");
   }
+  if (tally.kind === "adopt") {
+    // issue 685: what the adopt took on, and every entry it did not -
+    // skipped or failed - counted beside it, never a bare "Done".
+    const parts = [`${tally.applied ?? 0} adopted`];
+    if (skipped > 0) parts.push(`${skipped} skipped`);
+    if (failed > 0) parts.push(`${failed} failed`);
+    return parts.join(" · ");
+  }
   if (tally.kind === "catalog_relink") {
     // issue 590: "n re-linked", and the failures when there are any.
     const parts = [`${tally.applied ?? 0} re-linked`];

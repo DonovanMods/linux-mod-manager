@@ -252,9 +252,15 @@ export function JobProgress({
     (pluginList.status !== "unchanged" ||
       (pluginList.findings?.length ?? 0) > 0);
   const loadOrdersShown = !failed && shownLoadOrders(loadOrders).length > 0;
+  // Issue 685: an adopt says which entries it skipped or could not adopt,
+  // and why, where it finished - the count alone named none of them.
+  const adoptOutcomes =
+    !failed && tally?.kind === "adopt"
+      ? [...(tally.skipped_notes ?? []), ...(tally.notes ?? [])]
+      : NO_NOTICES;
   return html`
     <div
-      class="job-progress job-progress--${tone} ${explainer || loader || downloadShown || batchFailures.length > 0 || notices.length > 0 || purgeResult || repairResult || pluginShown || loadOrdersShown ? "job-progress--explained" : ""}"
+      class="job-progress job-progress--${tone} ${explainer || loader || downloadShown || batchFailures.length > 0 || notices.length > 0 || adoptOutcomes.length > 0 || purgeResult || repairResult || pluginShown || loadOrdersShown ? "job-progress--explained" : ""}"
       data-job=${jobID}
       data-kind=${summary?.kind}
       data-state=${state}
@@ -297,6 +303,16 @@ export function JobProgress({
             data-testid="job-result-warning"
           >
             ${codeSpans(n)}
+          </p>`,
+      )}
+      ${adoptOutcomes.map(
+        (n, i) =>
+          html`<p
+            key=${i}
+            class="job-progress__explainer"
+            data-testid="adopt-outcome"
+          >
+            ${n}
           </p>`,
       )}
       <${PurgeResultDetails} result=${purgeResult} />

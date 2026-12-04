@@ -258,3 +258,24 @@ func TestApplyAdopt_AWithinBatchDuplicateIsReported(t *testing.T) {
 	assert.True(t, slices.Contains([]string{"DupMod-1.0.zip", "DupMod-2.0.zip"}, result.SkippedEntries[0].Name))
 	assert.Contains(t, result.SkippedEntries[0].Reason, "duplicate of")
 }
+
+// TestScanLocal_AShortModIDInsideAWordIsNoMatch pins the ID heuristic's
+// word boundary (#685): mod "a" does not claim "Beta Mod", while an
+// archive named with a mod's ID still matches it.
+func TestScanLocal_AShortModIDInsideAWordIsNoMatch(t *testing.T) {
+	svc, game := newExtractAdoptService(t)
+	seedNamedInstalledMod(t, svc, game, "src", "a", "Alpha Mod", "1.0", true, nil)
+	handPlaced(t, game, "Beta Mod")
+
+	scan, err := svc.ScanLocal(context.Background(), game, core.ScanOptions{ProfileName: "default"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Beta Mod"}, fileNames(scan.Untracked))
+
+	svc, game = newAdoptTestService(t)
+	seedNamedInstalledMod(t, svc, game, "nexus", "12345", "Some Mod", "1.0", true, nil)
+	writeLooseMod(t, game, "SomeMod-12345-1-0.zip", "x")
+	scan, err = svc.ScanLocal(context.Background(), game, core.ScanOptions{ProfileName: "default"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"SomeMod-12345-1-0.zip"}, fileNames(scan.Tracked))
+	assert.Equal(t, "Some Mod", scan.Tracked[0].TrackedBy)
+}

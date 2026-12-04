@@ -190,7 +190,7 @@ func planErrorStatus(err error) int {
 		return http.StatusBadRequest
 	// #684: an adopt naming an entry the scan did not find, or a program
 	// name over the cap, is a bad request.
-	case errors.Is(err, core.ErrUnknownAdoptEntry), errors.Is(err, core.ErrManagedByTooLong):
+	case errors.Is(err, core.ErrUnknownAdoptEntry), errors.Is(err, core.ErrAdoptEntryTracked), errors.Is(err, core.ErrManagedByTooLong):
 		return http.StatusBadRequest
 	// #530: an archive whose version nothing names is answered by sending
 	// the version; one that is the installed version, by another archive.
