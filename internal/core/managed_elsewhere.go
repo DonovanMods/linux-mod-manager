@@ -324,13 +324,24 @@ func (s *Service) ClearModManagedElsewhere(ctx context.Context, sourceID, modID,
 	if !row.ManagedElsewhere {
 		return nil, ErrNotManagedElsewhere
 	}
+	// The mod's pak modules, read while its records still say where its
+	// files are (#684 re-review).
+	var modules []string
+	if game, err := s.GetGame(gameID); err == nil {
+		if paths, err := s.db.ManagedElsewherePathsInGame(ctx, gameID, sourceID, modID); err == nil {
+			modules = s.heldPakModules(game, paths)
+		}
+	}
 	restored, err := s.db.ClearModManagedElsewhere(ctx, sourceID, modID, gameID)
 	if err != nil {
 		return nil, err
 	}
-	// The mod's plugin, archive or pak is lmm's again: the next sync takes
-	// its list entry back the ordinary way.
-	notes := s.resyncLists(ctx, gameID)
+	// The mod's plugin, archive or pak is lmm's again: its modsettings.lsx
+	// entries go back into lmm's owned set - so the next sync does not take
+	// them for entries the user wrote - and the sync takes its list entries
+	// back the ordinary way.
+	notes := s.reownModSettingsEntries(gameID, modules)
+	notes = append(notes, s.resyncLists(ctx, gameID)...)
 	// Restoring lmm's copy of the files the other program replaced is
 	// #683's restore Plan/Apply, which the user runs (it overwrites files
 	// lmm now judges theirs, so it needs its own confirmation): the result
@@ -532,4 +543,61 @@ func refuseRestoreManaged(mod *domain.InstalledMod) error {
 		ModName: mod.Name,
 		Reason:  fmt.Sprintf(reasonManagedNoRestore, mod.ManagedByLabel(), mod.ID),
 	}
+}
+
+// reownModSettingsEntries puts modules - a mod's pak module UUIDs - back
+// into the owned set of every modsettings.lsx lmm keeps for gameID, and out
+// of the entries it took over from the user, when ClearModManagedElsewhere
+// gives the mod back to lmm (#684 re-review): handListEntriesOver took
+// them out so the other program's entry was kept, and without them back
+// the next sync would record lmm's own entry as one the user wrote - and
+// a disable or purge would hand it back for a pak lmm removed. It returns
+// the advisories to carry as notes.
+func (s *Service) reownModSettingsEntries(gameID string, modules []string) []string {
+	if len(modules) == 0 {
+		return nil
+	}
+	game, err := s.GetGame(gameID)
+	if err != nil {
+		return nil
+	}
+	store := s.loadOrderOriginalsFor(gameID)
+	if store == nil {
+		return nil
+	}
+	var lists []string
+	for _, spec := range s.loadOrderSpecs(game) {
+		if spec.Format == adapter.FileListModSettings {
+			lists = append(lists, spec.ListFile)
+		}
+	}
+	rows, err := store.list()
+	if err != nil {
+		return []string{fmt.Sprintf("the game's mod list was not updated: %v", err)}
+	}
+	ours := make(map[string]bool, len(modules))
+	for _, u := range modules {
+		ours[strings.ToLower(u)] = true
+	}
+	var notes []string
+	for _, r := range rows {
+		if !slices.ContainsFunc(lists, func(l string) bool { return strings.EqualFold(path.Base(r.Path), l) }) {
+			continue
+		}
+		owned := slices.Clone(r.Owned)
+		for _, u := range modules {
+			if !slices.ContainsFunc(owned, func(o string) bool { return strings.EqualFold(o, u) }) {
+				owned = append(owned, strings.ToLower(u))
+			}
+		}
+		adopted := slices.DeleteFunc(slices.Clone(r.Adopted), func(a adoptedEntry) bool { return ours[strings.ToLower(a.UUID)] })
+		if err := store.setOwnedAdded(r.Prefix, r.User, r.Path, owned, r.Added); err != nil {
+			notes = append(notes, fmt.Sprintf("%s: lmm does not yet count the mod's entry as its own: %v", r.Path, err))
+			continue
+		}
+		if err := store.setAdopted(r.Prefix, r.User, r.Path, adopted); err != nil {
+			notes = append(notes, fmt.Sprintf("%s: lmm does not yet count the mod's entry as its own: %v", r.Path, err))
+		}
+	}
+	return notes
 }

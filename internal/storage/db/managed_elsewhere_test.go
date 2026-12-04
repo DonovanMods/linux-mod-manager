@@ -218,7 +218,8 @@ func TestModManagedElsewhere_TwoModsShareAPath(t *testing.T) {
 			Mod:         domain.Mod{ID: id, SourceID: "s", Name: id, Version: "1", GameID: "g"},
 			ProfileName: "p", UpdatePolicy: domain.UpdateNotify, ManagedElsewhere: true, ManagedBy: "x",
 		}
-		require.NoError(t, database.SaveManagedElsewhereMod(ctx, mod, "/mods", []domain.DeployPath{domain.ModPathFile("shared.txt")}))
+		_, err := database.SaveManagedElsewhereMod(ctx, mod, "/mods", []domain.DeployPath{domain.ModPathFile("shared.txt")})
+		require.NoError(t, err)
 	}
 	for _, id := range []string{"a", "b"} {
 		held, err := database.ManagedElsewherePaths(ctx, "g", "p", "s", id)
@@ -234,4 +235,39 @@ func TestModManagedElsewhere_TwoModsShareAPath(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, owner)
 	assert.Equal(t, "a", owner.ModID)
+}
+
+// Adopting a mod as managed marks the game's other rows of it too (#684
+// re-review), and the path it holds names it as the holder.
+func TestSaveManagedElsewhereMod_MarksEveryProfileOfTheGame(t *testing.T) {
+	database, err := db.New(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, database.Close()) })
+	installTestMod(t, database)
+	ctx := context.Background()
+	const game, src, id = "skyrim-se", "nexusmods", "12345"
+	require.NoError(t, database.SaveDeployedFile(ctx, game, "default", "a.esp", src, id))
+
+	mod := &domain.InstalledMod{
+		Mod:         domain.Mod{ID: id, SourceID: src, Name: "Test Mod", Version: "1.0.0", GameID: game},
+		ProfileName: "survival", UpdatePolicy: domain.UpdateNotify, ManagedElsewhere: true, ManagedBy: "Wabbajack",
+	}
+	profiles, err := database.SaveManagedElsewhereMod(ctx, mod, "/mods", []domain.DeployPath{domain.ModPathFile("a.esp")})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"default", "survival"}, profiles)
+	row, err := database.GetInstalledMod(ctx, src, id, game, "default")
+	require.NoError(t, err)
+	assert.True(t, row.ManagedElsewhere)
+	assert.Equal(t, "Wabbajack", row.ManagedBy)
+	ledger, err := database.GetDeployedFilesForMod(ctx, game, "default", src, id)
+	require.NoError(t, err)
+	assert.Empty(t, ledger, "default's claim is set aside")
+
+	holder, err := database.ManagedElsewhereHolder(ctx, game, domain.ModPathFile("a.esp"))
+	require.NoError(t, err)
+	require.NotNil(t, holder)
+	assert.Equal(t, id, holder.ID)
+	holder, err = database.ManagedElsewhereHolder(ctx, game, domain.ModPathFile("b.esp"))
+	require.NoError(t, err)
+	assert.Nil(t, holder)
 }

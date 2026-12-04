@@ -725,3 +725,106 @@ func TestManagedElsewhere_NeverInReplacedFiles(t *testing.T) {
 	assert.Contains(t, err.Error(), "lmm mod set-managed tsm --unset")
 	assert.NotContains(t, err.Error(), "Steam")
 }
+
+// #684 re-review (4): the state is the game's, so adopt honours it in every
+// profile. adoptInto makes profile the active one and adopts every
+// untracked entry there, name as managed by "TSM app" when managed is set.
+func adoptInto(t *testing.T, svc *core.Service, game *domain.Game, profile, name string, managed bool) *core.AdoptPlan {
+	t.Helper()
+	ctx := context.Background()
+	pm := svc.NewProfileManager()
+	if _, err := pm.Get(ctx, game.ID, profile); err != nil {
+		_, err = pm.Create(ctx, game.ID, profile)
+		require.NoError(t, err)
+	}
+	require.NoError(t, pm.SetDefault(ctx, game.ID, profile))
+	opts := core.AdoptOptions{SkipMatch: len(game.SourceIDs) == 0}
+	if managed {
+		opts.ManagedElsewhere, opts.ManagedBy = []string{name}, "TSM app"
+	}
+	plan, err := svc.PlanAdopt(ctx, game, profile, opts)
+	require.NoError(t, err)
+	_, err = svc.ApplyAdopt(ctx, game, plan, nil)
+	require.NoError(t, err)
+	return plan
+}
+
+// withAcmeSource gives game a source an adopt matches both AcmeMod
+// archives to, as mod 42: the same identity in every profile.
+func withAcmeSource(t *testing.T, svc *core.Service, game *domain.Game) {
+	t.Helper()
+	src := newAdoptTestSource("acme-source")
+	src.searchMods = []domain.Mod{{ID: "42", SourceID: "acme-source", Name: "AcmeMod", GameID: "g1"}}
+	src.files = []domain.DownloadableFile{
+		{ID: "77", FileName: "AcmeMod-1.0.zip", Version: "1.0"},
+		{ID: "78", FileName: "AcmeMod-2.0.zip", Version: "2.0"},
+	}
+	svc.RegisterSource(src)
+	game.SourceIDs = map[string]string{"acme-source": "g1"}
+	require.NoError(t, svc.SaveGame(context.Background(), game))
+}
+
+// onlyRowIn returns profile's one installed row.
+func onlyRowIn(t *testing.T, svc *core.Service, game *domain.Game, profile string) domain.InstalledMod {
+	t.Helper()
+	mods, err := svc.GetInstalledMods(context.Background(), game.ID, profile)
+	require.NoError(t, err)
+	require.Len(t, mods, 1, profile)
+	return mods[0]
+}
+
+func TestManagedElsewhere_AdoptManagedMarksEveryProfilesRow(t *testing.T) {
+	svc, game := newAdoptTestService(t)
+	withAcmeSource(t, svc, game)
+	writeLooseMod(t, game, "AcmeMod-1.0.zip", "the app's")
+	adoptInto(t, svc, game, "survival", "AcmeMod-1.0.zip", false)
+	require.False(t, onlyRowIn(t, svc, game, "survival").ManagedElsewhere)
+
+	adoptInto(t, svc, game, "default", "AcmeMod-1.0.zip", true)
+	for _, p := range []string{"default", "survival"} {
+		row := onlyRowIn(t, svc, game, p)
+		assert.Equal(t, "42", row.ID, p)
+		assert.True(t, row.ManagedElsewhere, p)
+		assert.Equal(t, "TSM app", row.ManagedBy, p)
+		assert.True(t, row.External, p)
+	}
+	// survival's ledger claim is set aside, so verify there reports the
+	// mod as the other program's.
+	report, err := svc.VerifyReport(context.Background(), game, "survival", core.VerifyOptions{Force: true}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, report.Result.ManagedElsewhere)
+}
+
+func TestManagedElsewhere_PlainAdoptOfAModManagedElsewhereInTheGameAdoptsItManaged(t *testing.T) {
+	check := func(t *testing.T, svc *core.Service, game *domain.Game, plan *core.AdoptPlan) {
+		t.Helper()
+		require.Len(t, plan.Matches, 1)
+		assert.True(t, plan.Matches[0].ManagedElsewhere, "the preview says so")
+		assert.Equal(t, "TSM app", plan.ManagedBy)
+		row := onlyRowIn(t, svc, game, "survival")
+		assert.True(t, row.ManagedElsewhere)
+		assert.Equal(t, "TSM app", row.ManagedBy)
+		assert.False(t, svc.GetGameCache(game).Exists(cache.Key{GameID: game.ID, SourceID: row.SourceID, ModID: row.ID, Version: row.Version}),
+			"lmm keeps no copy of a mod it does not manage")
+	}
+	// The same mod, by identity: another archive of it, matched to it.
+	t.Run("same mod", func(t *testing.T) {
+		svc, game := newAdoptTestService(t)
+		withAcmeSource(t, svc, game)
+		writeLooseMod(t, game, "AcmeMod-1.0.zip", "the app's")
+		adoptInto(t, svc, game, "default", "AcmeMod-1.0.zip", true)
+		require.NoError(t, os.Remove(filepath.Join(game.ModPath, "AcmeMod-1.0.zip")))
+		writeLooseMod(t, game, "AcmeMod-2.0.zip", "the app's, updated")
+
+		check(t, svc, game, adoptInto(t, svc, game, "survival", "AcmeMod-2.0.zip", false))
+	})
+	// A local entry is a new identity on every adopt: its file, which a
+	// managed mod of the game holds, says whose it is.
+	t.Run("same file", func(t *testing.T) {
+		svc, game := newAdoptTestService(t)
+		writeLooseMod(t, game, "TSMAddon-1.0.zip", "the app's")
+		adoptInto(t, svc, game, "default", "TSMAddon-1.0.zip", true)
+
+		check(t, svc, game, adoptInto(t, svc, game, "survival", "TSMAddon-1.0.zip", false))
+	})
+}

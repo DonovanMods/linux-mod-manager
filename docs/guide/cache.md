@@ -57,7 +57,13 @@ lmm cache prune --include-uninstalled --dry-run
 lmm cache prune --include-uninstalled
 ```
 
-That removes every cached version of each of those mods.
+That removes every cached version of each of those mods, except a version
+the game still links into. A mod deployed by symlink keeps using its cache
+entry even after you stop tracking it (for example, one another program now
+manages, which you then uninstalled from lmm), so lmm first looks through
+the game's folders for links into its cache and keeps the versions they
+point at. If it can't read a game folder, it removes nothing from that
+game's cache and tells you why.
 
 ## When lmm cleans up
 

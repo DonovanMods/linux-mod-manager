@@ -228,8 +228,9 @@ it. If the other program replaced a file lmm had deployed, lmm keeps that
 file as yours and never overwrites it. lmm tells you how many such files
 there are and offers **Restore lmm's files…** (in the terminal, the
 `lmm mod restore` command it names), which puts lmm's copies back once you
-confirm its preview. lmm takes the mod's line in the game's plugin or
-load-order list back the next time it updates that list.
+confirm its preview. The mod's line in the game's plugin or load-order list
+is lmm's again straight away, so disabling or purging the mod later takes
+the line out with its file.
 
 A mod you haven't adopted yet can be adopted this way straight away. In the
 adopt preview, tick **Managed by another program** beside it. In the
@@ -238,6 +239,10 @@ terminal, name the scanned entry:
 ```bash
 lmm import --managed TradeSkillMaster --managed-by "TradeSkillMaster app"
 ```
+
+As with the menu, that applies to every profile that has the mod. And when
+you adopt in another profile a mod (or a file) that another program already
+manages in this game, lmm adopts it as managed by that program and says so.
 
 A Steam Workshop item can't be handed to another program, because Steam
 already manages it (see below).

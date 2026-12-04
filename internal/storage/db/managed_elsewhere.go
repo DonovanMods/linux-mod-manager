@@ -39,12 +39,27 @@ func (d *DB) SetModManagedElsewhere(ctx context.Context, sourceID, modID, gameID
 	}
 	defer tx.Rollback() //nolint:errcheck // rollback after commit is a no-op
 
-	profiles, err = profilesOf(ctx, tx, sourceID, modID, gameID)
+	moved, profiles, err = setManagedTx(ctx, tx, sourceID, modID, gameID, by)
 	if err != nil {
 		return 0, nil, err
 	}
 	if len(profiles) == 0 {
 		return 0, nil, domain.ErrModNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, nil, fmt.Errorf("committing managed-elsewhere: %w", err)
+	}
+	return moved, profiles, nil
+}
+
+// setManagedTx is SetModManagedElsewhere's writes inside tx: every row of
+// the mod in the game marked, its deployed_files records set aside. It
+// reports how many records moved and the profiles whose rows it marked
+// (none when the game has no row of the mod).
+func setManagedTx(ctx context.Context, tx *sql.Tx, sourceID, modID, gameID, by string) (moved int, profiles []string, err error) {
+	profiles, err = profilesOf(ctx, tx, sourceID, modID, gameID)
+	if err != nil || len(profiles) == 0 {
+		return 0, nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE installed_mods SET
 		managed_elsewhere = 1, managed_by = ?, external = 1, enabled = 1, deployed = 1
@@ -64,9 +79,6 @@ func (d *DB) SetModManagedElsewhere(ctx context.Context, sourceID, modID, gameID
 	if _, err := tx.ExecContext(ctx, `DELETE FROM deployed_files WHERE `+modInGame,
 		sourceID, modID, gameID); err != nil {
 		return 0, nil, fmt.Errorf("setting the mod's file records aside: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, nil, fmt.Errorf("committing managed-elsewhere: %w", err)
 	}
 	return int(n), profiles, nil
 }
@@ -226,6 +238,25 @@ func (d *DB) ManagedElsewhereFileOwner(ctx context.Context, gameID, profileName 
 	return &owner, nil
 }
 
+// ManagedElsewhereHolder returns a managed-elsewhere row of gameID, in any
+// profile, whose set-aside file records name path - the path is the other
+// program's - or nil when none does (#684 re-review: adopt's per-game
+// check for an entry whose identity is new, as a local entry's is).
+func (d *DB) ManagedElsewhereHolder(ctx context.Context, gameID string, path domain.DeployPath) (*domain.InstalledMod, error) {
+	var profile, sourceID, modID string
+	err := d.QueryRowContext(ctx, `SELECT profile_name, source_id, mod_id FROM managed_elsewhere_files
+		WHERE game_id = ? AND root = ? AND relative_path = ?
+		ORDER BY profile_name, source_id, mod_id LIMIT 1`,
+		gameID, path.Root.String(), path.Rel).Scan(&profile, &sourceID, &modID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("querying managed-elsewhere file holder: %w", err)
+	}
+	return d.GetInstalledMod(ctx, sourceID, modID, gameID, profile)
+}
+
 // SaveManagedElsewhereCopy saves mod - a copy, into another profile, of a
 // row managed by another program (#684 review: a switch's mint, a profile
 // duplicate, an apply or import that copies the row) - with that state,
@@ -273,26 +304,32 @@ func (d *DB) saveManagedElsewhereRowTx(ctx context.Context, tx *sql.Tx, mod *dom
 // one transaction: `lmm import` scan mode adopting a mod that way (#684)
 // records where its files are without ever claiming them in
 // deployed_files, and a cancelled adopt leaves either all of it or none
-// (Ruling 16). mod's ManagedElsewhere and ManagedBy name the state.
-func (d *DB) SaveManagedElsewhereMod(ctx context.Context, mod *domain.InstalledMod, modPath string, paths []domain.DeployPath) error {
+// (Ruling 16). mod's ManagedElsewhere and ManagedBy name the state, which
+// is the game's (#684 re-review): every other profile's row of the mod is
+// marked too, as SetModManagedElsewhere marks it. It returns the profiles
+// whose rows are marked.
+func (d *DB) SaveManagedElsewhereMod(ctx context.Context, mod *domain.InstalledMod, modPath string, paths []domain.DeployPath) (profiles []string, err error) {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("starting managed-elsewhere transaction: %w", err)
+		return nil, fmt.Errorf("starting managed-elsewhere transaction: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // rollback after commit is a no-op
 	if err := d.saveManagedElsewhereRowTx(ctx, tx, mod); err != nil {
-		return err
+		return nil, err
 	}
 	for _, path := range paths {
 		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO managed_elsewhere_files
 			(game_id, profile_name, root, relative_path, source_id, mod_id, deployed_at, mod_path)
 			VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)`,
 			mod.GameID, mod.ProfileName, path.Root.String(), path.Rel, mod.SourceID, mod.ID, modPath); err != nil {
-			return fmt.Errorf("recording managed-elsewhere file: %w", err)
+			return nil, fmt.Errorf("recording managed-elsewhere file: %w", err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("committing managed-elsewhere: %w", err)
+	if _, profiles, err = setManagedTx(ctx, tx, mod.SourceID, mod.ID, mod.GameID, mod.ManagedBy); err != nil {
+		return nil, err
 	}
-	return nil
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("committing managed-elsewhere: %w", err)
+	}
+	return profiles, nil
 }

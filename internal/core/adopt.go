@@ -114,7 +114,10 @@ type AdoptMatch struct {
 	Error string `json:"error,omitempty"`
 	// ManagedElsewhere marks the entry to adopt as managed by another
 	// program (#684, AdoptOptions.ManagedElsewhere): tracked, never
-	// deployed, updated or deep-verified by lmm. omitzero.
+	// deployed, updated or deep-verified by lmm. An entry whose mod another
+	// profile of the game already has in that state is marked too: the
+	// state is the game's, so it is adopted that way whatever was asked.
+	// omitzero.
 	ManagedElsewhere bool `json:"managed_elsewhere,omitzero"`
 	// FileError is the reason File could not be resolved, when the source's
 	// own file listing failed. Non-fatal and distinct from Error: the match
@@ -352,6 +355,14 @@ func (s *Service) PlanAdopt(ctx context.Context, game *domain.Game, profileName 
 		s.stampDisplayVersion(scan.Untracked[i].Mod, false) // #458
 		plan.Matches[i].Untracked = scan.Untracked[i]
 		plan.Matches[i].ManagedElsewhere = managed[scan.Untracked[i].FileName]
+		// #684 re-review (4): the state is the game's, so a mod another
+		// profile has handed to another program is adopted the same way.
+		if by, ok := s.gameManagedBy(ctx, game, scan.Untracked[i]); ok && !plan.Matches[i].ManagedElsewhere {
+			plan.Matches[i].ManagedElsewhere = true
+			if plan.ManagedBy == "" {
+				plan.ManagedBy = by
+			}
+		}
 	}
 
 	// Both the duplicate preview and the staleness snapshot read the SAME
@@ -710,6 +721,16 @@ func (s *Service) adoptScannedMod(ctx context.Context, game *domain.Game, r Scan
 		r.Mod.Version = r.ResolvedFile.Version
 	}
 
+	// #684 re-review (4): a mod another profile of the game has handed to
+	// another program is that program's here too - adopted that way, under
+	// the game's label, whatever the plan asked.
+	if by, ok := s.gameManagedBy(ctx, game, r); ok {
+		if managedBy == nil {
+			label := domain.InstalledMod{ManagedBy: by}.ManagedByLabel()
+			step(r, AdoptNote, fmt.Sprintf("%s is managed by %s in another profile of this game, so it is adopted that way here too", r.FileName, label))
+		}
+		managedBy = &by
+	}
 	// For deploy_mode: copy, the mod is already in place - all that is
 	// missing is a cache entry pointing at the same bytes.
 	if game.DeployMode == domain.DeployCopy && managedBy == nil {
@@ -780,10 +801,21 @@ func (s *Service) adoptScannedMod(ctx context.Context, game *domain.Game, r Scan
 		if err != nil {
 			return fmt.Errorf("listing its files: %w", err)
 		}
-		if err := s.db.SaveManagedElsewhereMod(ctx, installedMod, game.ModPath, paths); err != nil {
+		profiles, err := s.db.SaveManagedElsewhereMod(ctx, installedMod, game.ModPath, paths)
+		if err != nil {
 			return fmt.Errorf("saving to database: %w", err)
 		}
 		s.supersedePendingProfileBackfill(ctx, game.ID, profileName, r.Mod.SourceID, r.Mod.ID)
+		// The state is the game's (#684 re-review): every other profile's
+		// row of the mod was marked with it, and none of them stays disabled.
+		for _, p := range profiles {
+			if p == profileName {
+				continue
+			}
+			if msg := s.recordProfileDisabled(ctx, game.ID, p, r.Mod.SourceID, r.Mod.ID, false); msg != "" {
+				step(r, AdoptNote, "Warning: "+msg)
+			}
+		}
 	} else if err := s.saveInstalledMod(ctx, installedMod); err != nil {
 		return fmt.Errorf("saving to database: %w", err)
 	}
@@ -881,4 +913,29 @@ func adoptedFilePaths(modPath, name string) ([]domain.DeployPath, error) {
 	}
 	slices.SortFunc(paths, domain.CompareDeployPaths)
 	return paths, nil
+}
+
+// gameManagedBy reports the program another profile of the game has r's
+// mod handed to (#684), and whether any has: the state is the game's, so
+// an adopt of the mod anywhere in the game takes it on. A local entry's
+// identity is new on every adopt, so its files answer too: a path a
+// managed mod of the game holds is the other program's. A failed read
+// reports none - the adopt goes on as asked, as install's own check does.
+func (s *Service) gameManagedBy(ctx context.Context, game *domain.Game, r ScanResult) (string, bool) {
+	if r.Mod == nil {
+		return "", false
+	}
+	if row, err := s.db.ManagedElsewhereRow(ctx, r.Mod.SourceID, r.Mod.ID, game.ID); err == nil && row != nil {
+		return row.ManagedBy, true
+	}
+	paths, err := adoptedFilePaths(game.ModPath, r.FileName)
+	if err != nil {
+		return "", false
+	}
+	for _, p := range paths {
+		if row, err := s.db.ManagedElsewhereHolder(ctx, game.ID, p); err == nil && row != nil {
+			return row.ManagedBy, true
+		}
+	}
+	return "", false
 }

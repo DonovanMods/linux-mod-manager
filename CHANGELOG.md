@@ -51,8 +51,9 @@ restore` takes them back (#683).** When another program (an addon's own
   created, duplicated or imported later keeps it managed, with its paths.
   **Manage with lmm again** (`--unset`) changes nothing on disk: lmm claims
   its recorded paths again, a file the other program replaced is kept as
-  the user's, never overwritten, and the list line becomes lmm's again on
-  its next sync. When the other program replaced some of its files, the
+  the user's, never overwritten, and the list line is lmm's again at once
+  (the lists re-sync, and a Baldur's Gate 3 module goes back to being one
+  lmm added), so a later disable or purge takes it out with the file. When the other program replaced some of its files, the
   result says how many (`replaced_files` on the JSON document) and offers
   #683's restore (`lmm mod restore`, the toast's **Restore lmm's files…**);
   it never runs it. A restore of a mod another program manages is
@@ -60,7 +61,15 @@ restore` takes them back (#683).** When another program (an addon's own
   the ordinary mod it is now. `lmm import` scan mode adopts an entry
   straight into this state with `--managed <entry>` and `--managed-by`,
   recording the files under an adopted folder, and the web adopt preview
-  has a per-entry checkbox. A Steam Workshop item can't be handed over:
+  has a per-entry checkbox. That marks every profile's row of the mod, and
+  a plain adopt of an entry whose mod (or, for a local entry, whose file)
+  another profile has handed over is adopted the same way, under the same
+  program, with a note saying why. A cache prune keeps any version the
+  mod's links in the game still point into: it reads the mod's set-aside
+  records, and `--include-uninstalled` first looks for links into the
+  cache in the game folders, so a mod you stopped tracking keeps the cache
+  entry its links use (a game folder it can't read keeps that game's
+  whole cache). A Steam Workshop item can't be handed over:
   Steam already manages it.
   Underneath, a managed mod is the second kind of external mod (#269): it
   shares the `external` column and the refusals, and two additive columns,
