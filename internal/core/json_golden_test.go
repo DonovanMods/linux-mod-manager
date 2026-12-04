@@ -4033,6 +4033,13 @@ func TestJSONGoldens(t *testing.T) {
 					UpdatePolicy: domain.UpdateNotify,
 				},
 				FilesReturned: 756,
+				// #683: the files the other program replaced, with the
+				// restore offered.
+				ReplacedFiles: &core.ReplacedFiles{
+					SourceID: "curseforge", ModID: "26886", ModName: "TradeSkillMaster",
+					Paths: []core.ReplacedPath{{Path: "TradeSkillMaster/Core.lua"}, {Path: "TradeSkillMaster/TSM.toc"}},
+					Note:  "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as an addon's own updater), so lmm kept them and the game still has them: TradeSkillMaster/Core.lua, TradeSkillMaster/TSM.toc - `lmm mod restore 26886 -s curseforge` puts lmm's files back",
+				},
 			},
 		},
 		{

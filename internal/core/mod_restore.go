@@ -116,6 +116,8 @@ func (s *Service) PlanRestoreReplaced(ctx context.Context, game *domain.Game, pr
 		return nil, err
 	}
 	switch {
+	case mod.ManagedElsewhere:
+		return nil, refuseRestoreManaged(mod)
 	case mod.External:
 		return nil, fmt.Errorf("%s is a Steam Workshop item lmm does not deploy, so it has no files to restore", mod.Name)
 	case !mod.Enabled || !mod.Deployed:

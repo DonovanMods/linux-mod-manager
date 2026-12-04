@@ -41,7 +41,8 @@ takes it, since they all share the game folder.
 
 --unset makes it an ordinary lmm-managed mod again. Nothing on disk
 changes: files the other program replaced count as yours under lmm's
-usual rule - kept, never overwritten - until you restore lmm's copy.
+usual rule - kept, never overwritten - until you restore lmm's copy with
+'lmm mod restore', which --unset names when there are any.
 
 Examples:
   lmm mod set-managed 26886 --game wow --by "TradeSkillMaster app"
@@ -99,10 +100,16 @@ func doModSetManaged(ctx context.Context, service *core.Service, game *domain.Ga
 	name := domain.SanitizeLine(result.Mod.Name)
 	if modManagedUnset {
 		fmt.Printf("%s %s: managed by lmm again\n", colorGreen("✓"), name)
-		if result.FilesReturned > 0 {
+		switch {
+		case result.ReplacedFiles != nil:
+			// #683: the files the other program replaced, and the restore
+			// that puts lmm's back - offered, never run from here.
+			fmt.Printf("  lmm claims its %d deployed path(s) again.\n", result.FilesReturned)
+			fmt.Printf("  %s\n", domain.SanitizeLine(result.ReplacedFiles.Note))
+		case result.FilesReturned > 0:
 			fmt.Printf("  lmm claims its %d deployed path(s) again. A file the other program replaced\n", result.FilesReturned)
 			fmt.Println("  is kept as yours, never overwritten, until you restore lmm's copy.")
-		} else {
+		default:
 			fmt.Printf("  Not deployed by lmm yet: run 'lmm deploy' to deploy it (files already there are kept as yours).\n")
 		}
 		return nil

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -66,4 +67,23 @@ func TestJSONGolden_ModSetManaged(t *testing.T) {
 		})
 		assertJSONCLIGolden(t, "mod_set_managed_unset_result", out)
 	})
+}
+
+// #683 x #684: after --unset, the files the other program replaced are
+// named and lmm's restore is offered - never run.
+func TestDoModSetManaged_UnsetOffersTheRestore(t *testing.T) {
+	svc, game, path := setupModRestoreTest(t)
+	ctx := context.Background()
+	require.NoError(t, svc.SaveGame(ctx, game))
+	_, err := svc.SetModManagedElsewhere(ctx, "src", "a", game.ID, "default", "Updater")
+	require.NoError(t, err)
+
+	withManagedFlags(t, "", true)
+	out := captureStdout(t, func() error { return doModSetManaged(ctx, svc, game, "a") })
+	assert.Contains(t, out, "✓ Mod A: managed by lmm again")
+	assert.Contains(t, out, "1 of its files was replaced outside lmm")
+	assert.Contains(t, out, "`lmm mod restore a -s src` puts lmm's files back")
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "UPDATER", string(got), "the restore is offered, not run")
 }

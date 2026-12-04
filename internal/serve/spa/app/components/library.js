@@ -40,6 +40,7 @@ import { ManualBadge, UpdateFromFileButton } from "./updatefromfile.js";
 import { ListedOffList, listedOffRefs } from "./listedoff.js";
 import { InlineJob } from "./jobprogress.js";
 import { copyTargets, openCopyToProfile } from "./plan_mod_copy.js";
+import { managedAgainToast } from "./managedelsewheremodal.js";
 
 const FILTER_LABELS = {
   all: "All",
@@ -389,7 +390,9 @@ export function Library({
   // manageWithLmm is issue 684's undo: the mod is managed by lmm again. The
   // menu has closed, so the outcome is a toast, as toggleLock's failure is.
   // Nothing on disk changes, which the toast says: a deploy places what is
-  // missing and keeps a file the other program left there as the user's.
+  // missing and keeps a file the other program left there as the user's -
+  // and the toast offers issue 683's restore when there are such files
+  // (managedAgainToast).
   async function manageWithLmm(row) {
     setMenuKey(null);
     try {
@@ -397,14 +400,7 @@ export function Library({
         row.source_id,
         row.id,
       );
-      actions.pushToast({
-        tone: "success",
-        title: `${row.name} is managed by lmm again`,
-        detail:
-          result?.files_returned > 0
-            ? "lmm claims its deployed files again. A file the other program replaced is kept as yours, never overwritten."
-            : "Deploy to place its files; any already there are kept as yours.",
-      });
+      actions.pushToast(managedAgainToast(row.name, result));
     } catch (err) {
       actions.pushToast({
         tone: "failure",

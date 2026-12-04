@@ -59,6 +59,7 @@ import { DEPLOY_ORIGIN } from "./components/topbar.js";
 import { PLAY_NOT_ACTIVE_REASON } from "./components/playbutton.js";
 import { updateFromFileInputID } from "./components/updatefromfile.js";
 import { copyReplaces } from "./components/plan_mod_copy.js";
+import { openRestoreReplaced } from "./components/plan_mod_restore.js";
 import { importSwitches } from "./components/plan_profile_import.js";
 import {
   fetchJobResult,
@@ -2547,6 +2548,19 @@ async function clearModManagedElsewhere(sourceID, modID) {
   return result;
 }
 
+/** restoreReplacedFiles opens issue 683's restore plan for a mod whose files
+ * another program replaced: the offer "Manage with lmm again" makes (issue
+ * 684, managedAgainToast), whose toast passes {source_id, mod_id, mod_name}.
+ * It only plans; the restore runs when the user confirms that plan. */
+function restoreReplacedFiles(mod) {
+  if (!mod?.source_id || !mod?.mod_id) return;
+  openRestoreReplaced({
+    actions: { openPlan },
+    finding: mod,
+    origin: `managed:${mod.source_id}:${mod.mod_id}:restore`,
+  });
+}
+
 /** setModCategory is issue 592's user category - the same single-step shape as
  * the settings above. The mods list is re-read on success, so a grouped
  * library moves the row to its new group. */
@@ -3638,6 +3652,7 @@ const actions = {
   openManagedElsewhereModal,
   setModManagedElsewhere,
   clearModManagedElsewhere,
+  restoreReplacedFiles,
   skipModUpdate,
   unskipModUpdate,
   skipAllUpdates,

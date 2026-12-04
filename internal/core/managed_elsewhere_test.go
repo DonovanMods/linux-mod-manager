@@ -337,6 +337,7 @@ func TestManagedElsewhere_ConflictsStillKnowItsPaths(t *testing.T) {
 func TestManagedElsewhere_UnsetMakesItManagedAndKeepsTheOtherProgramsFiles(t *testing.T) {
 	svc := newFlowsTestService(t)
 	game := managedTestGame(t)
+	require.NoError(t, svc.SaveGame(context.Background(), game))
 	paths := seedManagedMod(t, svc, game)
 	ctx := context.Background()
 
@@ -346,6 +347,15 @@ func TestManagedElsewhere_UnsetMakesItManagedAndKeepsTheOtherProgramsFiles(t *te
 	assert.False(t, res.Mod.ManagedElsewhere)
 	assert.False(t, res.Mod.External)
 	assert.Empty(t, res.Mod.ManagedBy)
+	// #683: the files the other program replaced are named, with the
+	// restore that puts lmm's back offered - never run by the clear.
+	require.NotNil(t, res.ReplacedFiles)
+	assert.Equal(t, 2, res.ReplacedFiles.Count())
+	assert.Contains(t, res.ReplacedFiles.Note, "`lmm mod restore tsm -s src` puts lmm's files back")
+	assertAppFiles(t, paths)
+	restore, err := svc.PlanRestoreReplaced(ctx, game, "default", "src", "tsm")
+	require.NoError(t, err)
+	assert.Len(t, restore.Restore, 2, "the offered restore has them to put back")
 
 	files, err := svc.GetDeployedFilesForMod(ctx, game.ID, "default", "src", "tsm")
 	require.NoError(t, err)
@@ -678,4 +688,40 @@ func TestManagedElsewhere_PerGame_DuplicateCarriesTheHeldPaths(t *testing.T) {
 	assert.Equal(t, "TSM app", row.ManagedBy)
 	assertHeldPathsKnown(t, svc, game, "dup")
 	assertAppFiles(t, paths)
+}
+
+// #683 x #684: a mod another program manages is never in a plan's or
+// verify's replaced files - those files are that program's by design -
+// and a restore of it is refused in the program's words.
+func TestManagedElsewhere_NeverInReplacedFiles(t *testing.T) {
+	svc := newFlowsTestService(t)
+	game := managedTestGame(t)
+	require.NoError(t, svc.SaveGame(context.Background(), game))
+	seedManagedMod(t, svc, game)
+	ctx := context.Background()
+
+	deploy, err := svc.PlanDeploy(ctx, game, "default", core.DeployOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, deploy.ReplacedFiles)
+	apply, err := svc.PlanProfileApply(ctx, game, "default")
+	require.NoError(t, err)
+	assert.Empty(t, apply.ReplacedFiles)
+	_, err = svc.NewProfileManager().Create(ctx, game.ID, "other")
+	require.NoError(t, err)
+	sw, err := svc.PlanProfileSwitch(ctx, game, "other")
+	require.NoError(t, err)
+	assert.Empty(t, sw.ReplacedFiles)
+
+	report, err := svc.VerifyReport(ctx, game, "default", core.VerifyOptions{Tier: core.VerifyFull, Force: true}, nil)
+	require.NoError(t, err)
+	for _, f := range report.Result.Findings {
+		assert.Empty(t, f.Paths, "%+v", f)
+		assert.NotEqual(t, core.VerifyStatusDeployedModified, f.Status, "%+v", f)
+	}
+
+	_, err = svc.PlanRestoreReplaced(ctx, game, "default", "src", "tsm")
+	assertExternalRefusal(t, err, "restore")
+	assert.Contains(t, err.Error(), "TSM app manages this mod's files")
+	assert.Contains(t, err.Error(), "lmm mod set-managed tsm --unset")
+	assert.NotContains(t, err.Error(), "Steam")
 }

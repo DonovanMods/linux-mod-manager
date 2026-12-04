@@ -142,3 +142,64 @@ func TestE2E_ManagedElsewhere_SlideOverNamesTheProgramAndUndoes(t *testing.T) {
 	assert.False(t, row.ManagedElsewhere)
 	assert.Empty(t, f.BrowserErrors())
 }
+
+// #683 x #684: "Manage with lmm again" on a mod whose files the other
+// program replaced says so and OFFERS #683's restore - a toast action that
+// opens the restore plan. Nothing is restored unless the user confirms
+// that plan; here they cancel it, so the other program's files stay.
+func TestE2E_ManagedElsewhere_ManageWithLmmAgainOffersTheRestore(t *testing.T) {
+	f, files := newE2EReplacedFilesFixture(t)
+	_, err := f.Svc.SetModManagedElsewhere(t.Context(), "fake", "tsm", f.Game.ID, "default", "TSM app")
+	require.NoError(t, err)
+
+	const addonRow = `Array.from(document.querySelectorAll(".mod-row")).find((r) => r.textContent.includes("Trade Addon"))`
+	const offer = `.toast [data-action="toast-action"]`
+	const modal = `.modal[data-kind="mod_restore"]`
+	var offerLabel, toastText string
+	var listed int
+	f.runInBrowser(t,
+		chromedp.Navigate(f.HomePath()),
+		chromedp.WaitVisible(`.library__table`, chromedp.ByQuery),
+		chromedp.Evaluate(addonRow+`.querySelector('[data-action="row-menu"]').click();`, nil),
+		chromedp.WaitVisible(`.row-menu`, chromedp.ByQuery),
+		clickWhenSettled(`.row-menu [data-action="manage-with-lmm"]`),
+		chromedp.WaitVisible(offer, chromedp.ByQuery),
+		textContent(offer, &offerLabel),
+		textContent(`.toast`, &toastText),
+		clickWhenSettled(offer),
+		planOpen("mod_restore"),
+		chromedp.Evaluate(`document.querySelectorAll('`+modal+` [data-testid="restore-paths"] li').length`, &listed),
+		clickWhenSettled(modal+` [data-action="cancel"]`),
+		waitGone(modal),
+	)
+	assert.Contains(t, offerLabel, "Restore lmm's files")
+	assert.Contains(t, toastText, "4 of its files were replaced outside lmm")
+	assert.Equal(t, 4, listed, "the offered restore lists every file it would overwrite")
+	for rel := range files {
+		got, err := os.ReadFile(filepath.Join(f.Game.ModPath, filepath.FromSlash(rel)))
+		require.NoError(t, err)
+		assert.Equal(t, "the updater's", string(got), "the restore is offered, never run by itself")
+	}
+	row, err := f.Svc.GetInstalledMod(t.Context(), "fake", "tsm", f.Game.ID, "default")
+	require.NoError(t, err)
+	assert.False(t, row.ManagedElsewhere)
+	assert.Empty(t, f.BrowserErrors())
+}
+
+// The slide-over's "Manage with lmm again" makes the same offer.
+func TestE2E_ManagedElsewhere_SlideOverUndoOffersTheRestore(t *testing.T) {
+	f, _ := newE2EReplacedFilesFixture(t)
+	_, err := f.Svc.SetModManagedElsewhere(t.Context(), "fake", "tsm", f.Game.ID, "default", "TSM app")
+	require.NoError(t, err)
+
+	const offer = `.toast [data-action="toast-action"]`
+	f.runInBrowser(t,
+		chromedp.Navigate(f.SlideOverPath("fake", "tsm")),
+		chromedp.WaitVisible(`[data-testid="managed-by-program"]`, chromedp.ByQuery),
+		clickWhenSettled(`[data-testid="managed-by-program"] [data-action="manage-with-lmm"]`),
+		chromedp.WaitVisible(offer, chromedp.ByQuery),
+		clickWhenSettled(offer),
+		planOpen("mod_restore"),
+	)
+	assert.Empty(t, f.BrowserErrors())
+}

@@ -25,5 +25,19 @@
   },
   "locked": false,
   "update_policy": "notify",
-  "files_returned": 756
+  "files_returned": 756,
+  "replaced_files": {
+    "source_id": "curseforge",
+    "mod_id": "26886",
+    "mod_name": "TradeSkillMaster",
+    "paths": [
+      {
+        "path": "TradeSkillMaster/Core.lua"
+      },
+      {
+        "path": "TradeSkillMaster/TSM.toc"
+      }
+    ],
+    "note": "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as an addon's own updater), so lmm kept them and the game still has them: TradeSkillMaster/Core.lua, TradeSkillMaster/TSM.toc - `lmm mod restore 26886 -s curseforge` puts lmm's files back"
+  }
 }

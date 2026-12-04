@@ -15,6 +15,40 @@ import { ApiError } from "../api.js";
  * name, so the field stops there. */
 export const MAX_MANAGED_BY = 120;
 
+/** managedAgainToast is the toast for "Manage with lmm again" (issue 684)
+ * from any surface, given the clear's core.ManagedElsewhereResult. When
+ * the other program replaced some of the mod's files, it says so in core's
+ * words and OFFERS issue 683's restore - a toast action that opens the
+ * restore plan, never a restore by itself: the restore overwrites files lmm
+ * now judges the user's, so it has its own confirmation. The toast stays
+ * until dismissed then, so the offer does not vanish before it is read. */
+export function managedAgainToast(name, result) {
+  const replaced = result?.replaced_files;
+  if (replaced) {
+    return {
+      tone: "success",
+      sticky: true,
+      title: `${name} is managed by lmm again`,
+      detail: replaced.note,
+      action: "restoreReplacedFiles",
+      actionLabel: "Restore lmm's files…",
+      actionArg: {
+        source_id: replaced.source_id,
+        mod_id: replaced.mod_id,
+        mod_name: replaced.mod_name,
+      },
+    };
+  }
+  return {
+    tone: "success",
+    title: `${name} is managed by lmm again`,
+    detail:
+      result?.files_returned > 0
+        ? "lmm claims its deployed files again. A file the other program replaced is kept as yours, never overwritten."
+        : "Deploy to place its files; any already there are kept as yours.",
+  };
+}
+
 /** ManagedElsewhereModal renders the shared modal slot when it holds a
  * "managed-elsewhere" modal. Self-guarded on the slot's shape, like every
  * modal. */

@@ -30,6 +30,7 @@ import { displayVersion } from "../version.js";
 import { authorTitle, displayAuthor } from "../author.js";
 import { InlineJob } from "./jobprogress.js";
 import { copyTargets, openCopyToProfile } from "./plan_mod_copy.js";
+import { managedAgainToast } from "./managedelsewheremodal.js";
 import { ModPageLink } from "./modpagelink.js";
 import {
   MANUAL_DOWNLOAD_NOTE,
@@ -1015,7 +1016,13 @@ export function ManagedByProgram({ row, actions }) {
     setBusy(true);
     setError("");
     try {
-      await actions.clearModManagedElsewhere(row.source_id, row.id);
+      const result = await actions.clearModManagedElsewhere(
+        row.source_id,
+        row.id,
+      );
+      // The block goes away with the state, so the outcome - and issue
+      // 683's restore, when the other program replaced files - is a toast.
+      actions.pushToast(managedAgainToast(row.name, result));
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {

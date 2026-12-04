@@ -102,6 +102,7 @@ const (
 	reasonManagedNoAutoUpdate  = "%s keeps this mod up to date, so lmm never updates it and \"auto\" would never do anything"
 	reasonManagedAlreadyHanded = "already tracked as managed by %s - turn that off first (`lmm mod set-managed %[2]s --unset`) if you want lmm to install its own copy"
 	reasonManagedNoCopy        = "%s manages this mod's files in this profile - turn that off first (`lmm mod set-managed %[2]s --unset`) to copy it"
+	reasonManagedNoRestore     = "%s manages this mod's files, so lmm has none of its own to restore - turn that off first (`lmm mod set-managed %[2]s --unset`)"
 	// ReasonSourceExternalNotHandable refuses SetModManagedElsewhere on a
 	// Steam Workshop item: its source's own client already manages it, and
 	// lmm tracks it that way.
@@ -208,6 +209,12 @@ type ManagedElsewhereResult struct {
 	// the user's under #466's rules - kept, never overwritten - until the
 	// user restores lmm's copy. omitzero.
 	FilesReturned int `json:"files_returned,omitzero"`
+	// ReplacedFiles, on a clear, is the mod's files the other program
+	// replaced in the game's active profile (#683), which lmm now keeps as
+	// the user's: its Note offers restoring lmm's copy (`lmm mod restore`,
+	// PlanRestoreReplaced), which the clear never runs itself - it
+	// overwrites files and needs its own confirmation. omitempty.
+	ReplacedFiles *ReplacedFiles `json:"replaced_files,omitempty"`
 	// Notes are advisories about the change (a profile write that did not
 	// land). omitempty.
 	Notes []string `json:"notes,omitempty"`
@@ -324,15 +331,49 @@ func (s *Service) ClearModManagedElsewhere(ctx context.Context, sourceID, modID,
 	// The mod's plugin, archive or pak is lmm's again: the next sync takes
 	// its list entry back the ordinary way.
 	notes := s.resyncLists(ctx, gameID)
-	// #683 seam: restoring lmm's copy of the files the other program
-	// replaced is #683's restore Plan/Apply, which the user runs (it
-	// overwrites files lmm now judges theirs, so it needs its own
-	// confirmation). Clearing the state never overwrites anything.
+	// Restoring lmm's copy of the files the other program replaced is
+	// #683's restore Plan/Apply, which the user runs (it overwrites files
+	// lmm now judges theirs, so it needs its own confirmation): the result
+	// names them and offers it. Clearing the state never overwrites
+	// anything.
+	replaced, msg := s.replacedAfterClear(ctx, gameID, sourceID, modID)
+	if msg != "" {
+		notes = append(notes, msg)
+	}
 	settings, err := s.modSettingResult(ctx, sourceID, modID, gameID, profileName)
 	if err != nil {
 		return nil, err
 	}
-	return &ManagedElsewhereResult{ModSettingResult: *settings, FilesReturned: restored, Notes: notes}, nil
+	return &ManagedElsewhereResult{ModSettingResult: *settings, FilesReturned: restored, ReplacedFiles: replaced, Notes: notes}, nil
+}
+
+// replacedAfterClear is the files of sourceID/modID that were replaced
+// outside lmm in gameID's active profile - the deployment a restore puts
+// lmm's files back into - once ClearModManagedElsewhere has given the mod
+// its records back, or nil when there are none (or the mod is not
+// deployed there). A read that fails is a note, never the clear's error:
+// the state is already off.
+func (s *Service) replacedAfterClear(ctx context.Context, gameID, sourceID, modID string) (*ReplacedFiles, string) {
+	game, err := s.GetGame(gameID)
+	if err != nil {
+		return nil, ""
+	}
+	live, err := s.liveProfile(ctx, gameID)
+	if err != nil {
+		return nil, ""
+	}
+	row, err := s.GetInstalledMod(ctx, sourceID, modID, gameID, live)
+	if err != nil || !row.Enabled || !row.Deployed {
+		return nil, ""
+	}
+	groups, err := s.replacedFilesOf(ctx, game, live, []domain.InstalledMod{*row}, ReplacedFiles.resultNote, true)
+	if err != nil {
+		return nil, fmt.Sprintf("lmm could not check which of its files the other program replaced: %v", err)
+	}
+	if len(groups) == 0 {
+		return nil, ""
+	}
+	return &groups[0], ""
 }
 
 // managedElsewhereKnownPaths is where lmm last knew a managed-elsewhere
@@ -479,4 +520,16 @@ func (s *Service) resyncLists(ctx context.Context, gameID string) []string {
 	}
 	warnings := s.syncPluginList(ctx, game, profile).warnings()
 	return append(warnings, loadOrderWarnings(s.syncLoadOrders(ctx, game, profile))...)
+}
+
+// refuseRestoreManaged is PlanRestoreReplaced's refusal for a mod another
+// program manages (#683 x #684): its files are that program's by design,
+// so there is nothing of lmm's to put back while the state lasts.
+func refuseRestoreManaged(mod *domain.InstalledMod) error {
+	return &ExternalModError{
+		Op:      "restore",
+		Mod:     domain.ModReference{SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version},
+		ModName: mod.Name,
+		Reason:  fmt.Sprintf(reasonManagedNoRestore, mod.ManagedByLabel(), mod.ID),
+	}
 }
