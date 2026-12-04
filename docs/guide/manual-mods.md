@@ -225,8 +225,11 @@ lmm mod set-managed 26886 --unset
 
 That also applies to every profile. Nothing on disk changes when you do
 it. If the other program replaced a file lmm had deployed, lmm keeps that
-file as yours and never overwrites it. lmm takes the mod's line in the
-game's plugin or load-order list back the next time it updates that list.
+file as yours and never overwrites it. lmm tells you how many such files
+there are and offers **Restore lmm's files…** (in the terminal, the
+`lmm mod restore` command it names), which puts lmm's copies back once you
+confirm its preview. lmm takes the mod's line in the game's plugin or
+load-order list back the next time it updates that list.
 
 A mod you haven't adopted yet can be adopted this way straight away. In the
 adopt preview, tick **Managed by another program** beside it. In the

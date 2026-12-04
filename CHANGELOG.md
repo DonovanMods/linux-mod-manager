@@ -52,7 +52,11 @@ restore` takes them back (#683).** When another program (an addon's own
   **Manage with lmm again** (`--unset`) changes nothing on disk: lmm claims
   its recorded paths again, a file the other program replaced is kept as
   the user's, never overwritten, and the list line becomes lmm's again on
-  its next sync. A snapshot taken while the mod was managed restores it as
+  its next sync. When the other program replaced some of its files, the
+  result says how many (`replaced_files` on the JSON document) and offers
+  #683's restore (`lmm mod restore`, the toast's **Restore lmm's files…**);
+  it never runs it. A restore of a mod another program manages is
+  refused. A snapshot taken while the mod was managed restores it as
   the ordinary mod it is now. `lmm import` scan mode adopts an entry
   straight into this state with `--managed <entry>` and `--managed-by`,
   recording the files under an adopted folder, and the web adopt preview
