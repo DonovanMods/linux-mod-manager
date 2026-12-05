@@ -7,6 +7,14 @@
 
 import { deployedKey, deployedPath } from "../deploypath.js";
 import { html, useState } from "../render.js";
+import { describe } from "../describe.js";
+import {
+  APPLY_DESCRIPTION,
+  APPLY_LABEL,
+  IMPORT_COLLECTION_DESCRIPTION,
+  SYNC_DESCRIPTION,
+  SYNC_LABEL,
+} from "../descriptions.js";
 import {
   findingLabel,
   findingSubject,
@@ -55,10 +63,11 @@ const UPDATES_ALL_ORIGIN = "updates:all";
 // HEALTH_REPAIR_ALL_ORIGIN is the Health card's "Repair all" control.
 const HEALTH_REPAIR_ALL_ORIGIN = "health:repair-all";
 
-// PROFILE_APPLY_ORIGIN is the Profile card's "Apply profile…" control.
+// PROFILE_APPLY_ORIGIN is the Profile card's "Apply to game…" control.
 const PROFILE_APPLY_ORIGIN = "profile:apply";
 
-// PROFILE_SYNC_ORIGIN is the Profile card's "Sync…" control (C-3).
+// PROFILE_SYNC_ORIGIN is the Profile card's "Update from game…" control
+// (C-3; "Sync…" until issue 686).
 const PROFILE_SYNC_ORIGIN = "profile:sync";
 
 /** rowReason is a Health row's tooltip: why the row offers no Repair, in
@@ -185,7 +194,14 @@ export function AttentionCards({
     ? Math.max(0, finish.left - (drift?.unresolved ?? 0))
     : finish.left;
   const notInstalled = Math.max(0, listedNotInstalled - todosCounted);
-  const notListed = mods ? notListedCount(state, mods) : 0;
+  // Issue 686: for the active profile with drift, core's own count - the
+  // one its unlisted_names are the first of - so the card's number and the
+  // names beside it never disagree. The subtraction stays for any other.
+  const notListed = drift
+    ? (drift.unlisted ?? 0)
+    : mods
+      ? notListedCount(state, mods)
+      : 0;
   const driftTotal = drift
     ? Math.max(0, driftCount(drift) - (listedNotInstalled - notInstalled))
     : 0;
@@ -392,7 +408,7 @@ function SkippedUpdates({ rows, actions }) {
           type="button"
           class="button button--small"
           data-action="unskip-all"
-          title="Offer every skipped update again"
+          ...${describe("Offers every skipped update again (lmm update --unskip-all).")}
           onClick=${() =>
             // issue 667: issue 542's Unskip, for every row at once.
             runSkip(actions, "unskip", { all: true }, () =>
@@ -413,6 +429,7 @@ function SkippedUpdates({ rows, actions }) {
                 type="button"
                 class="button button--small"
                 data-action="unskip-update"
+                ...${describe("Offers this mod's skipped update again (lmm mod unskip-update).")}
                 aria-label=${`Unskip the update for ${mod.name}`}
                 onClick=${() =>
                   runSkip(actions, "unskip", mod, () =>
@@ -535,7 +552,7 @@ function CollectionLockNote({
           type="button"
           class="button button--small"
           data-action="update-collection"
-          title="Fetch the collection's newer version and update this profile to it (lmm profile sync --collection)"
+          ...${describe("Fetches the collection's newer revision and updates this profile to it (lmm profile sync --collection).")}
           onClick=${() =>
             actions.openPlan({
               kind: "collection_update",
@@ -603,6 +620,7 @@ function RelinkSuccessorButton({
       type="button"
       class="button button--small"
       data-action="relink-successor"
+      ...${describe(`Points this mod at ${successor.mod_id}, the page its source moved it to, keeping its files (lmm mod edit).`)}
       onClick=${() =>
         actions.openPlan({
           kind: "mod_relink",
@@ -788,9 +806,9 @@ function DismissNoticeButton({ notice, name, actions }) {
     type="button"
     class="button button--small"
     data-action="dismiss-notice"
+    ...${describe("Stops showing this notice; nothing about the mod changes.")}
     data-notice=${noticeID(notice)}
     aria-label=${`Dismiss the notice about ${name}`}
-    title="Got it: stop showing this notice"
     onClick=${(e) => runDismiss(actions, e.currentTarget, notice, name)}
   >
     Dismiss
@@ -982,6 +1000,7 @@ function UpdatesCard({
               html`<button
                 type="button"
                 class="button button--link"
+                ...${describe("Opens the automatic update's job, with each step and what went wrong.")}
                 onClick=${() =>
                   navigate(
                     `${contextPath(state.route.game, state.route.profile)}?job=${encodeURIComponent(failure.job_id)}`,
@@ -1199,8 +1218,8 @@ function UpdatesCard({
                             type="button"
                             class="button button--small"
                             data-action="skip-update"
+                            ...${describe("Hides this update until a newer version appears, without pinning the mod (lmm mod skip-update).")}
                             aria-label=${`Skip this update for ${u.installed_mod.name}`}
-                            title="Hide this update until a newer version appears"
                             onClick=${() =>
                               // issue 542: the row's own new_version, so the
                               // skip names exactly the update on screen.
@@ -1225,6 +1244,7 @@ function UpdatesCard({
                   type="button"
                   class="button"
                   data-action="check-updates"
+                  ...${describe("Asks every source again whether a newer version of each mod exists (lmm update).")}
                   onClick=${onRefresh}
                 >
                   Check again
@@ -1237,7 +1257,7 @@ function UpdatesCard({
                       type="button"
                       class="button"
                       data-action="skip-all"
-                      title="Hide every update listed here until a newer version appears"
+                      ...${describe("Hides every update listed here until a newer version appears (lmm update --skip-all).")}
                       disabled=${skippable.length === 0 || skipping}
                       onClick=${skipAll}
                     >
@@ -1253,6 +1273,7 @@ function UpdatesCard({
                         type="button"
                         class="button button--primary"
                         data-action="update-all"
+                        ...${describe("Shows a plan to update every mod listed here, then updates them on Confirm (lmm update --all).")}
                         disabled=${applicable.length === 0}
                         onClick=${updateAll}
                       >
@@ -1269,6 +1290,7 @@ function UpdatesCard({
                         type="button"
                         class="button"
                         data-action="update-selected"
+                        ...${describe("Shows a plan to update the ticked mods, then updates them on Confirm (lmm update <mod>).")}
                         disabled=${taken.length === 0}
                         onClick=${updateSelected}
                       >
@@ -1506,6 +1528,7 @@ function HealthCard({
                                   type="button"
                                   class="button button--small"
                                   data-action="restore-replaced"
+                                  ...${describe("Puts this mod's own files back where something other than lmm replaced them (lmm mod restore).")}
                                   onClick=${() =>
                                     openRestoreReplaced({
                                       actions,
@@ -1529,6 +1552,7 @@ function HealthCard({
                                     type="button"
                                     class="button button--small"
                                     data-action="repair"
+                                    ...${describe("Re-downloads or re-records this mod's damaged files (lmm verify --fix).")}
                                     onClick=${() => repair(f.mod_id, f.mod_name)}
                                   >
                                     Repair
@@ -1539,6 +1563,7 @@ function HealthCard({
                                     type="button"
                                     class="button button--small"
                                     data-action="set-mod-path"
+                                    ...${describe("Opens the game's settings to point lmm at the folder the game loads mods from (lmm game edit).")}
                                     onClick=${() =>
                                       navigate(
                                         modPathEditPath(
@@ -1593,7 +1618,12 @@ function HealthCard({
               ${
                 !deferred &&
                 html`<div class="card__actions">
-                  <button type="button" class="button" onClick=${onReverify}>
+                  <button
+                    type="button"
+                    class="button"
+                    ...${describe("Checks every installed mod's files again, against the cache and the game folder (lmm verify).")}
+                    onClick=${onReverify}
+                  >
                     Re-verify
                   </button>
                   <${InlineJob}
@@ -1606,6 +1636,7 @@ function HealthCard({
                       type="button"
                       class="button"
                       data-action="repair-all"
+                      ...${describe("Shows a plan to repair every finding lmm can fix, then repairs them on Confirm (lmm verify --fix).")}
                       disabled=${!findings.some((f) => f.fixable)}
                       onClick=${repairAll}
                     >
@@ -1671,7 +1702,7 @@ export function verifyCoverage(result) {
  * INSTALLED mod (GET /api/v1/mods). Planning the mutation would answer it
  * exactly, but a plan is a mutation-shaped round trip with a server-side
  * handle and a TTL, and Mission Control renders on every hydrate - so the
- * card is derived, and the PLAN behind "Apply profile…" is what tells the
+ * card is derived, and the PLAN behind "Apply to game…" is what tells the
  * precise truth.
  *
  * The one case the subtraction understates: core.ListMods also lists a mod
@@ -1805,6 +1836,67 @@ export function notListedCount(state, mods) {
   return Math.max(0, enabled - summary.mod_count);
 }
 
+/** nameList names count mods from names (core's first few, in load
+ * order): "A", "A and B", "A, B and C", "A, B, C and 2 more" - or "" when
+ * there are none to name. Exported for the browser unit test that pins
+ * it. */
+export function nameList(names, count) {
+  const shown = (names ?? []).slice(0, count);
+  if (shown.length === 0) return "";
+  const more = count - shown.length;
+  if (more > 0) return `${shown.join(", ")} and ${more} more`;
+  if (shown.length === 1) return shown[0];
+  return `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
+}
+
+/** ProfileChoices says, in the card's own text, what each of its buttons
+ * would do to the mods the card names (issue 686): the two directions part
+ * ways exactly here, and a button's description is only seen once it is
+ * hovered or focused. One sentence per drift the card shows, with the
+ * direction of each command spelled out. */
+function ProfileChoices({
+  notInstalled,
+  notListed,
+  versionCount,
+  versions,
+  offerApply,
+}) {
+  const apply = html`<strong>${APPLY_LABEL}</strong>`;
+  const sync = html`<strong>${SYNC_LABEL}</strong>`;
+  const them = (n) => (n === 1 ? "it" : "them");
+  const lines = [];
+  if (notInstalled > 0) {
+    lines.push(
+      offerApply
+        ? html`${apply}${` installs ${them(notInstalled)}; `}${sync}${` removes ${them(notInstalled)} from the profile instead.`}`
+        : html`${sync}${` removes ${them(notInstalled)} from the profile.`}`,
+    );
+  } else if (notListed > 0) {
+    lines.push(
+      offerApply
+        ? html`${apply}${` disables ${them(notListed)}; `}${sync}${` adds ${them(notListed)} to the profile instead.`}`
+        : html`${sync}${` adds ${them(notListed)} to the profile.`}`,
+    );
+  }
+  if (versions && offerApply) {
+    // The mods are named in their own row above; this says what Apply
+    // does about them - "also" when the line above already spoke of
+    // other mods as "them".
+    lines.push(
+      lines.length > 0
+        ? html`${apply}${` also reinstalls the ${versionCount === 1 ? "mod" : "mods"} at another version, at the ${versionCount === 1 ? "version" : "versions"} the profile names.`}`
+        : html`${apply}${` reinstalls ${them(versionCount)} at the ${versionCount === 1 ? "version" : "versions"} the profile names.`}`,
+    );
+  }
+  if (lines.length === 0 && offerApply) {
+    lines.push(html`${apply}${" makes what is installed match the profile."}`);
+  }
+  if (lines.length === 0) return null;
+  return html`<div class="profile-choices" data-testid="profile-choices">
+    ${lines.map((line) => html`<p class="profile-choices__line">${line}</p>`)}
+  </div>`;
+}
+
 /** ProfileCard is the design's third attention state (issue 334): the
  * profile and the installed set have drifted apart, and there are exactly
  * two commands that close the gap - `lmm profile apply` pulls the INSTALLS
@@ -1834,6 +1926,14 @@ function ProfileCard({
       : notListed > 0
         ? `${notListed} installed mod${notListed === 1 ? "" : "s"} ${notListed === 1 ? "is" : "are"} not in this profile's load order`
         : "";
+  // Issue 686: which mods, by name - core names the active profile's
+  // (ProfileDrift's *_names); another profile's are only counted.
+  const named =
+    notInstalled > 0
+      ? nameList(drift?.not_installed_names, notInstalled)
+      : notListed > 0
+        ? nameList(drift?.unlisted_names, notListed)
+        : "";
   const offSentence = `${listedOff.length} mod${listedOff.length === 1 ? "" : "s"} in this profile ${listedOff.length === 1 ? "is" : "are"} switched off and not downloaded`;
   // Issue 641: the rest of what an apply would change, named by reason. A
   // reason the sentence above already says is left out of it: the
@@ -1841,6 +1941,14 @@ function ProfileCard({
   // the not-listed one. Mods the profile switches off are named either way.
   const driftSkip = ["not_installed"];
   if (notInstalled === 0 && notListed > 0) driftSkip.push("unlisted");
+  // Issue 686: mods at another version get a sentence of their own, with
+  // their names, rather than a count in the drift row as well.
+  const versionCount = drift?.version ?? 0;
+  const versions = nameList(drift?.version_names, versionCount);
+  if (versions) driftSkip.push("version");
+  const versionSentence = versions
+    ? `${versionCount} mod${versionCount === 1 ? "" : "s"} ${versionCount === 1 ? "is" : "are"} at another version than the profile names: ${versions}`
+    : "";
   const driftLine = drift ? driftSummary(drift, driftSkip) : "";
   // Apply is offered on what the apply plan would do: for the active
   // profile, its drift; for another, the listed mods it lacks (whose plan
@@ -1859,8 +1967,8 @@ function ProfileCard({
     actions.openPlan({
       kind: "profile_apply",
       origin: PROFILE_APPLY_ORIGIN,
-      title: `Apply ${state.route.profile}`,
-      confirmLabel: "Apply profile",
+      title: `Apply ${state.route.profile} to the game`,
+      confirmLabel: "Apply to game",
       options: { profile: state.route.profile },
     });
   }
@@ -1869,8 +1977,8 @@ function ProfileCard({
     actions.openPlan({
       kind: "profile_sync",
       origin: PROFILE_SYNC_ORIGIN,
-      title: `Sync ${state.route.profile}`,
-      confirmLabel: "Sync",
+      title: `Update ${state.route.profile} from the game`,
+      confirmLabel: "Update profile",
       options: { profile: state.route.profile },
     });
   }
@@ -1881,8 +1989,16 @@ function ProfileCard({
       <ul class="card__list">
         ${
           sentence &&
-          html`<li class="card__row">
-            <span class="card__row-name">${sentence}</span>
+          html`<li class="card__row" data-testid="profile-sentence">
+            <span class="card__row-name"
+              >${named ? `${sentence}: ${named}` : sentence}</span
+            >
+          </li>`
+        }
+        ${
+          versionSentence &&
+          html`<li class="card__row" data-testid="profile-versions">
+            <span class="card__row-name">${versionSentence}</span>
           </li>`
         }
         ${
@@ -1907,6 +2023,13 @@ function ProfileCard({
         }
       </ul>
       <${ListedOffList} refs=${listedOff} state=${state} actions=${actions} />
+      <${ProfileChoices}
+        notInstalled=${notInstalled}
+        notListed=${notListed}
+        versionCount=${versionCount}
+        versions=${versions}
+        offerApply=${offerApply}
+      />
       <div class="card__actions">
         ${
           (finish?.left ?? 0) > 0 &&
@@ -1914,6 +2037,7 @@ function ProfileCard({
             type="button"
             class="button button--primary"
             data-action="finish-collection"
+            ...${describe("Lists the collection's items lmm could not install on its own, and lets you resolve each one (lmm profile finish).")}
             onClick=${() =>
               actions.openFinishCollection({
                 game: state.route.game,
@@ -1935,9 +2059,10 @@ function ProfileCard({
               type="button"
               class="button"
               data-action="apply-profile"
+              ...${describe(APPLY_DESCRIPTION)}
               onClick=${apply}
             >
-              Apply profile…
+              ${`${APPLY_LABEL}…`}
             </button>
           <//>`
         }
@@ -1950,9 +2075,10 @@ function ProfileCard({
             type="button"
             class="button"
             data-action="sync-profile"
+            ...${describe(SYNC_DESCRIPTION)}
             onClick=${sync}
           >
-            Sync…
+            ${`${SYNC_LABEL}…`}
           </button>
         <//>
         ${
@@ -1963,6 +2089,7 @@ function ProfileCard({
           type="button"
           class="button"
           data-action="import-collection"
+          ...${describe(IMPORT_COLLECTION_DESCRIPTION)}
           onClick=${() => actions.openImportCollectionModal()}
         >
           Import collection…
@@ -1988,9 +2115,9 @@ function CardError({ message, detail, onRetry }) {
 }
 
 function ConflictsCard({ state, rows, error, onRetry, actions }) {
-  // Demo item 9 (unit 6 gate review): "Resolve…" used to always land the
-  // reorder modal at the top of the list, same as the library's own plain
-  // "Reorder…" - on a long profile the owner had to hunt for the two mods
+  // Demo item 9 (unit 6 gate review): "Choose winner…" ("Resolve…" until
+  // issue 686) used to always land the reorder modal at the top of the
+  // list, same as the library's own plain "Reorder…" - on a long profile the owner had to hunt for the two mods
   // they just clicked about. c.owner is the file's CURRENT deployed
   // provider (this row's own label lists it first, "owner ↔ also_in"),
   // which is what "Reorder here" already scrolls to for a single mod's own
@@ -2029,8 +2156,8 @@ function ConflictsCard({ state, rows, error, onRetry, actions }) {
                         type="button"
                         class="button button--small"
                         data-action="mark-known"
+                        ...${describe("Says the winning mod is meant to override the others here, so this conflict is no longer reported (lmm conflicts ack).")}
                         aria-label=${`Mark the conflict on ${deployedPath(c.path, c.root)} as intended`}
-                        title="The winner is meant to override the others: stop reporting this conflict"
                         onClick=${() =>
                           runConflictMark(
                             actions,
@@ -2044,9 +2171,10 @@ function ConflictsCard({ state, rows, error, onRetry, actions }) {
                         type="button"
                         class="button button--small"
                         data-action="resolve"
+                        ...${describe("Opens the load order at this file, to choose which mod wins it (lmm profile reorder).")}
                         onClick=${() => resolve(c)}
                       >
-                        Resolve…
+                        Choose winner…
                       </button>
                     </li>
                   `,
@@ -2057,7 +2185,7 @@ function ConflictsCard({ state, rows, error, onRetry, actions }) {
                   type="button"
                   class="button"
                   data-action="mark-all-known"
-                  title="Accept every conflict as it stands: each file's winner is meant to override the others"
+                  ...${describe("Accepts every conflict as it stands: each file's winner is meant to override the others (lmm conflicts ack --all-current).")}
                   onClick=${() =>
                     runConflictMark(
                       actions,
@@ -2115,6 +2243,7 @@ function KnownConflicts({ rows, actions }) {
                 type="button"
                 class="button button--small"
                 data-action="unmark-known"
+                ...${describe("Reports this conflict again (lmm conflicts unack).")}
                 aria-label=${`Unmark the conflict on ${deployedPath(c.path, c.root)}`}
                 onClick=${() =>
                   runConflictMark(actions, "unmark the conflict", () =>

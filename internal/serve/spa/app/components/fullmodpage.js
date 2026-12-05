@@ -49,6 +49,7 @@
 
 import { deployedKey, deployedPath } from "../deploypath.js";
 import { html, useEffect, useMemo, useState } from "../render.js";
+import { refusal } from "../describe.js";
 import { contextPath, modPageKey } from "../router.js";
 import { loadModJobHistory, candidateJobKey } from "../jobhistory.js";
 import { mutationLabel, jobStateLabel } from "../progress.js";
@@ -374,16 +375,23 @@ export function FullModPage({ state, route, onThemeChange, actions }) {
             type="button"
             class="button"
             data-action="relink"
-            disabled=${lockedActions || lockUnknown}
-            title=${lockedActions ? "Unlock this mod to re-link it" : undefined}
-            onClick=${() =>
-              actions.openPlan({
-                kind: "mod_relink",
-                origin: origin("relink"),
-                title: `Re-link ${installedMod.name}`,
-                confirmLabel: "Re-link",
-                options: { mod_id: modID, source_id: sourceID },
-              })}
+            disabled=${lockUnknown && !lockedActions}
+            ...${refusal(
+              lockedActions && "Unlock this mod to re-link it.",
+              "Points this mod at another source or mod page, keeping its files (lmm mod edit).",
+            )}
+            onClick=${
+              lockedActions
+                ? undefined
+                : () =>
+                    actions.openPlan({
+                      kind: "mod_relink",
+                      origin: origin("relink"),
+                      title: `Re-link ${installedMod.name}`,
+                      confirmLabel: "Re-link",
+                      options: { mod_id: modID, source_id: sourceID },
+                    })
+            }
           >
             Re-link…
           </button>`
@@ -397,19 +405,25 @@ export function FullModPage({ state, route, onThemeChange, actions }) {
             type="button"
             class="button"
             data-action="reconfigure-fomod"
-            disabled=${Boolean(fomodRefusal)}
-            title=${fomodRefusal || undefined}
-            onClick=${() =>
-              actions.openPlan({
-                kind: "mod_fomod",
-                origin: origin("fomod"),
-                title: `Reconfigure ${installedMod.name}`,
-                confirmLabel: "Continue",
-                options: { source_id: sourceID, mod_id: modID },
-                // The wizard opens once the job asks, after this page has
-                // re-read: focus goes back to this control, found afresh.
-                openerSelector: '[data-action="reconfigure-fomod"]',
-              })}
+            ...${refusal(
+              fomodRefusal,
+              "Asks this mod's installer questions again and reinstalls it with the new answers (lmm mod fomod).",
+            )}
+            onClick=${
+              fomodRefusal
+                ? undefined
+                : () =>
+                    actions.openPlan({
+                      kind: "mod_fomod",
+                      origin: origin("fomod"),
+                      title: `Reconfigure ${installedMod.name}`,
+                      confirmLabel: "Continue",
+                      options: { source_id: sourceID, mod_id: modID },
+                      // The wizard opens once the job asks, after this page has
+                      // re-read: focus goes back to this control, found afresh.
+                      openerSelector: '[data-action="reconfigure-fomod"]',
+                    })
+            }
           >
             Reconfigure installer…
           </button>`
@@ -697,16 +711,22 @@ function VersionsSection({
           <button
             type="button"
             class="button"
-            disabled=${locked}
-            title=${locked ? "Unlock this mod to roll it back" : undefined}
-            onClick=${() =>
-              actions.openPlan({
-                kind: "rollback",
-                origin: origin("rollback"),
-                title: "Roll back to the previous version",
-                confirmLabel: "Roll back",
-                options: { source_id: sourceID, mod_id: modID },
-              })}
+            ...${refusal(
+              locked && "Unlock this mod to roll it back.",
+              "Shows a plan to reinstall the version this mod had before its last update (lmm update rollback).",
+            )}
+            onClick=${
+              locked
+                ? undefined
+                : () =>
+                    actions.openPlan({
+                      kind: "rollback",
+                      origin: origin("rollback"),
+                      title: "Roll back to the previous version",
+                      confirmLabel: "Roll back",
+                      options: { source_id: sourceID, mod_id: modID },
+                    })
+            }
           >
             Roll back to the previous version
           </button>
@@ -838,22 +858,24 @@ function VersionsTable({
                         <button
                           type="button"
                           class="button button--small"
-                          disabled=${locked || manual}
-                          title=${
+                          ...${refusal(
                             locked
-                              ? "Unlock this mod to change its version"
-                              : manual
-                                ? MANUAL_DOWNLOAD_NOTE
-                                : undefined
+                              ? "Unlock this mod to change its version."
+                              : manual && MANUAL_DOWNLOAD_NOTE,
+                            `Shows a plan to install version ${v} of this mod (lmm update).`,
+                          )}
+                          onClick=${
+                            locked || manual
+                              ? undefined
+                              : () =>
+                                  actions.openPlan({
+                                    kind: "updates",
+                                    origin: origin(`update:${v}`),
+                                    title: `Update to ${v}`,
+                                    confirmLabel: "Update",
+                                    options: { mods: [`${sourceID}:${modID}`] },
+                                  })
                           }
-                          onClick=${() =>
-                            actions.openPlan({
-                              kind: "updates",
-                              origin: origin(`update:${v}`),
-                              title: `Update to ${v}`,
-                              confirmLabel: "Update",
-                              options: { mods: [`${sourceID}:${modID}`] },
-                            })}
                         >
                           Update to ${v}
                         </button>

@@ -288,7 +288,23 @@ func showGameStatus(ctx context.Context, service *core.Service, gameID string) e
 		// UI's Profile card shows beside its Apply.
 		if d := st.ProfileDrift; d != nil && d.Total() > 0 {
 			fmt.Printf("  %s%s\n", driftHeader, colorYellow(driftSummary(*d)))
-			fmt.Printf("    Run 'lmm profile apply --game %s' to make the installation match it.\n", st.ID)
+			// #686: which mods, by name, and both ways to close the gap -
+			// as the web UI's Profile card says them.
+			for _, line := range []struct {
+				label string
+				names []string
+				count int
+			}{
+				{"Not installed", d.NotInstalledNames, d.NotInstalled},
+				{"Not in the profile", d.UnlistedNames, d.Unlisted},
+				{"At another version", d.VersionNames, d.Version},
+			} {
+				if names := driftNames(line.names, line.count); names != "" {
+					fmt.Printf("    %s: %s\n", line.label, names)
+				}
+			}
+			fmt.Printf("    Run 'lmm profile apply --game %s' to make the game match it, or\n", st.ID)
+			fmt.Printf("    'lmm profile sync --game %s' to update the profile from the game instead.\n", st.ID)
 		}
 		// #660: a collection's items left to do are Finish collection's,
 		// not an apply's.
@@ -329,6 +345,24 @@ func driftSummary(d core.ProfileDrift) string {
 	add(d.SwitchedOff, "mod enabled that the profile switches off", "mods enabled that the profile switches off")
 	add(d.Overrides, "override changed", "overrides changed")
 	return strings.Join(parts, ", ")
+}
+
+// driftNames lists count drifted mods from names (core's first few, in
+// load order): "A", "A and B", "A, B and C", "A, B, C and 2 more" - or ""
+// when there are none to name. The web UI's Profile card words them the
+// same (cards.js, nameList).
+func driftNames(names []string, count int) string {
+	shown := names[:min(len(names), max(count, 0))]
+	switch more := count - len(shown); {
+	case len(shown) == 0:
+		return ""
+	case more > 0:
+		return fmt.Sprintf("%s and %d more", strings.Join(shown, ", "), more)
+	case len(shown) == 1:
+		return shown[0]
+	default:
+		return strings.Join(shown[:len(shown)-1], ", ") + " and " + shown[len(shown)-1]
+	}
 }
 
 // formatLastDeploy renders a game's last-deploy timestamp for the CLI's

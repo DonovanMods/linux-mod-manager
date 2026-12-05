@@ -503,7 +503,7 @@ var dialogScenarios = []dialogScenario{
 		open: func(f dialogFixture) chromedp.Tasks {
 			return chromedp.Tasks{home(f),
 				chromedp.WaitVisible(`.card--updates [data-action="update-all"]`, chromedp.ByQuery),
-				pollUntil(`!document.querySelector('.card--updates [data-action="update-all"]').disabled`),
+				pollUntil(`!((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('.card--updates [data-action="update-all"]'))`),
 				clickWhenSettled(`.card--updates [data-action="update-all"]`),
 				planOpen("updates")}
 		}},
@@ -530,7 +530,7 @@ var dialogScenarios = []dialogScenario{
 	{name: "rollback", fixture: "rollback", root: `.modal[data-kind="rollback"]`,
 		open: func(f dialogFixture) chromedp.Tasks {
 			return chromedp.Tasks{chromedp.Navigate(f.ModPagePath("fake", "a")),
-				pollUntil(`[...document.querySelectorAll("button")].some((b) => b.textContent.includes("Roll back to the previous version") && !b.disabled)`),
+				pollUntil(`[...document.querySelectorAll("button")].some((b) => b.textContent.includes("Roll back to the previous version") && !b.disabled && b.getAttribute("aria-disabled") !== "true")`),
 				clickByText(`button`, "Roll back to the previous version"),
 				planOpen("rollback")}
 		}},

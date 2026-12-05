@@ -22,6 +22,7 @@
 // among several the application already has.
 
 import { html, useRef, useState } from "../render.js";
+import { describe } from "../describe.js";
 import { navigate, setupPath } from "../router.js";
 import { useDismissOnOutsideOrEscape } from "../dismiss.js";
 import { useMenuPlacement } from "../menuplacement.js";
@@ -61,6 +62,7 @@ export function AddModsMenu({ route, actions, state }) {
         class="button button--quiet picker__trigger add-mods-menu__trigger"
         data-picker="add-mods"
         data-action="add-mods"
+        ...${describe("Adds mods to this profile: search the sources, import an archive you downloaded, or adopt mods already in the mod folder.")}
         aria-haspopup="true"
         aria-expanded=${open ? "true" : "false"}
         onClick=${() => setOpen((v) => !v)}
@@ -75,6 +77,7 @@ export function AddModsMenu({ route, actions, state }) {
               <button
                 type="button"
                 class="menu-item picker__item"
+                ...${describe("Moves to the search box: type a mod's name to search this game's sources (lmm search).")}
                 onClick=${() => pick(focusOmnibar)}
               >
                 Search sources…
@@ -84,6 +87,7 @@ export function AddModsMenu({ route, actions, state }) {
               <button
                 type="button"
                 class="menu-item picker__item"
+                ...${describe("Installs a mod from an archive you downloaded yourself (lmm import <archive>).")}
                 onClick=${() =>
                   pick(() =>
                     navigate(setupPath(route.game, route.profile, "archive")),
@@ -96,6 +100,7 @@ export function AddModsMenu({ route, actions, state }) {
               <button
                 type="button"
                 class="menu-item picker__item"
+                ...${describe("Finds mods already in the game's mod folder that lmm does not track yet, and starts tracking the ones you choose (lmm import).")}
                 onClick=${() =>
                   pick(() =>
                     navigate(setupPath(route.game, route.profile, "adopt")),
@@ -112,6 +117,7 @@ export function AddModsMenu({ route, actions, state }) {
                     type="button"
                     class="menu-item picker__item"
                     data-action="track-workshop"
+                    ...${describe("Starts tracking the Steam Workshop items you are subscribed to, where Steam keeps them (lmm import --workshop).")}
                     onClick=${() =>
                       pick(() =>
                         actions.openPlan({

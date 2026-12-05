@@ -44,7 +44,12 @@ export function nextStepFor(job) {
   // Issue 615: a FOMOD installer's question is answered in the installer
   // wizard, and the job re-posted with the answers.
   if (fomodQuestionFor(envelope?.details)) {
-    return { action: "fomod", label: "Answer installer…" };
+    return {
+      action: "fomod",
+      label: "Answer installer…",
+      description:
+        "Opens the mod's installer questions; your answers start the job again (--fomod-choices).",
+    };
   }
   const conflicts = envelope?.details?.conflicts;
   if (
@@ -55,6 +60,8 @@ export function nextStepFor(job) {
     return {
       action: "overwrite",
       label: `Overwrite ${conflicts.length} file${conflicts.length === 1 ? "" : "s"}?`,
+      description:
+        "Starts the job again, letting this mod replace the files another mod already deployed (--force).",
     };
   }
   return null;

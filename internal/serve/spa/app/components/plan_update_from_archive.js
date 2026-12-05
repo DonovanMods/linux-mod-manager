@@ -16,6 +16,7 @@
 // says so - the refusal's note - rather than "nothing says".
 
 import { html, useState } from "../render.js";
+import { describe } from "../describe.js";
 import { PlanAdvanced, ApplyOption } from "./planoptions.js";
 import { PlanHandOffs } from "./planhandoffs.js";
 import { PlanCachePrune } from "./planprune.js";
@@ -210,6 +211,7 @@ export function VersionPrompt({ details, actions }) {
           type="submit"
           class="button"
           data-action="replan-version"
+          ...${describe("Plans the update again, recording this version for the archive (lmm update --from-file --version).")}
           disabled=${version.trim() === ""}
         >
           Use this version

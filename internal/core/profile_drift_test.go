@@ -116,6 +116,10 @@ func TestGameStatus_DriftCountsEveryReason(t *testing.T) {
 		Files:        1,
 		Fomod:        1,
 		ModType:      1,
+		// #686: the directional counts' mods, by name.
+		NotInstalledNames: []string{"new"},
+		UnlistedNames:     []string{"Test Mod"},
+		VersionNames:      []string{"ver"},
 	}, *drift)
 	assert.Equal(t, 8, drift.Total())
 
@@ -241,4 +245,80 @@ func TestProfileDrift_LeftoverCopyWithNoManifestRecord(t *testing.T) {
 			assert.Equal(t, core.ProfileDrift{Profile: "default", Overrides: changes}, *drift)
 		})
 	}
+}
+
+// TestProfileDrift_NamesTheModsItCounts (#686): the Profile card names the
+// mods behind its three directional counts - listed but not installed,
+// installed but not listed, at another version - so the summary carries
+// the first driftNamesMax of each by name, in load order. A mod with no row
+// here takes its name from another profile's row, else its id: nothing
+// asks a source.
+func TestProfileDrift_NamesTheModsItCounts(t *testing.T) {
+	svc, game := newDefaultProfileService(t)
+	ctx := context.Background()
+	pm := svc.NewProfileManager()
+	svc.RegisterSource(offlineSource{mockSource: newMockSource("src"), t: t})
+
+	_, err := pm.Create(ctx, game.ID, "other")
+	require.NoError(t, err)
+	require.NoError(t, svc.SaveInstalledMod(ctx, &domain.InstalledMod{
+		Mod:         domain.Mod{ID: "explore", SourceID: "src", Name: "ExploreForever", Version: "1.0", GameID: game.ID},
+		ProfileName: "other", UpdatePolicy: domain.UpdateNotify, Enabled: true,
+	}))
+
+	saveRow(t, svc, game, domain.InstalledMod{Mod: domain.Mod{ID: "ver", SourceID: "src", Name: "Old Version", Version: "1.0"}, Enabled: true, Deployed: true})
+	saveRow(t, svc, game, domain.InstalledMod{Mod: domain.Mod{ID: "extra", SourceID: "src", Name: "Extra Mod", Version: "1.0"}, Enabled: true, Deployed: true})
+
+	refs := []domain.ModReference{
+		{SourceID: "src", ModID: "ver", Version: "2.0"},
+		{SourceID: "src", ModID: "explore", Version: "1.0"},
+		{SourceID: "src", ModID: "tsm", Version: "1.0"},
+		{SourceID: "src", ModID: "third", Version: "1.0"},
+		{SourceID: "src", ModID: "fourth", Version: "1.0"},
+	}
+	for _, ref := range refs {
+		require.NoError(t, pm.AddMod(ctx, game.ID, "default", ref))
+	}
+
+	drift := gameDrift(t, svc, game)
+	require.NotNil(t, drift)
+	assert.Equal(t, 4, drift.NotInstalled)
+	assert.Equal(t, []string{"ExploreForever", "tsm", "third"}, drift.NotInstalledNames,
+		"the first three in load order: another profile's row names one, the rest go by id")
+	assert.Equal(t, []string{"Extra Mod"}, drift.UnlistedNames)
+	assert.Equal(t, []string{"Old Version"}, drift.VersionNames)
+}
+
+// TestProfileDrift_NamesAModNoProfileHasFromASnapshot (#686 review): a
+// listed mod no profile has a row for - uninstalled since, or hand-added -
+// is named from the newest snapshot that recorded it, a local document,
+// before falling back to its id; no source is asked.
+func TestProfileDrift_NamesAModNoProfileHasFromASnapshot(t *testing.T) {
+	svc, game := newDefaultProfileService(t)
+	ctx := context.Background()
+	pm := svc.NewProfileManager()
+	svc.RegisterSource(offlineSource{mockSource: newMockSource("src"), t: t})
+
+	dir := filepath.Join(svc.DataDirForTest(), "snapshots", game.ID)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "before.json"), []byte(`{
+		"name": "before", "game_id": "g1", "profile": "default",
+		"installed": [{"id": "12345", "source_id": "src", "name": "TradeSkillMaster", "version": "1.0"}],
+		"deployed_files": [], "originals": []
+	}`), 0o644))
+	// A file that is no snapshot is passed over, not an error.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.json"), []byte(`{`), 0o644))
+
+	for _, id := range []string{"12345", "67890"} {
+		require.NoError(t, pm.AddMod(ctx, game.ID, "default", domain.ModReference{SourceID: "src", ModID: id, Version: "1.0"}))
+	}
+
+	drift := gameDrift(t, svc, game)
+	require.NotNil(t, drift)
+	assert.Equal(t, []string{"TradeSkillMaster", "67890"}, drift.NotInstalledNames,
+		"the snapshot names the mod it recorded; the other keeps its id")
+
+	// Read again, the answer is the same (the snapshot's names are kept
+	// until its file changes).
+	assert.Equal(t, []string{"TradeSkillMaster", "67890"}, gameDrift(t, svc, game).NotInstalledNames)
 }

@@ -486,7 +486,7 @@ input[type="password"] {
   font-weight: 700;
 }
 
-.button--primary:hover:not(:disabled) {
+.button--primary:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--accent-hover);
 }
 
@@ -634,11 +634,15 @@ input[type="password"] {
  * and positioned fixed from the measured trigger, so a table cell or a
  * scrolling container never clips it. It is the inverse of the page - the
  * primary text colour as its fill, the inverted one as its text, a pair
- * contrast_test.go holds to 4.5:1 in both themes. It never takes the
- * pointer (a tooltip is not something to click) and is hidden, not removed,
- * between uses. --tooltip-gutter is the gap kept to the viewport edge. */
+ * contrast_test.go holds to 4.5:1 in both themes. It is hidden, not
+ * removed, between uses. --tooltip-gutter is the gap kept to the viewport
+ * edge. A visible tooltip takes the pointer (issue 686, WCAG 1.4.13:
+ * hoverable), so the pointer can move onto it and stay; its ::before
+ * bridges the gap to the trigger (tooltip.js's GAP_PX), above and below,
+ * so crossing it does not take the tooltip down. */
 .tooltip {
   --tooltip-gutter: var(--space-2);
+  --tooltip-bridge: 6px;
 
   position: fixed;
   z-index: 70;
@@ -658,6 +662,13 @@ input[type="password"] {
 
 .tooltip[data-visible="true"] {
   visibility: visible;
+  pointer-events: auto;
+}
+
+.tooltip::before {
+  position: absolute;
+  inset: calc(-1 * var(--tooltip-bridge)) 0;
+  content: "";
 }
 
 .menu-item {
@@ -677,7 +688,7 @@ input[type="password"] {
   cursor: pointer;
 }
 
-.menu-item:hover:not(:disabled) {
+.menu-item:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--surface-sunken);
 }
 
@@ -702,7 +713,8 @@ textarea:disabled {
 .button--quiet:disabled,
 .button--link:disabled,
 .button--tab:disabled,
-.menu-item:disabled {
+.menu-item:disabled,
+.menu-item[aria-disabled="true"] {
   border-color: transparent;
   background: transparent;
   color: var(--text-muted);
@@ -1470,6 +1482,22 @@ summary + .form-section {
   margin: calc(var(--space-1) * -1) 0 var(--space-3);
   color: var(--text-muted);
   font-size: 0.85em;
+}
+
+/* The Profile card's explanation of its two directions (issue 686): what
+ * Apply and Update do to the mods the card names, in the card's own text,
+ * between its rows and its buttons. */
+.profile-choices {
+  margin: 0 0 var(--space-3);
+  font-size: 0.9em;
+}
+
+.profile-choices__line {
+  margin: 0;
+}
+
+.profile-choices__line + .profile-choices__line {
+  margin-top: var(--space-1);
 }
 
 /* The card's own select-all row (issue 434), between the title and the

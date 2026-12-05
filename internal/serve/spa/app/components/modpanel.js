@@ -16,6 +16,7 @@
 
 import { deployedKey, deployedPath } from "../deploypath.js";
 import { html, useEffect, useMemo, useRef, useState } from "../render.js";
+import { describe } from "../describe.js";
 import { trapFocus } from "../focustrap.js";
 import { exitMillis } from "../motion.js";
 import { navigate } from "../router.js";
@@ -294,6 +295,7 @@ export function ModPanel({
                     actions=${actions}
                   >
                     <button
+                      ...${describe("Shows a plan to download and install this mod into this profile, then installs it on Confirm (lmm install).")}
                       type="button"
                       class="button button--primary"
                       onClick=${() =>
@@ -492,13 +494,15 @@ export function ModPanel({
                 type="button"
                 class="button button--primary"
                 disabled=${row.isManual}
-                title=${
+                ...${describe(
                   // Issue 543: a MANUAL-ONLY mod's update is "Update from
                   // file…" below - this one would only be skipped. Disabled,
                   // not removed: the readout of the update that just learned
                   // it (the failed download's way out) lives in this slot.
-                  row.isManual ? MANUAL_DOWNLOAD_NOTE : undefined
-                }
+                  row.isManual
+                    ? MANUAL_DOWNLOAD_NOTE
+                    : "Shows a plan to update this mod to its newest version, then updates it on Confirm (lmm update <mod>).",
+                )}
                 onClick=${() =>
                   actions.openPlan({
                     kind: "updates",
@@ -520,6 +524,7 @@ export function ModPanel({
               actions=${actions}
             >
               <button
+                ...${describe(row.enabled ? "Disables this mod and takes its files out of the game, keeping it installed (lmm mod disable)." : "Enables this mod and deploys its files (lmm mod enable).")}
                 type="button"
                 class="button"
                 data-action="toggle"
@@ -566,6 +571,7 @@ export function ModPanel({
               actions=${actions}
             >
               <button
+                ...${describe("Shows a plan to add this mod, at its installed version, to another profile of this game (lmm mod copy).")}
                 type="button"
                 class="button"
                 data-action="copy-to-profile"
@@ -588,6 +594,7 @@ export function ModPanel({
             actions=${actions}
           >
             <button
+              ...${describe(row.external ? "Shows a plan to stop tracking this item - its files stay where Steam or the other program keeps them - then does it on Confirm (lmm uninstall)." : "Shows a plan to remove this mod's files from the game and this profile, then does it on Confirm (lmm uninstall).")}
               type="button"
               class="button button--danger"
               onClick=${() =>
@@ -957,6 +964,7 @@ export function CategoryControl({ row, route, actions }) {
         ${suggestions.map((name) => html`<option value=${name}></option>`)}
       </datalist>
       <button
+        ...${describe("Files this mod under the category typed here, in this profile (lmm mod set-category).")}
         type="submit"
         class="button"
         data-action="save-category"
@@ -971,7 +979,7 @@ export function CategoryControl({ row, route, actions }) {
           class="button"
           data-action="clear-category"
           disabled=${state.busy}
-          title="Drop your own category - the source's applies again, if it has one"
+          ...${describe("Drops your own category - the source's applies again, if it has one (lmm mod set-category --clear).")}
           onClick=${() => save("")}
         >
           Clear
@@ -1040,6 +1048,7 @@ export function ManagedByProgram({ row, actions }) {
       </p>
       <p class="slide-over__detail">
         <button
+          ...${describe("lmm manages this mod's files again; files the other program replaced are kept as yours (lmm mod set-managed --unset).")}
           type="button"
           class="button"
           data-action="manage-with-lmm"

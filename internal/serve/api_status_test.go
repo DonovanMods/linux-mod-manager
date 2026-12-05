@@ -98,5 +98,5 @@ func TestServer_APIStatus_GameParam_CarriesProfileDrift(t *testing.T) {
 	require.NoError(t, pm.UpsertMod(ctx, game.ID, "default", domain.ModReference{SourceID: "fake", ModID: "a", Version: "2.0"}))
 	status, _ := get()
 	require.NotNil(t, status.ProfileDrift)
-	assert.Equal(t, core.ProfileDrift{Profile: "default", Version: 1}, *status.ProfileDrift)
+	assert.Equal(t, core.ProfileDrift{Profile: "default", Version: 1, VersionNames: []string{"Alpha"}}, *status.ProfileDrift)
 }

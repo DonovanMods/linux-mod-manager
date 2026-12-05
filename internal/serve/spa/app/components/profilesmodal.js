@@ -25,6 +25,8 @@
 // through `(x.mods ?? [])` for that reason, not just for the list.
 
 import { html, useEffect, useState } from "../render.js";
+import { describe } from "../describe.js";
+import { SYNC_DESCRIPTION, SYNC_LABEL } from "../descriptions.js";
 import { navigate, setupPath } from "../router.js";
 import { isSourceMapped } from "../sourcemapping.js";
 import { Modal } from "./modal.js";
@@ -292,8 +294,8 @@ function ProfileRow({ profile, context, actions, afterMutation }) {
     actions.openPlan({
       kind: "profile_sync",
       origin: `profile:${profile.name}:sync`,
-      title: `Sync ${profile.name}`,
-      confirmLabel: "Sync",
+      title: `Update ${profile.name} from the game`,
+      confirmLabel: "Update profile",
       options: { profile: profile.name },
       context: rowContext,
       openerSelector: `[data-action="sync-profile"][data-profile="${profile.name}"]`,
@@ -320,6 +322,7 @@ function ProfileRow({ profile, context, actions, afterMutation }) {
         ${error && html`<p class="modal__error">${error}</p>`}
         <span class="profiles-row__actions">
           <button
+            ...${describe("Deletes this profile's file; installed mods other profiles use stay (lmm profile delete).")}
             type="button"
             class="button button--danger button--small"
             disabled=${busy}
@@ -360,6 +363,7 @@ function ProfileRow({ profile, context, actions, afterMutation }) {
             onInput=${(e) => setNameInput(e.currentTarget.value)}
           />
           <button
+            ...${describe("Creates the copy under the name typed here (lmm profile duplicate).")}
             type="submit"
             class="button button--primary"
             data-action="confirm-duplicate"
@@ -400,6 +404,7 @@ function ProfileRow({ profile, context, actions, afterMutation }) {
             onInput=${(e) => setNameInput(e.currentTarget.value)}
           />
           <button
+            ...${describe("Renames the profile to the name typed here (lmm profile rename).")}
             type="submit"
             class="button button--primary"
             disabled=${busy || !nameInput.trim()}
@@ -433,6 +438,7 @@ function ProfileRow({ profile, context, actions, afterMutation }) {
         ${
           !profile.is_default &&
           html`<button
+            ...${describe("Makes this the game's default profile, the one lmm acts on when none is named (lmm profile switch).")}
             type="button"
             class="button button--small"
             disabled=${busy}
@@ -450,6 +456,7 @@ function ProfileRow({ profile, context, actions, afterMutation }) {
           Export
         </a>
         <button
+          ...${describe("Exports this profile as a collection with your own mod files bundled in (lmm profile export --bundle).")}
           type="button"
           class="button button--small"
           data-action="export-bundle"
@@ -460,6 +467,7 @@ function ProfileRow({ profile, context, actions, afterMutation }) {
           Export with my files…
         </button>
         <button
+          ...${describe("Gives this profile a new name (lmm profile rename).")}
           type="button"
           class="button button--small"
           disabled=${busy}
@@ -468,6 +476,7 @@ function ProfileRow({ profile, context, actions, afterMutation }) {
           Rename
         </button>
         <button
+          ...${describe("Copies this profile, its mods and their settings, under a new name (lmm profile duplicate).")}
           type="button"
           class="button button--small"
           data-action="duplicate-profile"
@@ -484,7 +493,7 @@ function ProfileRow({ profile, context, actions, afterMutation }) {
             class="button button--small"
             data-action="update-collection"
             data-profile=${profile.name}
-            title="Fetch the collection's newer version and update this profile to it"
+            ...${describe("Fetches the collection's newer revision and updates this profile to it (lmm profile sync --collection).")}
             disabled=${busy}
             onClick=${updateCollection}
           >
@@ -495,6 +504,7 @@ function ProfileRow({ profile, context, actions, afterMutation }) {
           // Issue 660: a collection profile with items left to finish.
           todoCount > 0 &&
           html`<button
+            ...${describe("Lists the collection's items lmm could not install on its own, and lets you resolve each one (lmm profile finish).")}
             type="button"
             class="button button--small"
             data-action="finish-collection"
@@ -514,6 +524,7 @@ function ProfileRow({ profile, context, actions, afterMutation }) {
           // have mods pending a manual download; the files install here.
           profile.collection &&
           html`<button
+            ...${describe("Installs this collection profile's pending mods from archives you downloaded yourself (lmm profile fill).")}
             type="button"
             class="button button--small"
             data-action="fill-profile"
@@ -530,21 +541,22 @@ function ProfileRow({ profile, context, actions, afterMutation }) {
           class="button button--small"
           data-action="sync-profile"
           data-profile=${profile.name}
+          ...${describe(SYNC_DESCRIPTION)}
           disabled=${busy}
           onClick=${syncProfile}
         >
-          Sync…
+          ${`${SYNC_LABEL}…`}
         </button>
         <button
           type="button"
           class="button button--small button--danger"
           data-action="purge-profile"
           data-profile=${profile.name}
-          title=${
+          ...${describe(
             active
-              ? "Undeploy this profile's mods from the game directory"
-              : "Remove only the files this profile deployed that nothing else uses"
-          }
+              ? "Takes this profile's mods out of the game folder; they stay installed (lmm purge)."
+              : "Removes only the files this profile deployed that nothing else uses (lmm purge).",
+          )}
           disabled=${busy}
           onClick=${purgeProfile}
         >
@@ -553,6 +565,7 @@ function ProfileRow({ profile, context, actions, afterMutation }) {
         ${
           !active &&
           html`<button
+            ...${describe("Asks before deleting this profile (lmm profile delete).")}
             type="button"
             class="button button--small button--danger"
             data-action="delete-profile"
@@ -622,6 +635,7 @@ function CreateProfileForm({ context, afterMutation }) {
           onInput=${(e) => setName(e.currentTarget.value)}
         />
         <button
+          ...${describe("Creates an empty profile under the name typed here (lmm profile create).")}
           type="submit"
           class="button button--primary"
           disabled=${busy || !name.trim()}
@@ -976,6 +990,7 @@ export function ImportURLForm({ actions, close, prefill }) {
         onInput=${(e) => setName(e.currentTarget.value)}
       />
       <button
+        ...${describe("Imports the collection or profile at this https address as a new profile (lmm profile import <url>).")}
         type="submit"
         class="button button--primary"
         data-testid="import-url-submit"
@@ -1059,6 +1074,7 @@ export function ImportCollectionForm({ actions, close, prefill }) {
         onInput=${(e) => setName(e.currentTarget.value)}
       />
       <button
+        ...${describe("Imports this Steam Workshop collection as a new profile (lmm profile import --workshop-collection).")}
         type="submit"
         class="button button--primary"
         data-testid="collection-import"
@@ -1126,6 +1142,7 @@ export function ImportNexusCollectionForm({ actions, close, prefill }) {
         onInput=${(e) => setName(e.currentTarget.value)}
       />
       <button
+        ...${describe("Imports this NexusMods collection as a new profile (lmm profile import --nexus-collection).")}
         type="submit"
         class="button button--primary"
         data-testid="nexus-collection-import"

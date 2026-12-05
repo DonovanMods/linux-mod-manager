@@ -27,6 +27,7 @@
 
 import { deployedKey, deployedPath } from "../deploypath.js";
 import { html, useEffect, useMemo, useRef, useState } from "../render.js";
+import { describe } from "../describe.js";
 import { Modal } from "./modal.js";
 import {
   conflictsForOrder,
@@ -121,7 +122,7 @@ function ReorderModalBody({ modal, state, actions }) {
   }, [state.mods]);
 
   // The library's own ⋯ menu offers "Reorder here" per row, and the
-  // Conflicts card's own "Resolve…" does the same for the conflict's
+  // Conflicts card's own "Choose winner…" does the same for the conflict's
   // deployed owner (demo item 9, unit 6 gate review) - modal.focusKey
   // carries which one, so opening the modal from a specific row or
   // conflict lands the user on it instead of the top of a possibly long
@@ -422,6 +423,7 @@ function ReorderModalBody({ modal, state, actions }) {
                 Cancel
               </button>
               <button
+                ...${describe("Saves this load order to the profile; the next deploy puts it in effect (lmm profile reorder).")}
                 type="button"
                 class="button button--primary"
                 data-action="save-order"
@@ -500,6 +502,7 @@ function ReorderModalBody({ modal, state, actions }) {
                           Couldn't read the plugin order: ${plugins.error}
                         </p>
                         <button
+                          ...${describe("Reads the plugin list again.")}
                           type="button"
                           class="button"
                           data-action="plugins-retry"
@@ -546,6 +549,7 @@ function ReorderModalBody({ modal, state, actions }) {
                         <span class="reorder-row__name">${mod.name}</span>
                         <span class="reorder-row__controls">
                           <button
+                            ...${describe("Moves this mod one place up: earlier in the load order, so later mods win over it.")}
                             type="button"
                             class="button button--small"
                             aria-label=${`Move ${mod.name} up`}
@@ -555,6 +559,7 @@ function ReorderModalBody({ modal, state, actions }) {
                             ↑
                           </button>
                           <button
+                            ...${describe("Moves this mod one place down: later in the load order, so it wins over the mods above it.")}
                             type="button"
                             class="button button--small"
                             aria-label=${`Move ${mod.name} down`}
@@ -564,6 +569,7 @@ function ReorderModalBody({ modal, state, actions }) {
                             ↓
                           </button>
                           <button
+                            ...${describe("Moves this mod to the top: first in the load order, the lowest priority.")}
                             type="button"
                             class="button button--small"
                             aria-label=${`Move ${mod.name} to lowest priority`}
@@ -573,6 +579,7 @@ function ReorderModalBody({ modal, state, actions }) {
                             First
                           </button>
                           <button
+                            ...${describe("Moves this mod to the bottom: last in the load order, the highest priority - it wins every conflict.")}
                             type="button"
                             class="button button--small"
                             aria-label=${`Move ${mod.name} to highest priority`}

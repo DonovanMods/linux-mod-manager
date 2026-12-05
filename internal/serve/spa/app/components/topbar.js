@@ -14,6 +14,8 @@
 // the pre-flight forbids forking the framework early to land it sooner.
 
 import { html, useCallback, useEffect, useRef, useState } from "../render.js";
+import { describe } from "../describe.js";
+import { IMPORT_COLLECTION_DESCRIPTION } from "../descriptions.js";
 import { navigate, contextPath, setupPath } from "../router.js";
 import { currentTheme, cycleTheme } from "../theme.js";
 import { resolveGamePath } from "../navigation.js";
@@ -209,6 +211,7 @@ export function TopBar({
           type="button"
           class="button button--primary"
           data-action="deploy"
+          ...${describe("Shows a plan to put this profile's enabled mods into the game folder, then deploys them on Confirm (lmm deploy).")}
           onClick=${() =>
             actions.openPlan({
               kind: "deploy",
@@ -263,6 +266,7 @@ export function TopBar({
               <button
                 type="button"
                 class="button omnibar__fanout"
+                ...${describe("Searches every source of this game for these words, not only the mods you have (lmm search).")}
                 onClick=${() => actions.searchSources(query)}
               >
                 search sources ↵
@@ -283,7 +287,7 @@ export function TopBar({
         type="button"
         class="button button--quiet button--icon"
         data-action="shortcuts"
-        title="Keyboard shortcuts"
+        ...${describe("Lists every keyboard shortcut this page answers to.")}
         aria-label="Keyboard shortcuts"
         onClick=${() => actions.openShortcutsModal()}
       >
@@ -293,7 +297,7 @@ export function TopBar({
         type="button"
         class="button"
         data-action="setup"
-        title="Setup"
+        ...${describe("Opens setup: games, sign-ins, sources, storage and lmm's own updates (lmm init).")}
         aria-label="Setup"
         onClick=${() => navigate(setupPath(route.game, route.profile))}
       >
@@ -302,6 +306,7 @@ export function TopBar({
       <button
         type="button"
         class="button theme-toggle"
+        ...${describe("Switches the page between the system's theme, light and dark.")}
         onClick=${() => onThemeChange(cycleTheme())}
       >
         Theme: ${currentTheme()}
@@ -330,6 +335,7 @@ function GamePicker({ status, games, open, onOpen, onClose }) {
         type="button"
         class="button button--quiet picker__trigger game-picker__trigger"
         data-picker="game"
+        ...${describe("Shows another game's mods: choose a game.")}
         aria-haspopup="true"
         aria-expanded=${open ? "true" : "false"}
         onClick=${() => (open ? onClose() : onOpen())}
@@ -425,6 +431,7 @@ function ProfilePicker({
         type="button"
         class="button button--quiet picker__trigger profile-picker__trigger"
         data-picker="profile"
+        ...${describe("Shows another profile of this game. Picking one only views it; Switch and deploy makes it the active one.")}
         data-profile=${route.profile}
         aria-haspopup="true"
         aria-expanded=${open ? "true" : "false"}
@@ -452,6 +459,7 @@ function ProfilePicker({
                       type="button"
                       class="button button--small picker__action"
                       data-action="switch"
+                      ...${describe("Shows a plan to make this profile the active one and deploy its mods, then does it on Confirm (lmm profile switch).")}
                       data-profile=${p.name}
                       onClick=${() => switchTo(p.name)}
                     >
@@ -466,6 +474,7 @@ function ProfilePicker({
               <button
                 type="button"
                 class="menu-item picker__item"
+                ...${describe("Opens the profiles list: create, rename, duplicate, export, import, update and delete profiles (lmm profile).")}
                 onClick=${() => {
                   onClose();
                   actions.openProfilesModal();
@@ -479,6 +488,7 @@ function ProfilePicker({
                 type="button"
                 class="menu-item picker__item"
                 data-action="import-collection"
+                ...${describe(IMPORT_COLLECTION_DESCRIPTION)}
                 onClick=${() => {
                   onClose();
                   // issue 650: the visible door to importing a collection.

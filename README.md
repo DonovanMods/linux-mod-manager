@@ -1763,8 +1763,8 @@ acts in place:
 | ------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Updates**   | every mod with a newer version                                                                                         | **Check again** re-asks the sources; **Update all (N)** takes every applicable row; or tick rows — one at a time, or the header box — and **Update N mods**                                                                                                                                 |
 | **Health**    | `lmm verify`'s findings, and when it last ran (or "Unchanged since …" when the answer came from the verify memo, #336) | per-finding **Repair**, **Repair all**, **Re-verify** (a real re-run, never the memo); a finding that `verify --fix` would not attempt says so in the engine's own words. The card renders only when something is wrong — **Verify** in the library toolbar is the one that is always there |
-| **Conflicts** | each contested file, its contenders and the winning rule                                                               | **Resolve…** opens the reorder modal scrolled to that file                                                                                                                                                                                                                                  |
-| **Profile**   | which way the profile and the installed set have drifted                                                               | **Apply profile…** runs `lmm profile apply`; **Sync…** runs `lmm profile sync`                                                                                                                                                                                                              |
+| **Conflicts** | each contested file, its contenders and the winning rule                                                               | **Choose winner…** opens the reorder modal scrolled to that file                                                                                                                                                                                                                            |
+| **Profile**   | which way the profile and the installed set have drifted                                                               | names the mods and says what each button does to them; **Apply to game…** runs `lmm profile apply`; **Update from game…** runs `lmm profile sync`                                                                                                                                           |
 
 The **library** is the spine: an enabled toggle, the name, the installed
 version (with its update target), badges (⬆ update, health, ⇄ conflict,
@@ -1935,7 +1935,7 @@ where it will land, since the drag itself is plain mouse events with no
 browser-provided drag image — or use its ↑ ↓ First Last buttons, with a live
 "current vs proposed winner" preview per contested path before Save
 commits), the **profiles** modal (create, rename, delete, set default,
-export, import, plus per-profile **Sync…** and **Purge…**), the **keyboard
+export, import, plus per-profile **Update from game…** and **Purge…**), the **keyboard
 shortcuts** help (`?`), and a batch-uninstall confirm.
 
 **Purge** is the one mutation that asks for more than a click: its confirm
