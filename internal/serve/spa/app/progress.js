@@ -137,6 +137,8 @@ const mutationKindLabels = {
   mod_restore: "Restoring files",
   catalog_relink: "Re-linking",
   cache_prune: "Pruning the cache",
+  game_prune: "Removing unknown games' records",
+  profile_remove_entry: "Removing the entry",
 };
 
 /** mutationLabel names a running job's KIND in words, falling back to the
@@ -172,6 +174,7 @@ const jobKindTitles = {
   deploy: "Deploy",
   disable: "Disable",
   enable: "Enable",
+  game_prune: "Unknown games' records removal",
   import_archive: "Install from file",
   install: "Install",
   mod_copy: "Copy to profile",
@@ -181,6 +184,7 @@ const jobKindTitles = {
   profile_apply: "Profile apply",
   profile_fill: "Install from downloads",
   profile_import: "Profile import",
+  profile_remove_entry: "Profile entry removal",
   profile_sync: "Profile sync",
   purge: "Purge",
   rollback: "Rollback",

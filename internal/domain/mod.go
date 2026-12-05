@@ -320,6 +320,16 @@ type ModReference struct {
 	// and omitted.
 	Todo *CollectionTodo `yaml:"-" json:"todo,omitempty"`
 
+	// PendingInstall records that a profile import saved the entry without
+	// installing it (#687): `profile import --no-install`, a manual
+	// download, an install that failed. The entry is meant to be there with
+	// no install under the profile - `lmm profile apply` installs it - so
+	// verify does not report it as listed but not installed. This
+	// machine's record, like Todo: the profile file carries it
+	// (`pending_install: true`), no export or document does (yaml "-"),
+	// and any install of the mod under the profile clears it. omitzero.
+	PendingInstall bool `yaml:"-" json:"pending_install,omitzero"`
+
 	// External and UpdatedAt are DISPLAY facts a plan document carries so a
 	// renderer never has to print Version raw (#365, part of #269).
 	//

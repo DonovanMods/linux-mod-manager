@@ -22,7 +22,19 @@ export function findingSubject(f) {
   if (isPluginListFinding(f)) return "Plugin list";
   // issue 620: likewise the game's load-order list (modlist.txt).
   if (isLoadOrderFinding(f)) return "Load order";
+  // issue 687: an entry no row names goes by its source and id, as the
+  // profile file lists it.
+  if (isListedNotInstalled(f) && !f.mod_name && f.source_id) {
+    return `${f.source_id}:${f.mod_id}`;
+  }
   return f.mod_name || f.mod_id || f.status.replaceAll("_", " ");
+}
+
+/** isListedNotInstalled reports whether a finding is a profile entry with
+ * no install under the profile and nothing it waits for (issue 687): the
+ * Health card offers both directions on it, Install and Remove. */
+export function isListedNotInstalled(f) {
+  return f?.status === "listed_not_installed" && Boolean(f?.mod_id);
 }
 
 /** isPluginListFinding reports whether a finding is one of the plugin

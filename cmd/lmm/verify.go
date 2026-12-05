@@ -232,7 +232,12 @@ copy left behind after the override was taken out of the profile - --fix
 puts the mod's own file back), "orphaned_record" and "fixed_orphaned_record" (deployed-file records
 of a mod the profile has no installed row for; --fix drops the active
 profile's, leaving the files), "missing_cache" (an installed mod with no
-recorded file whose cache entry is gone), or one of the loader tier's own rows -
+recorded file whose cache entry is gone), "listed_not_installed" (a mod
+the profile lists, switched on, with no install under it and nothing it is
+waiting for - not a collection's item, nor one 'lmm profile import' saved
+without installing; source_id names its source. A warning --fix never
+acts on: 'lmm install' installs that mod, and 'lmm profile remove-entry'
+removes that one entry), or one of the loader tier's own rows -
 "loader_missing", "loader_version_mismatch", "loader_bootstrap_incomplete",
 "loader_never_ran", "loader_stale_log", "loader_plugin_unlinked",
 "fixed_loader_plugin_unlinked", "loader_deployed_outside_loader",
@@ -842,6 +847,12 @@ func renderVerifyFinding(ev core.VerifyEvent) {
 
 	case "fixed_orphaned_record":
 		fmt.Println(colorGreen("Fixed: " + f.Note))
+
+	case core.VerifyStatusListedNotInstalled:
+		// #687: an entry with no install and nothing it waits for - the
+		// two directions by name, and never --fix's to choose.
+		fmt.Printf("%s %s - %s\n", colorYellow("?"), cmp.Or(f.ModName, domain.ModKey(f.SourceID, f.ModID)), f.Note)
+		fmt.Printf("  %s\n", f.FixableReason)
 
 	case "fixed_stale_deployment":
 		// The WHOLE line is green, keyed on this Status alone (no event

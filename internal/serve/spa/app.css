@@ -1619,6 +1619,14 @@ summary + .form-section {
   margin-left: auto;
 }
 
+/* issue 687: a row offering two directions (Install, Remove from profile)
+ * keeps them together at its right edge. */
+.card__row-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
 /* issue 542: the quiet "N skipped updates" line under the attention cards.
  * Not a card - nothing in it needs attention - so it sits after the cards'
  * grid (issue 682) rather than taking a column, in secondary text,

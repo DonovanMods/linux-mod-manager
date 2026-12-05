@@ -1079,6 +1079,8 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 			msgs, err := s.copyRowToProfile(ctx, game, im, plan.Profile, rowCopy{enabled: true, deployed: true, method: installer.linker.Method()})
 			if err != nil {
 				msgs = append(msgs, fmt.Sprintf("could not record %s under %s: %v", im.Name, plan.Profile, err))
+			} else if err := s.clearPendingInstall(ctx, game.ID, plan.Profile, im.SourceID, im.ID); err != nil {
+				msgs = append(msgs, fmt.Sprintf("could not clear %s's pending mark in %s: %v", im.Name, plan.Profile, err))
 			}
 			for _, msg := range msgs {
 				warn(scope, SwitchInstallWarning, msg)
@@ -1153,6 +1155,7 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 				for _, msg := range msgs {
 					result.Notes = append(result.Notes, "Warning: "+msg)
 				}
+				clearPendingNote(ctx, refs, entry.Ref, result)
 				copied := *entry.managed
 				copied.ProfileName = plan.Profile
 				result.Installed++
@@ -1178,6 +1181,7 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 					fail(fmt.Sprintf("save failed: %v", err))
 					continue
 				}
+				clearPendingNote(ctx, refs, entry.Ref, result)
 				result.Installed++
 				result.Outcomes = append(result.Outcomes, outcomeOf(external, ProfileApplyInstalled))
 				emit(ModEvent{Scope: scope, Phase: SwitchInstalled})
@@ -1346,4 +1350,18 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 	result.Warnings = append(result.Warnings, pruneWarnings...)
 
 	return result, nil
+}
+
+// clearPendingNote clears ref's pending-install mark (#687) in the loop's
+// held document when ref carries it, for an item recorded installed
+// without an upsert; a failure is a note, as a refused upsert is.
+func clearPendingNote(ctx context.Context, refs *profileRefBatch, ref domain.ModReference, result *ProfileApplyResult) {
+	if !ref.PendingInstall {
+		return
+	}
+	if err := completeProfileWrite(ctx, func(ctx context.Context) error {
+		return refs.clearPending(ctx, ref.SourceID, ref.ModID)
+	}); err != nil {
+		result.Notes = append(result.Notes, fmt.Sprintf("Warning: could not clear %s's pending mark: %v", domain.ModKey(ref.SourceID, ref.ModID), err))
+	}
 }

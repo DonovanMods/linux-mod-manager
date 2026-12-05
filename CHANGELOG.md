@@ -9,6 +9,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Verify reports a mod the profile lists but that isn't installed
+  (#687).** `lmm verify` and the web UI's Health card report a profile
+  entry with no install under the profile, when nothing explains why, as
+  "listed in the profile but not installed" (status
+  `listed_not_installed`, with the entry's `source_id`). A warning `--fix`
+  never acts on. Each direction acts on that one entry: `lmm install`
+  installs the mod, and the new `lmm profile remove-entry` removes the
+  entry and leaves every other one as it is (`lmm profile sync` would
+  remove it too, but it rewrites the whole profile). The Health row offers
+  both, as **Install…** and **Remove from profile…**, each through its
+  plan. Entries meant to wait are left out: a collection's items (#660's
+  to-dos, #608's fill), entries switched off, and entries
+  `lmm profile import` saved without installing them (`--no-install`, a
+  manual download, a failed download). The profile file now marks those
+  last ones `pending_install: true` until the mod is installed, by
+  whichever flow installs it; an export never carries the mark, and a
+  profile JSON document carries `pending_install` only when it is set. A
+  profile imported with `--no-install` before this release has no mark, so
+  verify lists its entries until you apply the profile or remove them.
+- **`lmm game prune` removes lmm's records of games `games.yaml` doesn't
+  list (#687).** An adopt in earlier versions could save a mod's record
+  under its site's own game id (CurseForge's `1` for World of Warcraft), a
+  game no configuration names, so no game-scoped command could reach it.
+  `lmm game list` now says when lmm holds such records, and
+  `lmm game prune` (with `--dry-run`, `--yes` and `--json`) deletes them:
+  the installed records under each such id, in every profile, their
+  deploy records, manual-only marks and cached file lists. It never
+  touches a file - the game's snapshots and any cache folder for its id
+  stay where they are - and it keeps a game's records,
+  saying why, when its profiles are still in the config directory or files
+  lmm deployed are recorded under a folder that still exists or that lmm
+  can't place without the game. In the web UI, Setup > Games lists them
+  under **Unknown games**, with **Remove records…** opening the same
+  preview.
+
 - **Every action button says what it does, and the Profile card says which
   way each of its buttons goes (#686).** Hover over a button, or move to it
   with Tab, and a short description says what it does and names the
@@ -1643,6 +1678,25 @@ conflicts`, `lmm mod files`, snapshots, and a profile override on such a
   version as `<version>@<variant>`.
 
 ### Fixed
+
+- **An adopt no longer leaves a profile entry without its installed mod
+  (#687).** Adopting a mod the scan matched on a site saved its record
+  under the site's own game id (CurseForge's number for World of
+  Warcraft), while its profile entry went to lmm's game. The profile then
+  listed the mod, and lmm had no record of it: the Profile card showed "2
+  mods in this profile are not installed: 1815567 and 26886", and
+  TradeSkillMaster looked as if it had not been adopted. The record now
+  always goes under lmm's game, beside its entry. Verify now reports
+  entries an earlier adopt left this way, and `lmm game prune` removes the
+  records it saved under the site's id (see Added).
+- **A shared first or last word is no longer an adopt match (#687).** The
+  scan's name matcher adopted `LoreForever` as CurseForge's
+  `ExploreForever`: they share the long word "Forever", and the rest
+  ("Lore" against "Explore") is only three letters apart. The words the
+  two names don't share must now be a spelling difference themselves:
+  `Immersive Armor` still matches `Immersive Armours`, `Grass FPS Boost`
+  matches `Grass FPS Booster`, and `Run For Your Life` matches
+  `Run For Your Lives`.
 
 - **A lone Mission Control card keeps the full width beside a quiet line
   (#682).** After you skipped one of two updates, the Updates card holding

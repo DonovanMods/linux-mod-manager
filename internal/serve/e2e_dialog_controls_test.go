@@ -29,6 +29,7 @@ package serve_test
 // fails when a plan kind or a modal kind has none.
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -210,6 +211,14 @@ var dialogFixtures = map[string]func(t *testing.T) dialogFixture{
 		require.NoError(t, os.WriteFile(files["update"], e2eZipWith("copyme.pak", "new"), 0o644))
 		require.NoError(t, os.WriteFile(files["import"], e2eZipWith("Mods/imported.pak", "x"), 0o644))
 		return dialogFixture{e2eFixture: f, files: files}
+	},
+	// #687: an unknown game's records, and an entry listed but not
+	// installed.
+	"unknowngame": func(t *testing.T) dialogFixture {
+		f := newE2EFixtureWithCopyableMods(t)
+		seedUnknownGame(t, f)
+		require.NoError(t, f.Svc.NewProfileManager().AddMod(context.Background(), f.Game.ID, f.Profile, domain.ModReference{SourceID: "curseforge", ModID: "26886"}))
+		return dialogFixture{e2eFixture: f}
 	},
 	"attention": func(t *testing.T) dialogFixture {
 		return dialogFixture{e2eFixture: newE2EFixtureWithAttention(t)}
@@ -547,6 +556,20 @@ var dialogScenarios = []dialogScenario{
 			return chromedp.Tasks{chromedp.Navigate(f.SetupPath("storage")),
 				clickWhenSettled(`[data-action="plan-cache-prune-all"]`),
 				planOpen("cache_prune")}
+		}},
+	// #687: Setup > Games' unknown-games prune, and a Health row's
+	// one-entry removal.
+	{name: "game_prune", fixture: "unknowngame", root: `.modal[data-kind="game_prune"]`,
+		open: func(f dialogFixture) chromedp.Tasks {
+			return chromedp.Tasks{chromedp.Navigate(f.SetupPath("games")),
+				clickWhenSettled(`[data-action="plan-game-prune"]`),
+				planOpen("game_prune")}
+		}},
+	{name: "profile_remove_entry", fixture: "unknowngame", root: `.modal[data-kind="profile_remove_entry"]`,
+		open: func(f dialogFixture) chromedp.Tasks {
+			return chromedp.Tasks{chromedp.Navigate(f.HomePath()),
+				clickWhenSettled(`.card--health [data-action="remove-listed"]`),
+				planOpen("profile_remove_entry")}
 		}},
 	{name: "workshop_adopt", fixture: "workshop", root: `.modal[data-kind="workshop_adopt"]`,
 		open: func(f dialogFixture) chromedp.Tasks {

@@ -835,6 +835,11 @@ export const putAutoUpdate = (enabled) =>
  * cached file's size. */
 export const getCacheStatus = () => get("/api/v1/cache");
 
+/** getUnknownGames reads GET /api/v1/unknown-games (issue 687):
+ * core.UnknownGame for every game id lmm holds records for that games.yaml
+ * does not list, and whether a prune removes them. */
+export const getUnknownGames = () => get("/api/v1/unknown-games");
+
 /** putCacheKeep writes config.yaml's cache.keep_previous_versions (issue
  * 678; -1 is unlimited) and answers the core.CacheStatus it changes. */
 export const putCacheKeep = (keepPreviousVersions) =>

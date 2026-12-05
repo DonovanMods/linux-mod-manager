@@ -195,8 +195,9 @@ func (s *Service) verifyFingerprint(ctx context.Context, game *domain.Game, prof
 	if prof, err := config.LoadProfile(s.ConfigDir(), game.ID, profile); err == nil && prof != nil {
 		refs := make([]string, 0, len(prof.Mods))
 		for _, ref := range prof.Mods {
-			refs = append(refs, fmt.Sprintf("ref\x1f%s\x1f%s\x1f%s\x1f%t",
-				ref.SourceID, ref.ModID, ref.Version, ref.Locked))
+			// #687: and what decides a listed-not-installed row.
+			refs = append(refs, fmt.Sprintf("ref\x1f%s\x1f%s\x1f%s\x1f%t\x1f%t",
+				ref.SourceID, ref.ModID, ref.Version, ref.Locked, listedAwaitsNothing(ref)))
 		}
 		sort.Strings(refs)
 		for _, ref := range refs {

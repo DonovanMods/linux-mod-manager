@@ -31,7 +31,7 @@ const profileBackupSuffix = ".bak"
 // order, so a file lmm wrote stays exactly as a whole write would have it.
 var (
 	profileKeys = []string{"name", "game_id", "mods", "link_method", "is_default", "hooks", "overrides", "collection", "external", "plugins", "load_orders", "known_conflicts", "collection_baseline"}
-	refKeys     = []string{"source_id", "mod_id", "version", "file_ids", "locked", "disabled", "category", "mod_type", "fomod", "fomod_files", "fomod_order", "from_collection", "substituted_for", "todo", "file_list", "patches"}
+	refKeys     = []string{"source_id", "mod_id", "version", "file_ids", "locked", "disabled", "category", "mod_type", "fomod", "fomod_files", "fomod_order", "from_collection", "substituted_for", "todo", "pending_install", "file_list", "patches"}
 )
 
 // profileFileHookYAML is ProfileHookConfigYAML as a profile file is written:
@@ -119,6 +119,7 @@ func refConfigsOf(mods []domain.ModReference) []ModReferenceConfig {
 			FromCollection: m.FromCollection,
 			SubstitutedFor: m.SubstitutedFor.Clone(),
 			Todo:           m.Todo.Clone(),
+			PendingInstall: m.PendingInstall,
 			// #610: nil when empty, so the keys are not written.
 			FileList: m.FileList.Clone(),
 			Patches:  m.Patches.Clone(),
@@ -648,7 +649,7 @@ func sameRef(a, b ModReferenceConfig) bool {
 		a.Category == b.Category && a.ModType == b.ModType && a.Fomod.Equal(b.Fomod) &&
 		a.FomodFiles.Equal(b.FomodFiles) && slices.Equal(a.FomodOrder, b.FomodOrder) &&
 		a.FromCollection == b.FromCollection && samePin(a.SubstitutedFor, b.SubstitutedFor) && a.Todo.Equal(b.Todo) &&
-		a.FileList.Equal(b.FileList) && a.Patches.Equal(b.Patches)
+		a.PendingInstall == b.PendingInstall && a.FileList.Equal(b.FileList) && a.Patches.Equal(b.Patches)
 }
 
 // samePin reports whether a and b record the same pin, nil only as nil.
@@ -1073,7 +1074,7 @@ func refOf(c ModReferenceConfig) domain.ModReference {
 		FileIDs: c.FileIDs, Locked: c.Locked, Disabled: c.Disabled, Category: c.Category,
 		ModType: c.ModType, Fomod: c.Fomod, FomodFiles: c.FomodFiles.Clone(), FomodOrder: slices.Clone(c.FomodOrder),
 		FromCollection: c.FromCollection, SubstitutedFor: c.SubstitutedFor.Clone(), Todo: c.Todo.Clone(),
-		FileList: c.FileList.Clone(), Patches: c.Patches.Clone(),
+		PendingInstall: c.PendingInstall, FileList: c.FileList.Clone(), Patches: c.Patches.Clone(),
 	}
 }
 
@@ -1227,6 +1228,12 @@ func (e *docEditor) editItem(item modItem, have, want ModReferenceConfig) (strin
 			if !zero {
 				wantText, err = e.blockText(ModReferenceConfig{Todo: want.Todo}, "todo", item.keyCol)
 			}
+		case "pending_install":
+			if have.PendingInstall == want.PendingInstall {
+				continue
+			}
+			zero = !want.PendingInstall
+			wantText = "true"
 		case "category":
 			if have.Category == want.Category {
 				continue

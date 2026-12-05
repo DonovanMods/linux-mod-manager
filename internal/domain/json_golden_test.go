@@ -658,6 +658,11 @@ func TestJSONGoldens(t *testing.T) {
 				Todo: &domain.CollectionTodo{Reason: domain.TodoInstallerQuestions, Name: "FSMP", FomodReason: "stale"}},
 		},
 		{
+			// #687: an entry a profile import saved without installing it.
+			"mod_reference_pending_install",
+			domain.ModReference{SourceID: "curseforge", ModID: "26886", Version: "4.14.2", PendingInstall: true},
+		},
+		{
 			// #657: a gone pin an entry's current file stands in for.
 			"collection_pin",
 			domain.CollectionPin{Version: "4.3.8a", FileIDs: []string{"733846"}},

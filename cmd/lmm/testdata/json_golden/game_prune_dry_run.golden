@@ -1,0 +1,24 @@
+{
+  "games": [
+    {
+      "game_id": "1",
+      "mods": [
+        {
+          "source_id": "curseforge",
+          "mod_id": "1815567",
+          "name": "ExploreForever",
+          "profile": "EllesmereUI+"
+        },
+        {
+          "source_id": "curseforge",
+          "mod_id": "26886",
+          "name": "TradeSkillMaster",
+          "profile": "EllesmereUI+"
+        }
+      ],
+      "deploy_records": 0,
+      "removable": true
+    }
+  ],
+  "mods": 2
+}

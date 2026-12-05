@@ -196,6 +196,10 @@ type importAdjust struct {
 	// the record is never missing for an item the import never tried
 	// (#660 review S3).
 	todos map[string]*domain.CollectionTodo
+	// pending are the mods a plain profile import saves before (or
+	// instead of) installing them, by domain.ModKey (#687): each is marked
+	// domain.ModReference.PendingInstall, and its install clears the mark.
+	pending map[string]bool
 }
 
 // applyTo adjusts profile, the document's profile, before it is saved.
@@ -212,8 +216,12 @@ func (a importAdjust) applyTo(profile *domain.Profile) {
 	}
 	a.collection.finish(profile)
 	for i := range profile.Mods {
-		if todo := a.todos[domain.ModKey(profile.Mods[i].SourceID, profile.Mods[i].ModID)]; todo != nil {
+		key := domain.ModKey(profile.Mods[i].SourceID, profile.Mods[i].ModID)
+		if todo := a.todos[key]; todo != nil {
 			profile.Mods[i].Todo = todo.Clone()
+		}
+		if a.pending[key] {
+			profile.Mods[i].PendingInstall = true
 		}
 	}
 }

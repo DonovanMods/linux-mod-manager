@@ -175,6 +175,10 @@ type ModReferenceConfig struct {
 	// (domain.ModReference.Todo); omitted when nil, so a file without it
 	// is unchanged.
 	Todo *domain.CollectionTodo `yaml:"todo,omitempty"`
+	// PendingInstall is #687's record of an entry a profile import saved
+	// without installing (domain.ModReference.PendingInstall); omitted when
+	// false, so a file without it is unchanged.
+	PendingInstall bool `yaml:"pending_install,omitempty"`
 	// FileList and Patches are #610's exact file lists and binary patches,
 	// keyed by file id; omitted when empty, so a file without them is
 	// unchanged.
@@ -374,6 +378,7 @@ func profileFromConfig(cfg ProfileConfig, gameID, profileName string) (*domain.P
 			FromCollection: m.FromCollection,
 			SubstitutedFor: m.SubstitutedFor.Clone(),
 			Todo:           m.Todo.Clone(),
+			PendingInstall: m.PendingInstall,
 			// #610: copied, so the profile's maps are its own.
 			FileList: m.FileList.Clone(),
 			Patches:  m.Patches.Clone(),
@@ -482,6 +487,7 @@ func ExportProfileValue(profile *domain.Profile) *domain.ExportedProfile {
 	// `profile export --json` emits.
 	for i := range exported.Mods {
 		exported.Mods[i].Todo, exported.Mods[i].SubstitutedFor = nil, nil
+		exported.Mods[i].PendingInstall = false // #687
 	}
 	return exported
 }

@@ -1014,6 +1014,9 @@ func (s *Service) applyProfileSwitch(ctx context.Context, game *domain.Game, pla
 				var msgs []string
 				msgs, err = s.copyRowToProfile(ctx, game, im, plan.To, rowCopy{enabled: true, deployed: true, carrySettings: true})
 				if err == nil {
+					if cerr := s.clearPendingInstall(ctx, game.ID, plan.To, im.SourceID, im.ID); cerr != nil {
+						msgs = append(msgs, fmt.Sprintf("could not clear %s's pending mark in %s: %v", im.Name, plan.To, cerr))
+					}
 					for _, msg := range msgs {
 						msg = "Warning: " + msg
 						result.Notes = append(result.Notes, msg)

@@ -597,6 +597,39 @@ func (pm *ProfileManager) upsertModRef(ctx context.Context, gameID, profileName 
 	return pm.save(profile)
 }
 
+// clearPendingRef clears the pending-install mark (#687) on every entry of
+// sourceID/modID in profile, reporting whether any carried it.
+func clearPendingRef(profile *domain.Profile, sourceID, modID string) bool {
+	changed := false
+	for i := range profile.Mods {
+		m := &profile.Mods[i]
+		if m.SourceID == sourceID && m.ModID == modID && m.PendingInstall {
+			m.PendingInstall = false
+			changed = true
+		}
+	}
+	return changed
+}
+
+// clearPendingInstall clears sourceID/modID's pending-install mark in
+// profile's saved document, for a path that records the mod installed
+// under the profile without an upsert - another profile's row copied
+// (switch, apply). The document is written only when an entry carried
+// the mark, and the write completes under a cancelled ctx: the row it
+// follows is already saved (Ruling 16).
+func (s *Service) clearPendingInstall(ctx context.Context, gameID, profile, sourceID, modID string) error {
+	return completeProfileWrite(ctx, func(context.Context) error {
+		doc, err := config.LoadProfile(s.configDir, gameID, profile)
+		if err != nil {
+			return err
+		}
+		if !clearPendingRef(doc, sourceID, modID) {
+			return nil
+		}
+		return s.NewProfileManager().save(doc)
+	})
+}
+
 // upsertRef is one ref upsert applied to profile in memory - the per-ref
 // rule every install-style write follows, whether it saves the document at
 // once (upsertModRef) or with a batch of others (profileRefBatch, #661).
@@ -607,6 +640,7 @@ func (pm *ProfileManager) upsertModRef(ctx context.Context, gameID, profileName 
 func upsertRef(profile *domain.Profile, profileName string, mod domain.ModReference, rec fomodRecord, disown bool) (appended bool, err error) {
 	mod.SetFomodRecord(domain.FomodRecord{})
 	mod.Todo = nil
+	mod.PendingInstall = false // #687: every upsert records an install
 	if rec.op == fomodSet {
 		mod.SetFomodRecord(rec.rec)
 	}
@@ -642,6 +676,7 @@ func upsertRef(profile *domain.Profile, profileName string, mod domain.ModRefere
 			// #660: every upsert records an install, which resolves the
 			// item's to-do.
 			profile.Mods[i].Todo = nil
+			profile.Mods[i].PendingInstall = false // #687
 			if disown {
 				profile.Mods[i].FromCollection, profile.Mods[i].SubstitutedFor = false, nil
 			}

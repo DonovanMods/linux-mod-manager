@@ -1084,6 +1084,16 @@ func (s *Service) applyImport(ctx context.Context, game *domain.Game, plan *Impo
 	var profile *domain.Profile
 	saveProfile := func(ctx context.Context) error {
 		adj := importAdjust{collection: plan.collectionState, withholdHooks: !opts.WithHooks, todos: opts.heldTodos}
+		// #687: what the import has not installed yet is meant to be in
+		// the profile with no install - `profile apply` installs it - and
+		// each install clears its mark. A collection's items have their
+		// own record (#660's to-dos), so they are not marked.
+		if plan.collectionState == nil && len(toInstall) > 0 {
+			adj.pending = make(map[string]bool, len(toInstall))
+			for _, ref := range toInstall {
+				adj.pending[domain.ModKey(ref.SourceID, ref.ModID)] = true
+			}
+		}
 		if !opts.AllowAnyOverrides {
 			adj.dropOverrides = plan.RestrictedOverrides
 		}

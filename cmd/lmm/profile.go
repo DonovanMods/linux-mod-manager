@@ -267,8 +267,11 @@ var profileSyncCmd = &cobra.Command{
 	Long: `Update the profile YAML to match currently installed/enabled mods in the database.
 'lmm profile apply' goes the other way: it makes the game match the profile.
 
-Enabled mods the profile does not list are added, and entries for mods not
-installed under the profile at all are removed. An entry for a mod that is
+It rewrites the whole profile: enabled mods the profile does not list are
+added, and every entry for a mod not installed under the profile at all
+is removed, including the ones 'lmm profile import' saved for 'lmm profile
+apply' to install. To remove one such entry alone, use 'lmm profile
+remove-entry'. An entry for a mod that is
 installed but switched off is always kept, with its load-order position and
 pinned version: on the active profile a warning says when the database and
 the file disagree about it.

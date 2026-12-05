@@ -15,6 +15,7 @@ import { GameDetectSection, GameAddForm } from "./gameadd.js";
 import { ModPathWarning } from "./modpath.js";
 import { AdapterCell } from "./adaptercell.js";
 import { EditButton } from "./pencil.js";
+import { UnknownGames } from "./setupunknowngames.js";
 import {
   GameEditor,
   gameDraft,
@@ -30,6 +31,7 @@ const setDefaultGame = (id) =>
 const clearDefaultGame = () => del("/api/v1/games/default");
 
 export function SetupGames({
+  state,
   actions,
   game,
   profile,
@@ -372,6 +374,7 @@ export function SetupGames({
           onClearDetected=${() => setDetected(null)}
         />`
       }
+      <${UnknownGames} state=${state} actions=${actions} />
     </div>
   `;
 }
