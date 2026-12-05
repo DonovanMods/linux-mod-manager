@@ -47,6 +47,17 @@ func TestAdoptNameSimilarity(t *testing.T) {
 		{"a sequel digit is refused however close the rest is", "Sim Settlements 2", "Sim Settlements 3", 0, 0},
 		{"unrelated names score low", "SkyUI", "Realistic Needs", 0, 0.3},
 		{"an empty name never matches", "", "SkyUI", 0, 0},
+		// #687: a shared prefix or suffix WORD alone is never a match - the
+		// words that differ must be a spelling difference themselves.
+		{"a shared suffix word alone is refused", "LoreForever", "ExploreForever", 0, 0},
+		{"a shared suffix word alone is refused, spaced", "Lore Forever", "Explore Forever", 0, 0},
+		{"a shared suffix word alone is refused, one side unsplit", "loreforever", "Explore Forever", 0, 0},
+		{"a shared prefix word alone is refused", "Forever Lore", "Forever Explore", 0, 0},
+		{"a sub-module folder is far from its namesake", "NaowhForever_Discovery", "ExploreForever", 0, 0.5},
+		{"a voice-pack folder is far from its namesake", "LoreForever_Voice_Default", "ExploreForever", 0, 0.5},
+		{"a misspelt word beside a shared one still matches", "Immersive Armors", "Immersive Armours", 0.85, 1},
+		{"a shortened word beside shared ones still matches", "Better Dialogue Controls", "Better Dialog Controls", adoptMatchThreshold, 1},
+		{"a plural word beside a shared one still matches", "LoreForever", "LoresForever", 0.9, 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

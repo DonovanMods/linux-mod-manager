@@ -97,3 +97,20 @@ func TestApplyAdopt_SourceMatchedRowIsSavedUnderTheGame(t *testing.T) {
 		})
 	}
 }
+
+// TestPlanAdopt_ASharedForeverWordIsNoMatch is the owner's wrong fuzzy
+// match (#687): a *Forever folder shares only the word "Forever" with
+// CurseForge's ExploreForever, so it stays local; TradeSkillMaster is
+// still matched exactly, and its app helper is not taken for it.
+func TestPlanAdopt_ASharedForeverWordIsNoMatch(t *testing.T) {
+	svc, game, _ := newWoWAdoptService(t)
+	plan, err := svc.PlanAdopt(context.Background(), game, "default", core.AdoptOptions{})
+	require.NoError(t, err)
+	matched := map[string]string{}
+	for _, m := range plan.Matches {
+		if m.Mod != nil {
+			matched[m.Untracked.FileName] = m.Mod.ID
+		}
+	}
+	assert.Equal(t, map[string]string{"TradeSkillMaster": "26886"}, matched)
+}

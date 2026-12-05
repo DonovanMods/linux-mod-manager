@@ -24,17 +24,23 @@ import (
 // rather than mis-attributed, which is not. Under-matching is the
 // deliberate failure mode.
 //
-// The rule is a similarity ratio (adoptNameSimilarity) with three
+// The rule is a similarity ratio (adoptNameSimilarity) with four
 // modifiers, each of which exists because the ratio alone got a whole class
 // of real names wrong:
 //
 //   - Digits must agree, so a sequel number is never elided (finding 2).
+//
 //   - A key shorter than adoptShortKeyRunes must match exactly, so one
 //     letter in a short name is a different mod, not a typo (finding 2).
+//
 //   - The scanned name is also compared against the candidate's HEAD
 //     SEGMENT - the text before a subtitle separator - so the dominant
 //     "Name - Subtitle" catalogue shape is adoptable, capped at
 //     adoptHeadSegmentCap so it always reads as probable (finding 3).
+//
+//   - The words the two names do NOT share must be a spelling difference
+//     themselves (#687): a shared prefix or suffix word alone is never a
+//     match, so "LoreForever" is not "ExploreForever" (0.786 as a ratio).
 //
 // A candidate that merely has more WORDS in it than the archive is still
 // refused - that is #27's own SkyUI/SkyUI Flashlite case, and the head
@@ -159,10 +165,17 @@ func adoptNameKey(name string) string {
 //     same mod. Adopting an archive as the wrong sequel attaches it to the
 //     wrong version history and the wrong update target, which is #27's
 //     entire premise.
+//
 //   - A pair whose LONGER key is shorter than adoptShortKeyRunes must match
 //     exactly. One edit in a six-rune name is "Vortex" against "Vertex",
 //     not a typo of it. Gated on the longer key, so a short scanned name is
 //     still scored as a ratio against a longer candidate.
+//
+//   - The words that differ must be a spelling difference
+//     (adoptDifferentWords, #687). The ratio counts a shared word in full,
+//     so a long word in common carries two names that have nothing else in
+//     common: "LoreForever" against "ExploreForever" is three insertions
+//     over fourteen runes, 0.786, and they are two different mods.
 //
 // An empty key on either side scores 0: there is nothing to compare, and a
 // name we could not read is not evidence of anything.
@@ -181,7 +194,86 @@ func adoptNameSimilarity(a, b string) float64 {
 	if longest < adoptShortKeyRunes {
 		return 0
 	}
+	if adoptDifferentWords(a, b) {
+		return 0
+	}
 	return 1 - float64(levenshtein(ka, kb))/float64(longest)
+}
+
+// adoptWordKey is adoptNameKey's runes, lowercased one by one, with the
+// offsets in them where a word of name starts or ends (#687): a run of
+// separators, a lower-to-upper case change ("LoreForever"), the end of an
+// acronym ("UIExtensions"), and a letter-digit change. bounds has one entry
+// per offset, 0 through len(key), and both ends are always set. A name
+// with no word break inside it - "loreforever" - could break anywhere, so
+// every offset is set.
+func adoptWordKey(name string) (key []rune, bounds []bool) {
+	src := []rune(name)
+	bounds = []bool{true}
+	split := false
+	var prev rune
+	for i, r := range src {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			split = true
+			continue
+		}
+		if len(key) > 0 {
+			next := rune(0)
+			if i+1 < len(src) {
+				next = src[i+1]
+			}
+			camel := unicode.IsLower(prev) && unicode.IsUpper(r)
+			acronymEnd := unicode.IsUpper(prev) && unicode.IsUpper(r) && unicode.IsLower(next)
+			digit := unicode.IsDigit(prev) != unicode.IsDigit(r)
+			bounds[len(bounds)-1] = split || camel || acronymEnd || digit
+		}
+		key = append(key, unicode.ToLower(r))
+		bounds = append(bounds, true)
+		prev, split = r, false
+	}
+	if !slices.Contains(bounds[1:len(bounds)-1], true) {
+		for i := range bounds {
+			bounds[i] = true
+		}
+	}
+	return key, bounds
+}
+
+// adoptDifferentWords reports whether two names share words only at their
+// start or end, with the words between them different, not misspelt
+// (#687). The words both names start with and end with are set aside - a
+// common prefix or suffix of the two keys, cut back to where both names
+// break between words - and what is left on each side is compared on its
+// own, against adoptMatchThreshold. "LoreForever" and "ExploreForever"
+// share "forever" and leave "lore" against "explore", 0.57: different
+// words. "Immersive Armors" and "Immersive Armours" leave "armors" against
+// "armours", 0.86: a spelling difference. When one side has nothing left,
+// the other only has extra words, which the whole-name ratio already
+// prices ("True Storms" / "True Storms SE"), so that is not refused here.
+func adoptDifferentWords(a, b string) bool {
+	ka, ba := adoptWordKey(a)
+	kb, bb := adoptWordKey(b)
+	shortest := min(len(ka), len(kb))
+	pre := 0
+	for pre < shortest && ka[pre] == kb[pre] {
+		pre++
+	}
+	for pre > 0 && !(ba[pre] && bb[pre]) {
+		pre--
+	}
+	suf := 0
+	for suf < shortest-pre && ka[len(ka)-1-suf] == kb[len(kb)-1-suf] {
+		suf++
+	}
+	for suf > 0 && !(ba[len(ka)-suf] && bb[len(kb)-suf]) {
+		suf--
+	}
+	restA, restB := ka[pre:len(ka)-suf], kb[pre:len(kb)-suf]
+	if len(restA) == 0 || len(restB) == 0 {
+		return false
+	}
+	longest := max(len(restA), len(restB))
+	return 1-float64(levenshtein(string(restA), string(restB)))/float64(longest) < adoptMatchThreshold
 }
 
 // adoptDigitsAgree reports whether two normalised keys carry the same digit
