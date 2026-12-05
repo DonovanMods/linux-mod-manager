@@ -612,7 +612,10 @@ func (s *Service) matchUntracked(ctx context.Context, game *domain.Game, r *Scan
 	r.Mod.PictureURL = matched.PictureURL
 	r.Mod.ManualOnly = matched.ManualOnly       // #543: the source's own classification
 	r.Mod.Distributable = matched.Distributable // #627
-	r.Mod.GameID = matched.GameID
+	// #687: r.Mod.GameID stays lmm's game id, as the scan set it. A
+	// source answers with its OWN game id (CurseForge's numeric one), and
+	// copying that here saved the adopted row under another game than the
+	// profile ref that completes it.
 	r.MatchedSource = matched.SourceID
 
 	// #139: resolve which of the matched source's files this is. Exact
@@ -993,6 +996,9 @@ func (s *Service) adoptScannedMod(ctx context.Context, game *domain.Game, r Scan
 		AdoptedInPlace: true, // #516: lmm never downloaded it; verify reads this
 		FileIDs:        fileIDs,
 	}
+	// #687: the row is the game's, under the profile its ref is written to
+	// below - never under whatever game id the plan's mod carries.
+	installedMod.GameID = game.ID
 	if managedBy != nil {
 		// #684: the row, its state and where its files are land in one
 		// transaction (Ruling 16) - a cancelled adopt never leaves a row
