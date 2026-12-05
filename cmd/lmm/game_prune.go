@@ -35,10 +35,13 @@ when lmm holds such records.
 Without arguments it covers every such game id. It removes records only,
 never a file: lmm has no folders for a game it has no configuration for,
 and the game's snapshots and any cache folder for its id are left where
-they are. When unsure it keeps a game's records and says why: its
-profiles are still in the config directory, or files lmm deployed are
-recorded under a folder that still exists (add the game back and run
-'lmm purge' first) or one lmm cannot place without the game.
+they are. Records of files another program manages (held records) are
+removed with their mod and the files stay. When unsure it keeps a game's
+records and says why: its profiles are still in the config directory, or
+files lmm deployed are still on disk under a folder that exists and no
+configured game records them, or lmm cannot place them without the game.
+Add the game back and run 'lmm purge', or delete the files it names, then
+prune again.
 
 --dry-run lists exactly what would be removed without removing anything
 or prompting. Under --json without --dry-run, pass --yes: a prompt cannot
@@ -137,7 +140,10 @@ func renderGamePrunePlan(plan *core.GamePrunePlan) {
 			fmt.Printf("  - %s in %s\n", domain.SanitizeLine(label), domain.SanitizeLine(m.Profile))
 		}
 		if g.DeployRecords > 0 {
-			fmt.Printf("  - %s of files no longer on disk\n", countOf(g.DeployRecords, "deploy record", "deploy records"))
+			fmt.Printf("  - %s of files lmm deployed that are no longer on disk, or that a configured game records too\n", countOf(g.DeployRecords, "deploy record", "deploy records"))
+		}
+		if g.HeldRecords > 0 {
+			fmt.Printf("  - %s of another program's files (they stay on disk)\n", countOf(g.HeldRecords, "held record", "held records"))
 		}
 	}
 }

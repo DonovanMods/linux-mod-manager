@@ -2,35 +2,48 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 )
 
-// GameDeployRecord is one distinct place a game's deploy records point
-// (#687): the root a deployed_files or managed_elsewhere_files row is
-// relative to, the mod_path it recorded (empty when the row has none), and
-// how many rows share the pair.
-type GameDeployRecord struct {
-	Root    string
-	ModPath string
-	Rows    int
+// GameDeployedFile is one file a game's deployed_files rows record
+// (#687, #688): the root its path is relative to, the mod_path recorded
+// with it (empty when the row has none), the path, how many rows (one per
+// profile) record it, and every other game id whose deployed_files record
+// the same file - the same root, mod_path and path - sorted, never nil.
+type GameDeployedFile struct {
+	Root       string
+	ModPath    string
+	Path       string
+	Rows       int
+	OtherGames []string
 }
 
-// GameDeployRecords returns where gameID's deployed_files and
-// managed_elsewhere_files rows point, in every profile, grouped by root
-// and recorded mod_path: what decides whether lmm can forget the game
-// without leaving files it deployed unaccounted for (#687).
-func (d *DB) GameDeployRecords(ctx context.Context, gameID string) (out []GameDeployRecord, err error) {
+// GameDeployedFiles returns every file gameID's deployed_files rows
+// record, in every profile, sorted by root, mod_path and path: what
+// decides whether lmm can forget the game without leaving a file it
+// deployed unaccounted for (#687). managed_elsewhere_files rows are not
+// among them (#688): they record another program's files, which lmm never
+// deployed and never removes, so forgetting them leaves nothing of lmm's
+// on disk - GameHeldRecords counts them.
+func (d *DB) GameDeployedFiles(ctx context.Context, gameID string) (out []GameDeployedFile, err error) {
 	rows, err := d.QueryContext(ctx, `
-		SELECT root, mod_path, COUNT(*) FROM (
-			SELECT root, COALESCE(mod_path, '') AS mod_path FROM deployed_files WHERE game_id = ?
-			UNION ALL
-			SELECT root, COALESCE(mod_path, '') AS mod_path FROM managed_elsewhere_files WHERE game_id = ?
+		WITH g AS (
+			SELECT root, COALESCE(mod_path, '') AS mod_path, relative_path, COUNT(*) AS n
+			FROM deployed_files WHERE game_id = ?
+			GROUP BY root, COALESCE(mod_path, ''), relative_path
 		)
-		GROUP BY root, mod_path
-		ORDER BY root, mod_path
+		SELECT g.root, g.mod_path, g.relative_path, g.n,
+			COALESCE(json_group_array(DISTINCT o.game_id) FILTER (WHERE o.game_id IS NOT NULL), '[]')
+		FROM g LEFT JOIN deployed_files o
+			ON o.game_id <> ? AND o.root = g.root AND o.relative_path = g.relative_path
+			AND COALESCE(o.mod_path, '') = g.mod_path
+		GROUP BY g.root, g.mod_path, g.relative_path
+		ORDER BY g.root, g.mod_path, g.relative_path
 	`, gameID, gameID)
 	if err != nil {
-		return nil, fmt.Errorf("querying the deploy records of %s: %w", gameID, err)
+		return nil, fmt.Errorf("querying the deployed files of %s: %w", gameID, err)
 	}
 	defer func() {
 		if cerr := rows.Close(); err == nil && cerr != nil {
@@ -38,13 +51,32 @@ func (d *DB) GameDeployRecords(ctx context.Context, gameID string) (out []GameDe
 		}
 	}()
 	for rows.Next() {
-		var r GameDeployRecord
-		if err := rows.Scan(&r.Root, &r.ModPath, &r.Rows); err != nil {
-			return nil, fmt.Errorf("scanning a deploy record of %s: %w", gameID, err)
+		var f GameDeployedFile
+		var others string
+		if err := rows.Scan(&f.Root, &f.ModPath, &f.Path, &f.Rows, &others); err != nil {
+			return nil, fmt.Errorf("scanning a deployed file of %s: %w", gameID, err)
 		}
-		out = append(out, r)
+		if err := json.Unmarshal([]byte(others), &f.OtherGames); err != nil {
+			return nil, fmt.Errorf("reading the games that record %s: %w", f.Path, err)
+		}
+		if f.OtherGames == nil {
+			f.OtherGames = []string{}
+		}
+		slices.Sort(f.OtherGames)
+		out = append(out, f)
 	}
 	return out, rows.Err()
+}
+
+// GameHeldRecords counts gameID's managed_elsewhere_files rows, in every
+// profile (#688): the files of mods another program manages, which lmm
+// holds a record of but never deployed and never removes.
+func (d *DB) GameHeldRecords(ctx context.Context, gameID string) (int, error) {
+	var n int
+	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM managed_elsewhere_files WHERE game_id = ?`, gameID).Scan(&n); err != nil {
+		return 0, fmt.Errorf("counting the held records of %s: %w", gameID, err)
+	}
+	return n, nil
 }
 
 // ForgetGame deletes every row lmm keeps for gameID, in one transaction

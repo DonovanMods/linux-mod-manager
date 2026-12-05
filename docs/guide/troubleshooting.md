@@ -185,10 +185,17 @@ games**.
 removes them, or choose **Remove records…** on the Setup page, which shows
 the same list before anything changes. It only deletes lmm's records,
 never a file: the game's snapshots and any cached downloads for it stay
-where they are. When it can't be sure that's safe, it keeps a game's records
-and says why: the game's profiles are still in lmm's config folder, or
-lmm deployed files under a folder that still exists. Add the game back
-and run `lmm purge` first in that case.
+where they are. Records of a mod another program manages (held records,
+such as an addon WowUp keeps) go with the mod, and its files stay too.
+
+When it can't be sure that's safe, it keeps a game's records and says why:
+the game's profiles are still in lmm's config folder, or files lmm itself
+deployed are still on disk and no game you have set up records them. The
+reason counts those files and names a few. Add the game back and run
+`lmm purge`, or delete the files it names, then prune again. When the id
+looks like a site's own game id (all digits, or the id a game you have
+set up uses on a site, like CurseForge's `1` for World of Warcraft), the
+reason says so.
 
 ## Turn one mod off
 

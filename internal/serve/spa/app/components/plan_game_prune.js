@@ -1,11 +1,17 @@
 // plan_game_prune.js - the confirm modal's renderer for a
 // core.GamePrunePlan (kind_game_prune.go, `lmm game prune`, issue 687):
 // lmm's records of each game id games.yaml does not list - every installed
-// mod, by profile, and the deploy records of files no longer on disk - and
-// each game the prune keeps, with the reason. The prune deletes records
-// only, never a file.
+// mod, by profile, the deploy records of files no longer on disk, and the
+// held records of another program's files (issue 688) - and each game the
+// prune keeps, with core's reason. The prune deletes records only, never a
+// file.
 
 import { html } from "../render.js";
+
+/** countOf is "1 noun" or "n nouns". */
+function countOf(n, noun) {
+  return n === 1 ? `1 ${noun}` : `${n} ${noun}s`;
+}
 
 /** modLabel names an unknown game's installed row. */
 function modLabel(m) {
@@ -69,10 +75,26 @@ export function GamePrunePlanView({ plan }) {
               )}
               ${
                 g.deploy_records > 0 &&
-                html`<li class="plan__mod">
+                html`<li
+                  class="plan__mod"
+                  data-testid="game-prune-deploy-records"
+                >
                   <span class="plan__mod-detail"
-                    >${g.deploy_records === 1 ? "1 deploy record" : `${g.deploy_records} deploy records`}
-                    of files no longer on disk</span
+                    >${countOf(g.deploy_records, "deploy record")} of files lmm
+                    deployed that are no longer on disk, or that a configured
+                    game records too</span
+                  >
+                </li>`
+              }
+              ${
+                g.held_records > 0 &&
+                html`<li
+                  class="plan__mod"
+                  data-testid="game-prune-held-records"
+                >
+                  <span class="plan__mod-detail"
+                    >${countOf(g.held_records, "held record")} of another
+                    program's files (they stay on disk)</span
                   >
                 </li>`
               }

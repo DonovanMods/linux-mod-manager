@@ -5604,13 +5604,14 @@ var goldenUnknownGameMod = core.UnknownGameMod{
 	SourceID: "curseforge", ModID: "26886", Name: "TradeSkillMaster", Profile: "EllesmereUI+", Version: "2.14.3",
 }
 
-// goldenUnknownGame is a removable unknown game (#687).
+// goldenUnknownGame is a removable unknown game (#687), holding another
+// program's files (#688).
 var goldenUnknownGame = core.UnknownGame{
-	GameID: "1", Mods: []core.UnknownGameMod{goldenUnknownGameMod}, DeployRecords: 3, Removable: true,
+	GameID: "1", Mods: []core.UnknownGameMod{goldenUnknownGameMod}, DeployRecords: 3, HeldRecords: 756, Removable: true,
 }
 
 // goldenUnknownGameKept is one a prune keeps, with the reason (#687).
 var goldenUnknownGameKept = core.UnknownGame{
 	GameID: "old-game", Mods: []core.UnknownGameMod{{SourceID: "nexusmods", ModID: "12", Profile: "default"}},
-	DeployRecords: 1, KeptReason: "1 deployed file(s) are recorded under /games/old/Data, which still exists: add the game back to games.yaml and run `lmm purge` first",
+	DeployRecords: 1, KeptReason: "1 file lmm deployed is still in /games/old/Data (a.esp), and no game in games.yaml records it: add the game back to games.yaml and run `lmm purge`, or delete that file, then prune again",
 }

@@ -14,8 +14,9 @@
         }
       ],
       "deploy_records": 1,
+      "held_records": 0,
       "removable": false,
-      "kept_reason": "1 deployed file(s) are recorded under /games/old/Data, which still exists: add the game back to games.yaml and run `lmm purge` first"
+      "kept_reason": "1 file lmm deployed is still in /games/old/Data (a.esp), and no game in games.yaml records it: add the game back to games.yaml and run `lmm purge`, or delete that file, then prune again"
     }
   ]
 }

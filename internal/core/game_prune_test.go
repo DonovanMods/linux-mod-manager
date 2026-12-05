@@ -76,13 +76,14 @@ func TestGamePrune_KeepsWhatItCannotBeSureOf(t *testing.T) {
 		seed   func(t *testing.T, svc *core.Service, existing string)
 		reason string
 	}{
-		"deployed under a folder that still exists": {
+		"deployed under a folder that still exists, the file still there": {
 			seed: func(t *testing.T, svc *core.Service, existing string) {
+				require.NoError(t, os.WriteFile(filepath.Join(existing, "a.esp"), []byte("x"), 0o644))
 				require.NoError(t, svc.RecordDeployedFileForTest(context.Background(), db.DeployedFileRecord{
 					GameID: "old", Profile: "default", Path: domain.ModPathFile("a.esp"), SourceID: "curseforge", ModID: "26886", ModPath: existing,
 				}))
 			},
-			reason: "still exists",
+			reason: "1 file lmm deployed is still in",
 		},
 		"deployed relative to the game's install folder": {
 			seed: func(t *testing.T, svc *core.Service, _ string) {
@@ -90,7 +91,7 @@ func TestGamePrune_KeepsWhatItCannotBeSureOf(t *testing.T) {
 					GameID: "old", Profile: "default", Path: domain.GameRootFile("bin/a.dll"), SourceID: "curseforge", ModID: "26886", ModPath: "/gone",
 				}))
 			},
-			reason: "cannot place",
+			reason: "1 file lmm deployed is recorded relative to the game's install path, which lmm cannot place",
 		},
 		"deployed with no folder recorded": {
 			seed: func(t *testing.T, svc *core.Service, _ string) {
@@ -98,7 +99,7 @@ func TestGamePrune_KeepsWhatItCannotBeSureOf(t *testing.T) {
 					GameID: "old", Profile: "default", Path: domain.ModPathFile("a.esp"), SourceID: "curseforge", ModID: "26886",
 				}))
 			},
-			reason: "no folder",
+			reason: "1 file lmm deployed is recorded with no folder",
 		},
 		"profiles still on disk": {
 			seed: func(t *testing.T, svc *core.Service, _ string) {
@@ -218,4 +219,148 @@ func TestGamePrune_RemovesRecordsWithNoInstalledRow(t *testing.T) {
 	unknown, err = svc.UnknownGames(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, unknown)
+}
+
+// seedHeldFiles adopts TradeSkillMaster under gameID as managed by another
+// program, its files held at modPath - created there, as WowUp left them.
+func seedHeldFiles(t *testing.T, svc *core.Service, gameID, modPath string, names ...string) {
+	t.Helper()
+	paths := make([]domain.DeployPath, 0, len(names))
+	for _, n := range names {
+		full := filepath.Join(modPath, filepath.FromSlash(n))
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte("lua"), 0o644))
+		paths = append(paths, domain.ModPathFile(n))
+	}
+	require.NoError(t, svc.SaveManagedElsewhereModForTest(context.Background(), &domain.InstalledMod{
+		Mod:         domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", GameID: gameID},
+		ProfileName: "EllesmereUI+", Enabled: true, ManagedElsewhere: true, ManagedBy: "WowUp",
+	}, modPath, paths))
+}
+
+// TestGamePrune_HeldRecordsDoNotKeepAnOrphan is #688, the owner's DB:
+// under CurseForge's WoW id "1", TradeSkillMaster managed by another
+// program, with its files held under the AddOns folder - which exists -
+// and ExploreForever; no deployed_files row. The same mod is adopted
+// properly under the configured game too. Held records are another
+// program's files, which lmm never deployed: the prune removes game 1's
+// records, leaves the configured game's, and touches no file.
+func TestGamePrune_HeldRecordsDoNotKeepAnOrphan(t *testing.T) {
+	svc, game := newAdoptTestService(t)
+	ctx := context.Background()
+	held := []string{"TradeSkillMaster/TradeSkillMaster.toc", "TradeSkillMaster/Core.lua", "TradeSkillMaster/Locale.lua"}
+	seedHeldFiles(t, svc, "1", game.ModPath, held...)
+	seedHeldFiles(t, svc, game.ID, game.ModPath, held...)
+	seedStrayRow(t, svc, "1", "1815567", "ExploreForever")
+
+	unknown, err := svc.UnknownGames(ctx)
+	require.NoError(t, err)
+	require.Len(t, unknown, 1)
+	g := unknown[0]
+	assert.Equal(t, "1", g.GameID)
+	assert.True(t, g.Removable, g.KeptReason)
+	assert.Empty(t, g.KeptReason)
+	assert.Zero(t, g.DeployRecords, "held records are not deploy records")
+	assert.Equal(t, 3, g.HeldRecords)
+
+	plan, err := svc.PlanGamePrune(ctx, []string{"1"})
+	require.NoError(t, err)
+	assert.Equal(t, 2, plan.Mods)
+	result, err := svc.ApplyGamePrune(ctx, plan)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1"}, result.Games)
+
+	unknown, err = svc.UnknownGames(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, unknown, "the held records went with the rows")
+	for _, n := range held {
+		assert.FileExists(t, filepath.Join(game.ModPath, filepath.FromSlash(n)), "a prune never touches a held file")
+	}
+	row, err := svc.GetInstalledMod(ctx, "curseforge", "26886", game.ID, "EllesmereUI+")
+	require.NoError(t, err, "the configured game's row stays")
+	assert.True(t, row.ManagedElsewhere)
+}
+
+// TestGamePrune_KeptForDeployedFilesCountsOnlyThem (#688): a game kept
+// for files lmm deployed under a folder that still exists says how many of
+// ITS files are there and names them, whatever held records it has too.
+func TestGamePrune_KeptForDeployedFilesCountsOnlyThem(t *testing.T) {
+	svc, _ := newAdoptTestService(t)
+	ctx := context.Background()
+	data := t.TempDir()
+	seedStrayRow(t, svc, "old", "100", "Kept")
+	seedHeldFiles(t, svc, "old", data, "TSM/a.lua", "TSM/b.lua", "TSM/c.lua", "TSM/d.lua", "TSM/e.lua")
+	for _, profile := range []string{"default", "other"} {
+		for _, n := range []string{"a.esp", "b.esp", "c.esp", "d.esp"} {
+			require.NoError(t, os.WriteFile(filepath.Join(data, n), []byte("x"), 0o644))
+			require.NoError(t, svc.RecordDeployedFileForTest(ctx, db.DeployedFileRecord{
+				GameID: "old", Profile: profile, Path: domain.ModPathFile(n), SourceID: "nexusmods", ModID: "100", ModPath: data,
+			}))
+		}
+	}
+
+	plan, err := svc.PlanGamePrune(ctx, []string{"old"})
+	require.NoError(t, err)
+	require.Len(t, plan.Games, 1)
+	g := plan.Games[0]
+	assert.False(t, g.Removable)
+	assert.Equal(t, 8, g.DeployRecords, "one record per profile")
+	assert.Equal(t, 5, g.HeldRecords)
+	assert.Equal(t,
+		"4 files lmm deployed are still in "+data+" (a.esp, b.esp, c.esp and 1 more), and no game in games.yaml records them: add the game back to games.yaml and run `lmm purge`, or delete those files, then prune again",
+		g.KeptReason)
+	assert.NotContains(t, g.KeptReason, "source")
+}
+
+// TestGamePrune_DeployedFilesGoneOrRecordedElsewhereAreNotKept (#688):
+// under a folder that still exists, a deployed file no longer there, or
+// one a game in games.yaml records deploying too, leaves nothing of lmm's
+// on disk that only the unknown game's records account for.
+func TestGamePrune_DeployedFilesGoneOrRecordedElsewhereAreNotKept(t *testing.T) {
+	svc, game := newAdoptTestService(t)
+	ctx := context.Background()
+	seedStrayRow(t, svc, "old", "100", "Kept")
+	require.NoError(t, os.WriteFile(filepath.Join(game.ModPath, "shared.esp"), []byte("x"), 0o644))
+	for _, rec := range []db.DeployedFileRecord{
+		{GameID: "old", Profile: "default", Path: domain.ModPathFile("gone.esp"), SourceID: "nexusmods", ModID: "100", ModPath: game.ModPath},
+		{GameID: "old", Profile: "default", Path: domain.ModPathFile("shared.esp"), SourceID: "nexusmods", ModID: "100", ModPath: game.ModPath},
+		{GameID: game.ID, Profile: "default", Path: domain.ModPathFile("shared.esp"), SourceID: "nexusmods", ModID: "100", ModPath: game.ModPath},
+	} {
+		require.NoError(t, svc.RecordDeployedFileForTest(ctx, rec))
+	}
+	plan, err := svc.PlanGamePrune(ctx, []string{"old"})
+	require.NoError(t, err)
+	require.Len(t, plan.Games, 1)
+	assert.True(t, plan.Games[0].Removable, plan.Games[0].KeptReason)
+	assert.Equal(t, 2, plan.Games[0].DeployRecords)
+	_, err = svc.ApplyGamePrune(ctx, plan)
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(game.ModPath, "shared.esp"))
+}
+
+// TestGamePrune_KeptSourceGameIDSaysSo (#688): an id kept for its deployed
+// files that is purely numeric, or a configured game's id on a source,
+// says it looks like a source's game id.
+func TestGamePrune_KeptSourceGameIDSaysSo(t *testing.T) {
+	svc, game := newAdoptTestService(t)
+	ctx := context.Background()
+	game.SourceIDs = map[string]string{"curseforge": "1"}
+	require.NoError(t, svc.SaveGame(ctx, game))
+	data := t.TempDir()
+	for _, id := range []string{"1", "432"} {
+		seedStrayRow(t, svc, id, "100", "Kept")
+		require.NoError(t, os.WriteFile(filepath.Join(data, "a.esp"), []byte("x"), 0o644))
+		require.NoError(t, svc.RecordDeployedFileForTest(ctx, db.DeployedFileRecord{
+			GameID: id, Profile: "default", Path: domain.ModPathFile("a.esp"), SourceID: "nexusmods", ModID: "100", ModPath: data,
+		}))
+	}
+	plan, err := svc.PlanGamePrune(ctx, nil)
+	require.NoError(t, err)
+	require.Len(t, plan.Games, 2)
+	assert.Contains(t, plan.Games[0].KeptReason, "1 file lmm deployed is still in "+data+" (a.esp)")
+	assert.Contains(t, plan.Games[0].KeptReason, "game id 1 looks like curseforge's game id for Game (g1)")
+	assert.Contains(t, plan.Games[1].KeptReason, "game id 432 looks like a source's game id")
+	for _, g := range plan.Games {
+		assert.Contains(t, g.KeptReason, "lmm deploys only for a game games.yaml lists")
+	}
 }
