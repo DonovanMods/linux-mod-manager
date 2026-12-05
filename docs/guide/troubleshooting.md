@@ -86,6 +86,22 @@ folder holds.
 If the other program keeps replacing the files, restoring them only starts
 the race again: turn off that program's own updating for the mod first.
 
+Verify also reports a mod the profile lists but that isn't installed, when
+nothing explains why: "listed in the profile but not installed". A mod with
+no name in lmm's records shows its site and id, such as
+`curseforge:26886`. An older adopt could leave such entries. Choose
+**Install…** on that Health row to install it, or **Remove from profile…**
+to take the entry out. Each shows its plan before anything changes. In the
+terminal, `lmm profile apply` installs it and `lmm profile sync` removes
+it. `lmm verify --fix` never does either, because which one you want is
+your call. Verify leaves out the entries that are meant to wait: a
+collection's items left to finish or to fill from your downloads, mods the
+profile switches off, and mods `lmm profile import` saved without
+installing them (with `--no-install`, as a manual download, or after a
+failed download). The profile file marks those last ones
+`pending_install: true` until the mod is installed; an export never
+includes the mark.
+
 The **Verify** button is in the library toolbar. In the terminal:
 
 ```bash

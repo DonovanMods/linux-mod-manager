@@ -21,6 +21,7 @@ import {
   isGameRootFinding,
   isPrefixFinding,
   isInformational,
+  isListedNotInstalled,
   isRestorable,
   successorList,
 } from "../verify.js";
@@ -95,6 +96,71 @@ function rowReason(f) {
  * does. */
 function repairOrigin(modID) {
   return `health:${modID}:repair`;
+}
+
+/** listedOrigin is a listed-not-installed row's Install or Remove control
+ * (issue 687): direction is "apply" or "sync". */
+function listedOrigin(f, direction) {
+  return `health:${f.source_id}:${f.mod_id}:${direction}`;
+}
+
+/** ListedNotInstalledChoices is a listed-not-installed row's two
+ * directions (issue 687): Install opens `lmm profile apply`'s plan, which
+ * installs the mod; Remove from profile opens `lmm profile sync`'s, which
+ * removes the entry. Each plan lists everything else it would change too,
+ * before Confirm. Neither is Repair: which way to go is the user's call. */
+function ListedNotInstalledChoices({ finding, state, actions }) {
+  const profile = state.route.profile;
+  function install() {
+    actions.openPlan({
+      kind: "profile_apply",
+      origin: listedOrigin(finding, "apply"),
+      title: `Apply ${profile} to the game`,
+      confirmLabel: "Apply to game",
+      options: { profile },
+    });
+  }
+  function remove() {
+    actions.openPlan({
+      kind: "profile_sync",
+      origin: listedOrigin(finding, "sync"),
+      title: `Update ${profile} from the game`,
+      confirmLabel: "Update profile",
+      options: { profile },
+    });
+  }
+  return html`<div class="card__row-choices">
+    <${InlineJob}
+      origin=${listedOrigin(finding, "apply")}
+      state=${state}
+      actions=${actions}
+    >
+      <button
+        type="button"
+        class="button button--small"
+        data-action="install-listed"
+        ...${describe("Shows a plan to make the game match this profile, installing this mod, then does it on Confirm (lmm profile apply).")}
+        onClick=${install}
+      >
+        Install…
+      </button>
+    <//>
+    <${InlineJob}
+      origin=${listedOrigin(finding, "sync")}
+      state=${state}
+      actions=${actions}
+    >
+      <button
+        type="button"
+        class="button button--small"
+        data-action="remove-listed"
+        ...${describe("Shows a plan to make this profile match the game, removing this entry, then saves it on Confirm (lmm profile sync).")}
+        onClick=${remove}
+      >
+        Remove from profile…
+      </button>
+    <//>
+  </div>`;
 }
 
 /** restoreOrigin is a grouped replaced-files row's "Restore lmm's files…"
@@ -1558,58 +1624,67 @@ function HealthCard({
                                     Repair
                                   </button>
                                 <//>`
-                              : f.status === "mod_path_missing"
-                                ? html`<button
-                                    type="button"
-                                    class="button button--small"
-                                    data-action="set-mod-path"
-                                    ...${describe("Opens the game's settings to point lmm at the folder the game loads mods from (lmm game edit).")}
-                                    onClick=${() =>
-                                      navigate(
-                                        modPathEditPath(
-                                          state.route.game,
-                                          state.route.profile,
-                                          state.route.game,
-                                        ),
-                                      )}
-                                  >
-                                    Set mod path…
-                                  </button>`
-                                : f.status === "catalog_missing" &&
-                                    f.successors?.length === 1
-                                  ? // issue 590: the one likely new id -
-                                    // the same re-link the Updates card offers.
-                                    html`<${RelinkSuccessorButton}
-                                      sourceID=${f.source_id}
-                                      modID=${f.mod_id}
-                                      name=${f.mod_name || f.mod_id}
-                                      successor=${f.successors[0]}
-                                      state=${state}
-                                      actions=${actions}
-                                    />`
-                                  : f.auth_source
-                                    ? // issue 582: the source refused for want
-                                      // of a key. Go to it - "Not fixable" was
-                                      // true of --fix and no help to a person.
-                                      html`<${AddAPIKeyButton}
+                              : isListedNotInstalled(f)
+                                ? // issue 687: an entry with no install and
+                                  // nothing it waits for - both directions,
+                                  // never Repair.
+                                  html`<${ListedNotInstalledChoices}
+                                    finding=${f}
+                                    state=${state}
+                                    actions=${actions}
+                                  />`
+                                : f.status === "mod_path_missing"
+                                  ? html`<button
+                                      type="button"
+                                      class="button button--small"
+                                      data-action="set-mod-path"
+                                      ...${describe("Opens the game's settings to point lmm at the folder the game loads mods from (lmm game edit).")}
+                                      onClick=${() =>
+                                        navigate(
+                                          modPathEditPath(
+                                            state.route.game,
+                                            state.route.profile,
+                                            state.route.game,
+                                          ),
+                                        )}
+                                    >
+                                      Set mod path…
+                                    </button>`
+                                  : f.status === "catalog_missing" &&
+                                      f.successors?.length === 1
+                                    ? // issue 590: the one likely new id -
+                                      // the same re-link the Updates card offers.
+                                      html`<${RelinkSuccessorButton}
+                                        sourceID=${f.source_id}
+                                        modID=${f.mod_id}
+                                        name=${f.mod_name || f.mod_id}
+                                        successor=${f.successors[0]}
                                         state=${state}
-                                        sourceID=${f.auth_source}
+                                        actions=${actions}
                                       />`
-                                    : f.status === "loader_stale_log"
-                                      ? // issue 501: the finding asks for the
-                                        // game to be launched once - so offer it.
-                                        html`<${PlayButton}
+                                    : f.auth_source
+                                      ? // issue 582: the source refused for want
+                                        // of a key. Go to it - "Not fixable" was
+                                        // true of --fix and no help to a person.
+                                        html`<${AddAPIKeyButton}
                                           state=${state}
-                                          status=${state.status}
-                                          actions=${actions}
-                                          action="play-loader"
-                                          small
+                                          sourceID=${f.auth_source}
                                         />`
-                                      : // issue 585: nothing. "Not fixable: ..."
-                                        // said what `lmm verify --fix` would not
-                                        // do, which a person here cannot run - the
-                                        // finding's own words are what to act on.
-                                        ""
+                                      : f.status === "loader_stale_log"
+                                        ? // issue 501: the finding asks for the
+                                          // game to be launched once - so offer it.
+                                          html`<${PlayButton}
+                                            state=${state}
+                                            status=${state.status}
+                                            actions=${actions}
+                                            action="play-loader"
+                                            small
+                                          />`
+                                        : // issue 585: nothing. "Not fixable: ..."
+                                          // said what `lmm verify --fix` would not
+                                          // do, which a person here cannot run - the
+                                          // finding's own words are what to act on.
+                                          ""
                       }
                     </li>
                   `,

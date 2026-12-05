@@ -258,14 +258,14 @@ func adoptDifferentWords(a, b string) bool {
 	for pre < shortest && ka[pre] == kb[pre] {
 		pre++
 	}
-	for pre > 0 && !(ba[pre] && bb[pre]) {
+	for pre > 0 && (!ba[pre] || !bb[pre]) {
 		pre--
 	}
 	suf := 0
 	for suf < shortest-pre && ka[len(ka)-1-suf] == kb[len(kb)-1-suf] {
 		suf++
 	}
-	for suf > 0 && !(ba[len(ka)-suf] && bb[len(kb)-suf]) {
+	for suf > 0 && (!ba[len(ka)-suf] || !bb[len(kb)-suf]) {
 		suf--
 	}
 	restA, restB := ka[pre:len(ka)-suf], kb[pre:len(kb)-suf]

@@ -179,8 +179,9 @@ lmm import
 
 lmm looks up each mod on your connected sites by name. It only matches a mod
 when it's confident, so a mod with a similar name is never mistaken for
-yours. Whatever it can't match is still adopted and managed, just without
-update checks.
+yours. A name that shares only its first or last word with a site's mod
+isn't a match: `LoreForever` is never taken for `ExploreForever`. Whatever
+it can't match is still adopted and managed, just without update checks.
 
 lmm never offers a folder it already tracks: one it deployed any file into,
 in any profile of the game, one a mod another program manages lives in, or

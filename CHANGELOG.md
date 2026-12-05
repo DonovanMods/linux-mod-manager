@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Verify reports a mod the profile lists but that isn't installed
+  (#687).** `lmm verify` and the web UI's Health card report a profile
+  entry with no install under the profile, when nothing explains why, as
+  "listed in the profile but not installed" (status
+  `listed_not_installed`, with the entry's `source_id`). A warning
+  `--fix` never acts on: `lmm profile apply` installs the mod, and `lmm
+profile sync` removes the entry. The Health row offers both, as
+  **Install…** and **Remove from profile…**, each through its plan.
+  Entries meant to wait are left out: a collection's items (#660's to-dos,
+  #608's fill), entries switched off, and entries `lmm profile import`
+  saved without installing them (`--no-install`, a manual download, a
+  failed download). The profile file now marks those last ones
+  `pending_install: true` until the mod is installed; an export never
+  carries the mark, and a profile JSON document carries `pending_install`
+  only when it is set. A profile imported with `--no-install` before this
+  release has no mark, so verify lists its entries until you apply or
+  sync the profile.
+
 - **Every action button says what it does, and the Profile card says which
   way each of its buttons goes (#686).** Hover over a button, or move to it
   with Tab, and a short description says what it does and names the
@@ -1643,6 +1661,22 @@ conflicts`, `lmm mod files`, snapshots, and a profile override on such a
   version as `<version>@<variant>`.
 
 ### Fixed
+
+- **An adopt no longer leaves a profile entry without its installed mod
+  (#687).** Adopting a mod the scan matched on a site saved its record
+  under the site's own game id (CurseForge's number for World of
+  Warcraft), while its profile entry went to lmm's game. The profile then
+  listed the mod, and lmm had no record of it: the Profile card showed
+  "2 mods in this profile are not installed: 1815567 and 26886", and
+  TradeSkillMaster looked as if it had not been adopted. The record now
+  always goes under lmm's game, beside its entry. Verify now reports
+  entries an earlier adopt left this way (see Added).
+- **A shared first or last word is no longer an adopt match (#687).**
+  The scan's name matcher adopted `LoreForever` as CurseForge's
+  `ExploreForever`: they share the long word "Forever", and the rest
+  ("Lore" against "Explore") is only three letters apart. The words the
+  two names don't share must now be a spelling difference themselves, so
+  `Immersive Armors` still matches `Immersive Armours`.
 
 - **A lone Mission Control card keeps the full width beside a quiet line
   (#682).** After you skipped one of two updates, the Updates card holding
