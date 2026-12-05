@@ -244,12 +244,17 @@ func adoptWordKey(name string) (key []rune, bounds []bool) {
 // (#687). The words both names start with and end with are set aside - a
 // common prefix or suffix of the two keys, cut back to where both names
 // break between words - and what is left on each side is compared on its
-// own, against adoptMatchThreshold. "LoreForever" and "ExploreForever"
-// share "forever" and leave "lore" against "explore", 0.57: different
-// words. "Immersive Armors" and "Immersive Armours" leave "armors" against
-// "armours", 0.86: a spelling difference. When one side has nothing left,
-// the other only has extra words, which the whole-name ratio already
-// prices ("True Storms" / "True Storms SE"), so that is not refused here.
+// own. Each leftover's plural ending is set aside first (adoptStem); then
+// one that is the other's prefix ("boost" / "booster", "parry" /
+// "parrying") is a spelling difference, and otherwise the two must be
+// adoptWordThreshold alike. "LoreForever" and "ExploreForever" share
+// "forever" and leave "lore" against "explore", 0.57: different words.
+// "Immersive Armours" and "Immersive Armor" leave "armour" against
+// "armor", 0.83, and "Run For Your Lives" and "Run For Your Life" leave
+// "lif" against "lif": spelling differences. When one side has nothing
+// left, the other only has extra words, which the whole-name ratio
+// already prices ("True Storms" / "True Storms SE"), so that is not
+// refused here.
 func adoptDifferentWords(a, b string) bool {
 	ka, ba := adoptWordKey(a)
 	kb, bb := adoptWordKey(b)
@@ -272,8 +277,39 @@ func adoptDifferentWords(a, b string) bool {
 	if len(restA) == 0 || len(restB) == 0 {
 		return false
 	}
-	longest := max(len(restA), len(restB))
-	return 1-float64(levenshtein(string(restA), string(restB)))/float64(longest) < adoptMatchThreshold
+	sa, sb := adoptStem(restA), adoptStem(restB)
+	if strings.HasPrefix(sa, sb) || strings.HasPrefix(sb, sa) {
+		return false
+	}
+	longest := max(utf8.RuneCountInString(sa), utf8.RuneCountInString(sb))
+	return 1-float64(levenshtein(sa, sb))/float64(longest) < adoptWordThreshold
+}
+
+// adoptWordThreshold is how alike two leftover words must be for
+// adoptDifferentWords to call them one word spelt two ways (#687 review):
+// below the whole-name bar, since a short word's one edit costs more of
+// it ("armour" / "armor" is 0.83, "booster" / "boost" 0.71), and above
+// "lore" / "explore", 0.57.
+const adoptWordThreshold = 0.7
+
+// adoptStem sets aside the plural ending of the last word in key, a
+// lowercased run of letters (#687 review): "-ies" reads as "-y", "-ves"
+// and "-fe" as "-f" ("lives" and "life" are both "lif"), and a lone "-s"
+// goes ("armours", but not "-ss"). A key too short to carry the ending
+// as well as a word is left as it is.
+func adoptStem(key []rune) string {
+	s := string(key)
+	switch {
+	case len(s) > 4 && strings.HasSuffix(s, "ies"):
+		s = s[:len(s)-3] + "y"
+	case len(s) > 4 && strings.HasSuffix(s, "ves"):
+		s = s[:len(s)-3] + "f"
+	case len(s) > 3 && strings.HasSuffix(s, "fe"):
+		s = s[:len(s)-1]
+	case len(s) > 3 && strings.HasSuffix(s, "s") && !strings.HasSuffix(s, "ss"):
+		s = s[:len(s)-1]
+	}
+	return s
 }
 
 // adoptDigitsAgree reports whether two normalised keys carry the same digit

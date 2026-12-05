@@ -163,6 +163,17 @@ func (b *profileRefBatch) remove(ctx context.Context, sourceID, modID string) er
 	})
 }
 
+// clearPending clears sourceID/modID's pending-install mark (#687) in the
+// held document, for an item the loop records installed without an upsert
+// (a managed mod's or a Workshop item's row). A caller calls it only for
+// an entry that carries the mark.
+func (b *profileRefBatch) clearPending(ctx context.Context, sourceID, modID string) error {
+	return b.change(ctx, domain.ModKey(sourceID, modID), func(doc *domain.Profile) (bool, error) {
+		clearPendingRef(doc, sourceID, modID)
+		return false, nil
+	})
+}
+
 // change applies one write to the held document - loading it first, when
 // this is the batch's first - counts it pending under key, and saves the
 // batch when the write says to (flushNow) or the batch has reached its
