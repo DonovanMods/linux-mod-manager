@@ -245,9 +245,10 @@ func adoptWordKey(name string) (key []rune, bounds []bool) {
 // common prefix or suffix of the two keys, cut back to where both names
 // break between words - and what is left on each side is compared on its
 // own. Each leftover's plural ending is set aside first (adoptStem); then
-// one that is the other's prefix ("boost" / "booster", "parry" /
-// "parrying") is a spelling difference, and otherwise the two must be
-// adoptWordThreshold alike. "LoreForever" and "ExploreForever" share
+// one that is the other's prefix plus a short ending ("boost" /
+// "booster", "parry" / "parrying": adoptInflected) is a spelling
+// difference, and otherwise the two must be adoptWordThreshold alike -
+// which "map" / "mapping" (0.43) and "sound" / "soundtrack" (0.5) are not. "LoreForever" and "ExploreForever" share
 // "forever" and leave "lore" against "explore", 0.57: different words.
 // "Immersive Armours" and "Immersive Armor" leave "armour" against
 // "armor", 0.83, and "Run For Your Lives" and "Run For Your Life" leave
@@ -278,11 +279,32 @@ func adoptDifferentWords(a, b string) bool {
 		return false
 	}
 	sa, sb := adoptStem(restA), adoptStem(restB)
-	if strings.HasPrefix(sa, sb) || strings.HasPrefix(sb, sa) {
+	if adoptInflected(sa, sb) || adoptInflected(sb, sa) {
 		return false
 	}
 	longest := max(utf8.RuneCountInString(sa), utf8.RuneCountInString(sb))
 	return 1-float64(levenshtein(sa, sb))/float64(longest) < adoptWordThreshold
+}
+
+// adoptMinStemRunes is the shortest word adoptInflected reads as the stem
+// of a longer one: "arm" is not "armor" spelt otherwise (#687 re-review).
+const adoptMinStemRunes = 4
+
+// adoptMaxEndingRunes is the longest ending adoptInflected accepts beyond
+// the stem: room for -s, -es, -er, -ed, -ing and -ion, and not for a word
+// joined on ("sound" + "track", "lore" + "master").
+const adoptMaxEndingRunes = 3
+
+// adoptInflected reports whether long is short with an inflection added
+// (#687 re-review): short is at least adoptMinStemRunes long, long starts
+// with it, and what follows is at most adoptMaxEndingRunes, or one of the
+// longer inflection endings ("ings", "ions").
+func adoptInflected(short, long string) bool {
+	rest, ok := strings.CutPrefix(long, short)
+	if !ok || utf8.RuneCountInString(short) < adoptMinStemRunes {
+		return false
+	}
+	return utf8.RuneCountInString(rest) <= adoptMaxEndingRunes || rest == "ings" || rest == "ions"
 }
 
 // adoptWordThreshold is how alike two leftover words must be for

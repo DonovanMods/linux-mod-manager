@@ -192,3 +192,30 @@ func TestApplyGamePrune_RefusesAStalePlan(t *testing.T) {
 		assert.NoError(t, err)
 	})
 }
+
+// TestGamePrune_RemovesRecordsWithNoInstalledRow: a game id lmm holds only
+// manual-only marks or file lists for (#687 re-review) is listed and
+// pruned too, by the same keep rules.
+func TestGamePrune_RemovesRecordsWithNoInstalledRow(t *testing.T) {
+	svc, _ := newAdoptTestService(t)
+	ctx := context.Background()
+	svc.RecordManualOnlyForTest(ctx, "gone", "curseforge", "26886")
+	require.NoError(t, svc.RecordModFileListForTest(ctx, "gone2", "curseforge", "1815567"))
+
+	unknown, err := svc.UnknownGames(ctx)
+	require.NoError(t, err)
+	require.Len(t, unknown, 2)
+	assert.Equal(t, "gone", unknown[0].GameID)
+	assert.Equal(t, "gone2", unknown[1].GameID)
+	assert.Empty(t, unknown[0].Mods)
+	assert.True(t, unknown[0].Removable)
+
+	plan, err := svc.PlanGamePrune(ctx, nil)
+	require.NoError(t, err)
+	result, err := svc.ApplyGamePrune(ctx, plan)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gone", "gone2"}, result.Games)
+	unknown, err = svc.UnknownGames(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, unknown)
+}

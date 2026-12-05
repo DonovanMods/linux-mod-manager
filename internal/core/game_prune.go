@@ -10,9 +10,16 @@ package core
 // game to name - and they are not harmless: they keep cache versions from
 // being pruned and name a game nothing configures.
 //
+// A game id counts when any table ForgetGame clears names it: an
+// installed row, a deploy record, a manual-only mark or a cached file
+// list (db.RecordedGameIDs).
+//
 // The prune is a Plan/Apply pair, and it only ever deletes rows: a game
 // lmm has no configuration for has no folders it can place, so it removes
-// no file. When unsure, it keeps the game's records, with the reason:
+// no file. Its snapshots (<data>/snapshots/<id>) and any cache folder for
+// the id are left in place too: a snapshot is the user's to delete, and a
+// cache folder is `lmm cache prune`'s. When unsure, it keeps the game's
+// records, with the reason:
 //
 //   - its profiles are still in the config directory (the game was taken
 //     out of games.yaml by hand and may come back);
@@ -104,7 +111,9 @@ func (s *Service) configuredGameIDs() (map[string]bool, error) {
 
 // UnknownGames returns lmm's records of every game id games.yaml does not
 // list, sorted by id: the installed rows and deploy records an unknown
-// game holds, and whether a prune would remove them. It reads only.
+// game holds (an id with only manual-only marks or cached file lists is
+// listed too, with no mods), and whether a prune would remove them. It
+// reads only.
 func (s *Service) UnknownGames(ctx context.Context) ([]UnknownGame, error) {
 	configured, err := s.configuredGameIDs()
 	if err != nil {

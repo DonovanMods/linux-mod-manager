@@ -65,6 +65,13 @@ func TestAdoptNameSimilarity(t *testing.T) {
 		{"a shortened word that is the other's prefix still matches", "Grass FPS Booster", "Grass FPS Boost", adoptMatchThreshold, 1},
 		{"a word and its -ing form still match", "Dual Wield Parry", "Dual Wield Parrying", adoptMatchThreshold, 1},
 		{"a -ves plural against its -fe singular still matches", "Run For Your Lives", "Run For Your Life", adoptMatchThreshold, 1},
+		// #687 re-review: the prefix rule needs a word of four letters or
+		// more and at most three letters more (an inflection), so a
+		// different word that starts with the other is still refused.
+		{"a longer word that starts with a short one is refused", "Better Map Markers", "Better Mapping Markers", 0, 0},
+		{"a compound that starts with the other word is refused", "Immersive Sound Effects", "Immersive Soundtrack Effects", 0, 0},
+		{"a word with a long ending is refused", "Skyrim Lore Friendly Armor", "Skyrim Loremaster Friendly Armor", 0, 0},
+		{"a three-letter word is too short to be a prefix spelling", "Immersive Arm", "Immersive Armor", 0, 0},
 		{"an edition suffix is still refused", "SkyUI SE", "SkyUI AE", 0, 0},
 		{"a different last letter of an acronym is still refused", "OmniCC", "OmniCD", 0, 0},
 	}

@@ -34,8 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   game no configuration names, so no game-scoped command could reach it.
   `lmm game list` now says when lmm holds such records, and
   `lmm game prune` (with `--dry-run`, `--yes` and `--json`) deletes them:
-  the installed records under each such id, in every profile, and their
-  deploy records. It never touches a file, and it keeps a game's records,
+  the installed records under each such id, in every profile, their
+  deploy records, manual-only marks and cached file lists. It never
+  touches a file - the game's snapshots and any cache folder for its id
+  stay where they are - and it keeps a game's records,
   saying why, when its profiles are still in the config directory or files
   lmm deployed are recorded under a folder that still exists or that lmm
   can't place without the game. In the web UI, Setup > Games lists them

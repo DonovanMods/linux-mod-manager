@@ -11,18 +11,20 @@ lmm-game-prune - Remove lmm's records of games games.yaml does not list
 
 .SH DESCRIPTION
 Remove lmm's records of game ids that games.yaml does not list: the
-installed mods recorded under such an id, in every profile, and their
-deploy records. An adopt in earlier versions could save a mod under its source's
-own game id (CurseForge's "1" for World of Warcraft) instead of the
-game's; 'lmm game list' says when lmm holds such records.
+installed mods recorded under such an id, in every profile, their deploy
+records, manual-only marks and cached file lists. An adopt in earlier
+versions could save a mod under its source's own game id (CurseForge's
+"1" for World of Warcraft) instead of the game's; 'lmm game list' says
+when lmm holds such records.
 
 .PP
 Without arguments it covers every such game id. It removes records only,
-never a file: lmm has no folders for a game it has no configuration for.
-When unsure it keeps a game's records and says why: its profiles are
-still in the config directory, or files lmm deployed are recorded under a
-folder that still exists (add the game back and run 'lmm purge' first)
-or one lmm cannot place without the game.
+never a file: lmm has no folders for a game it has no configuration for,
+and the game's snapshots and any cache folder for its id are left where
+they are. When unsure it keeps a game's records and says why: its
+profiles are still in the config directory, or files lmm deployed are
+recorded under a folder that still exists (add the game back and run
+\&'lmm purge' first) or one lmm cannot place without the game.
 
 .PP
 --dry-run lists exactly what would be removed without removing anything

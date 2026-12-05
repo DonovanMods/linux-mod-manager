@@ -5,7 +5,8 @@
 // core.PlanGamePrune is the preview (every installed row of each game id
 // games.yaml does not list, and why a game is kept) and
 // core.ApplyGamePrune re-plans under the mutation slot and refuses a stale
-// plan. The prune removes database records only, never a file.
+// plan. The prune removes database records only, never a file: the game's
+// snapshots and any cache folder for its id are left in place.
 //
 // The plan is not about the selected game: it names the unknown game ids
 // itself, every one when the body names none.

@@ -81,13 +81,16 @@ func (d *DB) ForgetGame(ctx context.Context, gameID string) (int, error) {
 	return mods, nil
 }
 
-// RecordedGameIDs returns every game id an installed row or a deploy
-// record names, sorted (#687): the game ids lmm holds mod records for.
+// RecordedGameIDs returns every game id lmm holds a row for, sorted
+// (#687): an installed row, a deploy record, a manual-only mark or a
+// cached file list - every table ForgetGame clears.
 func (d *DB) RecordedGameIDs(ctx context.Context) (out []string, err error) {
 	rows, err := d.QueryContext(ctx, `
 		SELECT game_id FROM installed_mods
 		UNION SELECT game_id FROM deployed_files
 		UNION SELECT game_id FROM managed_elsewhere_files
+		UNION SELECT game_id FROM manual_only_mods
+		UNION SELECT game_id FROM mod_file_lists
 		ORDER BY game_id
 	`)
 	if err != nil {

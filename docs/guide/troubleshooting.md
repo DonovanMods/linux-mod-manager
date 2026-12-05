@@ -184,7 +184,8 @@ games**.
 `lmm game prune --dry-run` lists every such record; `lmm game prune`
 removes them, or choose **Remove records…** on the Setup page, which shows
 the same list before anything changes. It only deletes lmm's records,
-never a file. When it can't be sure that's safe, it keeps a game's records
+never a file: the game's snapshots and any cached downloads for it stay
+where they are. When it can't be sure that's safe, it keeps a game's records
 and says why: the game's profiles are still in lmm's config folder, or
 lmm deployed files under a folder that still exists. Add the game back
 and run `lmm purge` first in that case.
