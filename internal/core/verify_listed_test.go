@@ -51,8 +51,9 @@ func TestVerify_ListedNotInstalled_ReportsTheOwnersStrayEntries(t *testing.T) {
 			assert.Equal(t, "curseforge", row.SourceID)
 			assert.Equal(t, "listed in the profile but not installed", row.Note)
 			assert.False(t, row.Fixable, "removing the entry is never --fix's to decide")
-			assert.Contains(t, row.FixableReason, "lmm profile apply default --game g1")
-			assert.Contains(t, row.FixableReason, "lmm profile sync default --game g1")
+			assert.Contains(t, row.FixableReason, "lmm install --id "+row.ModID+" --source curseforge --profile default --game g1")
+			assert.Contains(t, row.FixableReason, "lmm profile remove-entry curseforge:"+row.ModID+" --profile default --game g1")
+			assert.NotContains(t, row.FixableReason, "profile sync", "sync rewrites the whole profile")
 		}
 		assert.GreaterOrEqual(t, result.Warnings, 2)
 	}

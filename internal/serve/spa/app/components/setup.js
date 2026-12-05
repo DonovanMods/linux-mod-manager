@@ -153,6 +153,7 @@ export function SetupPage({ state, route, onThemeChange, actions }) {
         ${
           section === "games" &&
           html`<${SetupGames}
+            state=${state}
             actions=${actions}
             game=${route.game}
             profile=${route.profile}

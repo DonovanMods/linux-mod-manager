@@ -16,8 +16,8 @@ package core
 //
 // The row is a warning that is never fixable: removing the entry and
 // installing the mod are both the user's choice, and a --fix run for
-// something else must not decide between them. `lmm profile apply`
-// installs it; `lmm profile sync` removes it.
+// something else must not decide between them. `lmm install` installs it;
+// `lmm profile remove-entry` removes the one entry (profile_entry_remove.go).
 
 import (
 	"fmt"
@@ -29,18 +29,23 @@ import (
 // VerifyStatusListedNotInstalled is the status of a verify row for a mod
 // the profile lists, switched on, with no installed row under the profile
 // and no record that it is waiting for an install (#687). A warning, never
-// fixable: `lmm profile apply` installs it, `lmm profile sync` removes the
-// entry. SourceID names the mod's source.
+// fixable: `lmm install` installs it, `lmm profile remove-entry` removes
+// the entry. SourceID names the mod's source.
 const VerifyStatusListedNotInstalled = "listed_not_installed"
 
 // listedNotInstalledNote is the row's Note.
 const listedNotInstalledNote = "listed in the profile but not installed"
 
-// listedNotInstalledRemedy is the row's FixableReason: both directions, by
-// name, for the profile verified.
-func listedNotInstalledRemedy(gameID, profile string) string {
-	return fmt.Sprintf("run `lmm profile apply %s --game %s` to install it, or `lmm profile sync %s --game %s` to remove it from the profile",
-		profile, gameID, profile, gameID)
+// listedNotInstalledRemedy is the row's FixableReason: both directions,
+// each for this one entry, by name. `lmm profile sync` would remove it too
+// but rewrites the whole profile, so it is never offered here.
+func listedNotInstalledRemedy(gameID, profile string, ref domain.ModReference) string {
+	version := ""
+	if ref.Version != "" {
+		version = " --version " + ref.Version
+	}
+	return fmt.Sprintf("run `lmm install --id %s --source %s%s --profile %s --game %s` to install it, or `lmm profile remove-entry %s --profile %s --game %s` to remove only this entry from the profile",
+		ref.ModID, ref.SourceID, version, profile, gameID, domain.ModKey(ref.SourceID, ref.ModID), profile, gameID)
 }
 
 // listedNotInstalledPass reports every entry of the verified profile that
@@ -90,7 +95,7 @@ func (r *verifyRun) listedNotInstalledPass(installedMods []domain.InstalledMod) 
 		r.finding(VerifyFinding{
 			ModID: ref.ModID, ModName: name, SourceID: ref.SourceID, Version: ref.Version,
 			Status: VerifyStatusListedNotInstalled, Note: listedNotInstalledNote,
-			FixableReason: listedNotInstalledRemedy(r.game.ID, r.profile),
+			FixableReason: listedNotInstalledRemedy(r.game.ID, r.profile, ref),
 		}, VerifyEvent{Version: ref.Version})
 	}
 }

@@ -40,6 +40,10 @@ func (s *Server) routes() {
 	// config.yaml write answered with that status.
 	s.mux.Handle("GET /api/v1/cache", s.wrap(s.handleAPICacheStatus))
 	s.mux.Handle("PUT /api/v1/settings/cache", s.wrap(s.handleAPICacheSetting))
+	// Setup > Games' "Unknown games" (#687, kind_game_prune.go): lmm's
+	// records of a game id games.yaml does not list. Not under
+	// /api/v1/games/, where it would shadow a game with that id.
+	s.mux.Handle("GET /api/v1/unknown-games", s.wrap(s.handleAPIUnknownGames))
 	// The web UI showed the automatic update's notice (#586): told once,
 	// for every frontend.
 	s.mux.Handle("POST /api/v1/updates/lmm/notice", s.wrapNoDB(s.handleAPIAutoUpdateNotice))

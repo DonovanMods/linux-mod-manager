@@ -99,39 +99,51 @@ function repairOrigin(modID) {
 }
 
 /** listedOrigin is a listed-not-installed row's Install or Remove control
- * (issue 687): direction is "apply" or "sync". */
+ * (issue 687). Install shares every other install control's origin for the
+ * mod, so wherever it was started each shows the one job. */
 function listedOrigin(f, direction) {
-  return `health:${f.source_id}:${f.mod_id}:${direction}`;
+  return direction === "install"
+    ? `install:${f.source_id}/${f.mod_id}`
+    : `health:${f.source_id}:${f.mod_id}:remove-entry`;
 }
 
 /** ListedNotInstalledChoices is a listed-not-installed row's two
- * directions (issue 687): Install opens `lmm profile apply`'s plan, which
- * installs the mod; Remove from profile opens `lmm profile sync`'s, which
- * removes the entry. Each plan lists everything else it would change too,
- * before Confirm. Neither is Repair: which way to go is the user's call. */
+ * directions (issue 687), each for this one entry: Install opens the
+ * install plan for the mod, at the version the profile lists (lmm
+ * install); Remove from profile opens the plan that takes out this entry
+ * alone (lmm profile remove-entry). Never the whole-profile apply or
+ * sync, and never Repair: which way to go is the user's call. */
 function ListedNotInstalledChoices({ finding, state, actions }) {
   const profile = state.route.profile;
+  const key = `${finding.source_id}:${finding.mod_id}`;
+  const name = finding.mod_name || key;
   function install() {
     actions.openPlan({
-      kind: "profile_apply",
-      origin: listedOrigin(finding, "apply"),
-      title: `Apply ${profile} to the game`,
-      confirmLabel: "Apply to game",
-      options: { profile },
+      kind: "install",
+      origin: listedOrigin(finding, "install"),
+      title: `Install ${name}`,
+      confirmLabel: "Install",
+      options: { source_id: finding.source_id, mod_id: finding.mod_id },
+      // The version the profile lists is the one to install: the pick
+      // travels as an apply option (kind_install.go), and the modal's
+      // version picker starts on it.
+      ...(finding.version
+        ? { applyOptions: { version: finding.version } }
+        : {}),
     });
   }
   function remove() {
     actions.openPlan({
-      kind: "profile_sync",
-      origin: listedOrigin(finding, "sync"),
-      title: `Update ${profile} from the game`,
-      confirmLabel: "Update profile",
-      options: { profile },
+      kind: "profile_remove_entry",
+      origin: listedOrigin(finding, "remove"),
+      title: `Remove ${name} from ${profile}`,
+      confirmLabel: "Remove from profile",
+      options: { source_id: finding.source_id, mod_id: finding.mod_id },
     });
   }
   return html`<div class="card__row-choices">
     <${InlineJob}
-      origin=${listedOrigin(finding, "apply")}
+      origin=${listedOrigin(finding, "install")}
       state=${state}
       actions=${actions}
     >
@@ -139,14 +151,14 @@ function ListedNotInstalledChoices({ finding, state, actions }) {
         type="button"
         class="button button--small"
         data-action="install-listed"
-        ...${describe("Shows a plan to make the game match this profile, installing this mod, then does it on Confirm (lmm profile apply).")}
+        ...${describe("Shows a plan to install this mod into this profile, then installs it on Confirm (lmm install).")}
         onClick=${install}
       >
         Install…
       </button>
     <//>
     <${InlineJob}
-      origin=${listedOrigin(finding, "sync")}
+      origin=${listedOrigin(finding, "remove")}
       state=${state}
       actions=${actions}
     >
@@ -154,7 +166,7 @@ function ListedNotInstalledChoices({ finding, state, actions }) {
         type="button"
         class="button button--small"
         data-action="remove-listed"
-        ...${describe("Shows a plan to make this profile match the game, removing this entry, then saves it on Confirm (lmm profile sync).")}
+        ...${describe("Shows the plan to remove this one entry from the profile, then removes it on Confirm; every other entry stays (lmm profile remove-entry).")}
         onClick=${remove}
       >
         Remove from profile…
@@ -1519,6 +1531,7 @@ function HealthCard({
                       key=${(f.mod_id || f.status) + "/" + (f.file_id || i)}
                       class="card__row card__row--finding"
                       data-status=${f.status}
+                      data-mod=${f.source_id ? `${f.source_id}:${f.mod_id}` : f.mod_id}
                       title=${rowReason(f)}
                     >
                       <span class="card__row-name"

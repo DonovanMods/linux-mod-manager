@@ -90,11 +90,13 @@ Verify also reports a mod the profile lists but that isn't installed, when
 nothing explains why: "listed in the profile but not installed". A mod with
 no name in lmm's records shows its site and id, such as
 `curseforge:26886`. An older adopt could leave such entries. Choose
-**Install…** on that Health row to install it, or **Remove from profile…**
-to take the entry out. Each shows its plan before anything changes. In the
-terminal, `lmm profile apply` installs it and `lmm profile sync` removes
-it. `lmm verify --fix` never does either, because which one you want is
-your call. Verify leaves out the entries that are meant to wait: a
+**Install…** on that Health row to install that mod, or **Remove from
+profile…** to take out that one entry; every other entry stays as it is.
+Each shows its plan before anything changes. In the terminal, `lmm install
+--id 26886 --source curseforge` installs it and `lmm profile remove-entry
+curseforge:26886` removes the entry. (`lmm profile sync` removes it too,
+but it rewrites the whole profile to match what's installed.) `lmm verify
+--fix` never does either, because which one you want is your call. Verify leaves out the entries that are meant to wait: a
 collection's items left to finish or to fill from your downloads, mods the
 profile switches off, and mods `lmm profile import` saved without
 installing them (with `--no-install`, as a manual download, or after a
@@ -169,6 +171,23 @@ the Health card and `lmm verify` say how many mods were "unchanged since
 the last check, not asked again". The files themselves are still checked
 every time. **Re-verify** and `lmm verify --refresh` ask the site about
 every mod.
+
+### Records of a game lmm doesn't know
+
+An adopt in earlier versions could save a mod's record under its site's
+own game id (CurseForge's `1` for World of Warcraft) instead of your
+game's. Nothing configures a game with that id, so the mod shows up
+nowhere, but lmm still holds the record. `lmm game list` says when it
+holds records like these, and Setup > Games lists them under **Unknown
+games**.
+
+`lmm game prune --dry-run` lists every such record; `lmm game prune`
+removes them, or choose **Remove records…** on the Setup page, which shows
+the same list before anything changes. It only deletes lmm's records,
+never a file. When it can't be sure that's safe, it keeps a game's records
+and says why: the game's profiles are still in lmm's config folder, or
+lmm deployed files under a folder that still exists. Add the game back
+and run `lmm purge` first in that case.
 
 ## Turn one mod off
 

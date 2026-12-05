@@ -186,9 +186,10 @@ type VerifyFinding struct {
 	//	                      purge judges its own
 	//	catalog_missing       never: re-link or uninstall is the user's
 	//	                      call (#590), not --fix's
-	//	listed_not_installed  never: installing the mod (profile apply)
-	//	                      or removing the entry (profile sync) is the
-	//	                      user's call (#687), not --fix's
+	//	listed_not_installed  never: installing the mod (lmm install) or
+	//	                      removing the entry (lmm profile
+	//	                      remove-entry) is the user's call (#687),
+	//	                      not --fix's
 	//	everything else       never - ok, skipped, file_count_mismatch,
 	//	                      missing_cache (no recorded file to download
 	//	                      again, #469),

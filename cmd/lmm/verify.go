@@ -236,8 +236,8 @@ recorded file whose cache entry is gone), "listed_not_installed" (a mod
 the profile lists, switched on, with no install under it and nothing it is
 waiting for - not a collection's item, nor one 'lmm profile import' saved
 without installing; source_id names its source. A warning --fix never
-acts on: 'lmm profile apply' installs it, 'lmm profile sync' removes the
-entry), or one of the loader tier's own rows -
+acts on: 'lmm install' installs that mod, and 'lmm profile remove-entry'
+removes that one entry), or one of the loader tier's own rows -
 "loader_missing", "loader_version_mismatch", "loader_bootstrap_incomplete",
 "loader_never_ran", "loader_stale_log", "loader_plugin_unlinked",
 "fixed_loader_plugin_unlinked", "loader_deployed_outside_loader",

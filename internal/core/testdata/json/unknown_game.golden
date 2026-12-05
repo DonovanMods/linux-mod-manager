@@ -1,0 +1,14 @@
+{
+  "game_id": "1",
+  "mods": [
+    {
+      "source_id": "curseforge",
+      "mod_id": "26886",
+      "name": "TradeSkillMaster",
+      "profile": "EllesmereUI+",
+      "version": "2.14.3"
+    }
+  ],
+  "deploy_records": 3,
+  "removable": true
+}

@@ -4811,6 +4811,34 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #687 review: `lmm profile remove-entry --dry-run --json`, and
+			// its result.
+			"profile_entry_remove_plan",
+			core.ProfileEntryRemovePlan{
+				GameID: "wow", Profile: "default", SourceID: "curseforge", ModID: "26886",
+				ModName: "TradeSkillMaster", Version: "2.14.3", PendingInstall: true,
+			},
+		},
+		{
+			// #687: one installed row of a game games.yaml does not list.
+			"unknown_game_mod",
+			goldenUnknownGameMod,
+		},
+		{
+			"unknown_game",
+			goldenUnknownGame,
+		},
+		{
+			// #687: `lmm game prune --dry-run --json`, and Setup's list.
+			"game_prune_plan",
+			core.GamePrunePlan{Games: []core.UnknownGame{goldenUnknownGame, goldenUnknownGameKept}, Mods: 1},
+		},
+		{
+			// #687: `lmm game prune --json`.
+			"game_prune_result",
+			core.GamePruneResult{Games: []string{"1"}, Mods: 1, Kept: []core.UnknownGame{goldenUnknownGameKept}},
+		},
+		{
 			// #678: one cache entry a prune removes.
 			"cache_prune_entry",
 			goldenCachePruneEntry,
@@ -5569,4 +5597,20 @@ var goldenCacheGameStatus = core.CacheGameStatus{
 // goldenCacheUninstalled is a mod nothing references (#678 review S5).
 var goldenCacheUninstalled = core.CacheUninstalledMod{
 	GameID: "skyrim-se", SourceID: "nexusmods", ModID: "999", Versions: 2, Bytes: 4096,
+}
+
+// goldenUnknownGameMod is the owner's stray row (#687).
+var goldenUnknownGameMod = core.UnknownGameMod{
+	SourceID: "curseforge", ModID: "26886", Name: "TradeSkillMaster", Profile: "EllesmereUI+", Version: "2.14.3",
+}
+
+// goldenUnknownGame is a removable unknown game (#687).
+var goldenUnknownGame = core.UnknownGame{
+	GameID: "1", Mods: []core.UnknownGameMod{goldenUnknownGameMod}, DeployRecords: 3, Removable: true,
+}
+
+// goldenUnknownGameKept is one a prune keeps, with the reason (#687).
+var goldenUnknownGameKept = core.UnknownGame{
+	GameID: "old-game", Mods: []core.UnknownGameMod{{SourceID: "nexusmods", ModID: "12", Profile: "default"}},
+	DeployRecords: 1, KeptReason: "1 deployed file(s) are recorded under /games/old/Data, which still exists: add the game back to games.yaml and run `lmm purge` first",
 }

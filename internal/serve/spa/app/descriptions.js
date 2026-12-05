@@ -41,6 +41,8 @@ export const CONFIRM_DESCRIPTIONS = {
     "Updates this profile to the collection's newer revision, as listed above (lmm profile sync --collection).",
   deploy:
     "Puts this profile's enabled mods into the game folder, as listed above (lmm deploy).",
+  game_prune:
+    "Deletes lmm's records of the game ids listed above; no file is touched (lmm game prune).",
   import_archive:
     "Installs the mod from the archive, as listed above (lmm import <archive>).",
   install: "Downloads and installs the mod, as listed above (lmm install).",
@@ -58,6 +60,8 @@ export const CONFIRM_DESCRIPTIONS = {
     "Installs the pending mods from your downloaded archives, as listed above (lmm profile fill).",
   profile_import:
     "Creates the profile and installs its mods, as listed above (lmm profile import).",
+  profile_remove_entry:
+    "Removes this one entry from the profile; every other entry stays, and no file is touched (lmm profile remove-entry).",
   profile_sync:
     "Saves this profile to match the game - every addition and removal listed above (lmm profile sync).",
   purge:

@@ -107,12 +107,16 @@ func TestAPIFlow_Adopt_TheWoWAddOnsNeverSplitARowFromItsEntry(t *testing.T) {
 
 // TestAPIFlow_Health_ListsAnEntryListedButNotInstalled is the owner's
 // profile after the old adopt: the Health card reads the row, and its
-// Remove from profile opens the sync plan, which removes the entry.
+// Remove from profile opens the one-entry plan, which removes that entry
+// and leaves every other - the pending one included - as it was.
 func TestAPIFlow_Health_ListsAnEntryListedButNotInstalled(t *testing.T) {
 	s, svc, game := newFlowFixtureServer(t)
 	pm := svc.NewProfileManager()
 	require.NoError(t, pm.AddMod(t.Context(), game.ID, "default", domain.ModReference{SourceID: "curseforge", ModID: "26886"}))
 	require.NoError(t, pm.AddMod(t.Context(), game.ID, "default", domain.ModReference{SourceID: "curseforge", ModID: "77", PendingInstall: true}))
+	require.NoError(t, pm.AddMod(t.Context(), game.ID, "default", domain.ModReference{SourceID: "curseforge", ModID: "1815567"}))
+	before, err := pm.Get(t.Context(), game.ID, "default")
+	require.NoError(t, err)
 
 	rec := doAPI(s, http.MethodGet, scoped("/api/v1/health", game), "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -124,21 +128,57 @@ func TestAPIFlow_Health_ListsAnEntryListedButNotInstalled(t *testing.T) {
 			rows = append(rows, f)
 		}
 	}
-	require.Len(t, rows, 1, "the pending entry waits for an apply")
+	require.Len(t, rows, 2, "the pending entry waits for an apply")
 	assert.Equal(t, "curseforge", rows[0].SourceID)
 	assert.Equal(t, "26886", rows[0].ModID)
 	assert.False(t, rows[0].Fixable)
-	assert.Contains(t, rows[0].FixableReason, "lmm profile sync")
+	assert.Contains(t, rows[0].FixableReason, "lmm profile remove-entry curseforge:26886")
 
-	// Remove from profile: the sync plan names the entry, and the job
-	// removes it.
-	planID, planBody := planFlow(t, s, game, "profile_sync", `{"profile":"default"}`)
+	// Remove from profile: the one-entry plan names the entry, and the job
+	// removes it - only it.
+	planID, planBody := planFlow(t, s, game, "profile_remove_entry", `{"source_id":"curseforge","mod_id":"26886"}`)
 	assert.Contains(t, string(planBody), `"26886"`)
 	j := startFlowJob(t, s, planID, "")
 	require.Equal(t, jobSucceeded, j.status().State, "%v", j.status().Error)
-	profile, err := pm.Get(t.Context(), game.ID, "default")
+	after, err := pm.Get(t.Context(), game.ID, "default")
 	require.NoError(t, err)
-	for _, ref := range profile.Mods {
-		assert.NotEqual(t, "26886", ref.ModID)
+	var want []domain.ModReference
+	for _, ref := range before.Mods {
+		if ref.ModID != "26886" {
+			want = append(want, ref)
+		}
+	}
+	assert.Equal(t, want, after.Mods, "every other entry is as it was, the pending mark included")
+}
+
+// TestAPIFlow_Health_InstallTouchesOnlyThatMod: the row's Install opens the
+// install plan for that one mod, which installs it and clears nothing
+// else - a pending entry keeps its mark and stays uninstalled.
+func TestAPIFlow_Health_InstallTouchesOnlyThatMod(t *testing.T) {
+	s, svc, game, _ := newInstallFixtureServer(t)
+	pm := svc.NewProfileManager()
+	require.NoError(t, pm.AddMod(t.Context(), game.ID, "default", domain.ModReference{SourceID: fixtureSourceID, ModID: installModID}))
+	require.NoError(t, pm.AddMod(t.Context(), game.ID, "default", domain.ModReference{SourceID: "curseforge", ModID: "77", PendingInstall: true}))
+	before, err := pm.Get(t.Context(), game.ID, "default")
+	require.NoError(t, err)
+	rowsBefore, err := svc.GetInstalledMods(t.Context(), game.ID, "default")
+	require.NoError(t, err)
+
+	j := runFlow(t, s, game, "install", installPlanBody(installModID), "")
+	require.Equal(t, jobSucceeded, j.status().State, "%v", j.status().Error)
+
+	rowsAfter, err := svc.GetInstalledMods(t.Context(), game.ID, "default")
+	require.NoError(t, err)
+	assert.Len(t, rowsAfter, len(rowsBefore)+1, "one row: the mod installed")
+	_, err = svc.GetInstalledMod(t.Context(), fixtureSourceID, installModID, game.ID, "default")
+	require.NoError(t, err)
+	after, err := pm.Get(t.Context(), game.ID, "default")
+	require.NoError(t, err)
+	require.Len(t, after.Mods, len(before.Mods))
+	for i, ref := range after.Mods {
+		assert.Equal(t, before.Mods[i].SourceID+":"+before.Mods[i].ModID, ref.SourceID+":"+ref.ModID)
+		if ref.ModID == "77" {
+			assert.True(t, ref.PendingInstall, "the pending entry keeps its mark")
+		}
 	}
 }

@@ -426,6 +426,16 @@ func TestServeJSONGoldens(t *testing.T) {
 			cachePrunePlanRequest{AllGames: true, IncludeUninstalled: true},
 		},
 		{
+			// POST /api/v1/plans/game_prune's body (#687).
+			"game_prune_plan_request",
+			gamePrunePlanRequest{GameIDs: []string{"1"}},
+		},
+		{
+			// POST /api/v1/plans/profile_remove_entry's body (#687 review).
+			"profile_remove_entry_plan_request",
+			profileRemoveEntryPlanRequest{SourceID: "curseforge", ModID: "26886"},
+		},
+		{
 			"job_start_response",
 			newJobStartResponse("fedcba9876543210fedcba9876543210"),
 		},
