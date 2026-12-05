@@ -683,7 +683,7 @@ func TestE2E_LibraryBatch_PendingRowsAreLeftOutOfANewBatch(t *testing.T) {
 		pollUntil(`document.querySelectorAll(".mod-row--pending").length === 1`),
 		chromedp.Evaluate(selectLibraryRowJS("Alpha Mod"), nil),
 		chromedp.WaitVisible(`.batch-bar`, chromedp.ByQuery),
-		chromedp.Evaluate(`document.querySelector('[data-action="batch-disable"]').title`, &disableTitle),
+		chromedp.Evaluate(`(document.querySelector('[data-action="batch-disable"]')?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ")`, &disableTitle),
 		chromedp.Evaluate(selectLibraryRowJS("Beta Mod"), nil),
 		settleEffects(),
 		chromedp.Evaluate(`document.querySelector('[data-action="batch-disable"]').textContent.trim()`, &disableLabel),

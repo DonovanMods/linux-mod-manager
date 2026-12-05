@@ -25,6 +25,8 @@
 // through `(x.mods ?? [])` for that reason, not just for the list.
 
 import { html, useEffect, useState } from "../render.js";
+import { describe } from "../describe.js";
+import { SYNC_DESCRIPTION, SYNC_LABEL } from "../descriptions.js";
 import { navigate, setupPath } from "../router.js";
 import { isSourceMapped } from "../sourcemapping.js";
 import { Modal } from "./modal.js";
@@ -292,8 +294,8 @@ function ProfileRow({ profile, context, actions, afterMutation }) {
     actions.openPlan({
       kind: "profile_sync",
       origin: `profile:${profile.name}:sync`,
-      title: `Sync ${profile.name}`,
-      confirmLabel: "Sync",
+      title: `Update ${profile.name} from the game`,
+      confirmLabel: "Update profile",
       options: { profile: profile.name },
       context: rowContext,
       openerSelector: `[data-action="sync-profile"][data-profile="${profile.name}"]`,
@@ -484,7 +486,7 @@ function ProfileRow({ profile, context, actions, afterMutation }) {
             class="button button--small"
             data-action="update-collection"
             data-profile=${profile.name}
-            title="Fetch the collection's newer version and update this profile to it"
+            ...${describe("Fetches the collection's newer revision and updates this profile to it (lmm profile sync --collection).")}
             disabled=${busy}
             onClick=${updateCollection}
           >
@@ -530,21 +532,22 @@ function ProfileRow({ profile, context, actions, afterMutation }) {
           class="button button--small"
           data-action="sync-profile"
           data-profile=${profile.name}
+          ...${describe(SYNC_DESCRIPTION)}
           disabled=${busy}
           onClick=${syncProfile}
         >
-          Sync…
+          ${`${SYNC_LABEL}…`}
         </button>
         <button
           type="button"
           class="button button--small button--danger"
           data-action="purge-profile"
           data-profile=${profile.name}
-          title=${
+          ...${describe(
             active
-              ? "Undeploy this profile's mods from the game directory"
-              : "Remove only the files this profile deployed that nothing else uses"
-          }
+              ? "Takes this profile's mods out of the game folder; they stay installed (lmm purge)."
+              : "Removes only the files this profile deployed that nothing else uses (lmm purge).",
+          )}
           disabled=${busy}
           onClick=${purgeProfile}
         >

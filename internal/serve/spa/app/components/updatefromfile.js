@@ -19,6 +19,7 @@
 // Plan/Apply pipeline every mutation here travels.
 
 import { html } from "../render.js";
+import { describe } from "../describe.js";
 
 /** updateFromFileInputID is the one input's id, for main.js to open. */
 export const updateFromFileInputID = "update-from-file-input";
@@ -76,7 +77,9 @@ export function UpdateFromFileButton({
     onOpen?.();
     actions.updateFromFile(mod, origin);
   };
-  const title = locked ? "Unlock this mod to update it" : undefined;
+  const description = locked
+    ? "Unlock this mod to update it."
+    : "Updates this mod from an archive you downloaded yourself, for a source that refuses lmm's downloads (lmm update --from-file).";
   const label = mod?.name ? `${updateFromFileLabel}: ${mod.name}` : undefined;
   return menu
     ? html`<button
@@ -84,7 +87,7 @@ export function UpdateFromFileButton({
         class="menu-item row-menu__item"
         data-action="update-from-file"
         disabled=${locked}
-        title=${title}
+        ...${describe(description)}
         onClick=${open}
       >
         ${updateFromFileLabel}
@@ -95,7 +98,7 @@ export function UpdateFromFileButton({
         data-action="update-from-file"
         aria-label=${label}
         disabled=${locked}
-        title=${title}
+        ...${describe(description)}
         onClick=${open}
       >
         ${updateFromFileLabel}

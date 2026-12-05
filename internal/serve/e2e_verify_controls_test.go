@@ -158,7 +158,7 @@ func TestE2E_RowMenuOffersVerifyAndRepair(t *testing.T) {
 		chromedp.Evaluate(openRowMenuJS("Better Boots"), nil),
 		chromedp.WaitVisible(`.row-menu`, chromedp.ByQuery),
 		chromedp.Evaluate(rowMenuItemsJS, &items),
-		chromedp.Evaluate(`document.querySelector('[data-action="row-verify"]').getAttribute("title")`, &verifyTitle),
+		chromedp.Evaluate(`(document.querySelector('[data-action="row-verify"]')?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ")`, &verifyTitle),
 	)
 
 	assert.Contains(t, items, "Verify")
@@ -216,9 +216,10 @@ func TestE2E_SlideOverStatesThisModsHealth(t *testing.T) {
 // e2eAXNode is the part of Chrome's computed accessibility node a scenario
 // asserts on.
 type e2eAXNode struct {
-	Ignored bool
-	Role    string
-	Name    string
+	Ignored     bool
+	Role        string
+	Name        string
+	Description string
 }
 
 // accessibleNodeOf reads the accessibility node the BROWSER computed for the
@@ -249,6 +250,9 @@ func accessibleNodeOf(sel string, out *e2eAXNode) chromedp.Action {
 			}
 			if node.Name != nil {
 				_ = json.Unmarshal(node.Name.Value, &out.Name)
+			}
+			if node.Description != nil {
+				_ = json.Unmarshal(node.Description.Value, &out.Description)
 			}
 		}
 		return nil

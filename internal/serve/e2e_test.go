@@ -2937,7 +2937,7 @@ func TestE2E_OverwriteButtonAfterReloadIsHonestlyDisabled(t *testing.T) {
 			&disabledAfterReload,
 		),
 		chromedp.Evaluate(
-			`document.querySelector('.tray__row[data-state="failed"] button[data-action="overwrite"]').title`,
+			`(document.querySelector('.tray__row[data-state="failed"] button[data-action="overwrite"]')?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ")`,
 			&title,
 		),
 	)
@@ -7553,7 +7553,7 @@ func TestE2E_FullModPageRefusesRelinkOnALockedMod(t *testing.T) {
 		chromedp.WaitVisible(`[data-testid="mod-page-locked-actions"]`, chromedp.ByQuery),
 		settleEffects(),
 		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').disabled`, &relinkDisabled),
-		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').title`, &relinkTitle),
+		chromedp.Evaluate(`(document.querySelector('[data-action="relink"]')?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ")`, &relinkTitle),
 		chromedp.Evaluate(`(document.querySelector('[data-testid="mod-page-locked-actions"]')?.textContent ?? "")`, &hint),
 	)
 
@@ -7790,7 +7790,7 @@ func TestE2E_ALockedModStillRefusesRelinkWhenItsDetailIsOffline(t *testing.T) {
 		// absence is this page running WITHOUT the detail document.
 		chromedp.Evaluate(`document.querySelector(".mod-page__meta").textContent`, &meta),
 		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').disabled`, &relinkDisabled),
-		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').title`, &relinkTitle),
+		chromedp.Evaluate(`(document.querySelector('[data-action="relink"]')?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ")`, &relinkTitle),
 		chromedp.Evaluate(`(document.querySelector('[data-testid="mod-page-locked-actions"]')?.textContent ?? "")`, &hint),
 	)
 
@@ -7916,9 +7916,9 @@ func TestE2E_TheBatchBarStatesNoReasonItCannotKnow(t *testing.T) {
 		pollUntil(`document.querySelectorAll(".mod-row").length === 0`),
 		settleEffects(),
 		chromedp.Evaluate(`document.querySelectorAll(".mod-row").length`, &visibleRows),
-		chromedp.Evaluate(`document.querySelector('[data-action="batch-enable"]').title`, &enableTitle),
+		chromedp.Evaluate(`(document.querySelector('[data-action="batch-enable"]')?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ")`, &enableTitle),
 		chromedp.Evaluate(`document.querySelector('[data-action="batch-enable"]').disabled`, &enableDisabled),
-		chromedp.Evaluate(`document.querySelector('[data-action="batch-disable"]').title`, &disableTitle),
+		chromedp.Evaluate(`(document.querySelector('[data-action="batch-disable"]')?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ")`, &disableTitle),
 	)
 
 	require.Equal(t, 0, visibleRows, "the filter must really have hidden every row")
@@ -7927,8 +7927,11 @@ func TestE2E_TheBatchBarStatesNoReasonItCannotKnow(t *testing.T) {
 	assert.NotContains(t, enableTitle, "Steam",
 		"nothing in the selection is a Steam item, so Steam cannot be the stated reason")
 	assert.NotContains(t, disableTitle, "Steam")
-	assert.Empty(t, enableTitle, "with no reason it can know, it offers none")
-	assert.Empty(t, disableTitle)
+	// #686: with no reason it can know, the button is described only by
+	// what it does - no refusal reason at all.
+	assert.Equal(t, "Enables the selected mods and deploys their files (lmm mod enable).", enableTitle,
+		"with no reason it can know, it offers none")
+	assert.Equal(t, "Disables the selected mods and takes their files out of the game, keeping them installed (lmm mod disable).", disableTitle)
 
 	assert.Empty(t, f.BrowserErrors())
 }

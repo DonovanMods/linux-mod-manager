@@ -18,6 +18,7 @@
 import { FillDropZone } from "./filldropzone.js";
 import { liveTodosKey, refreshLiveTodos } from "../livetodos.js";
 import { html, useEffect, useRef, useState } from "../render.js";
+import { describe } from "../describe.js";
 import { useMenuPlacement } from "../menuplacement.js";
 import { followJob } from "../sse.js";
 import {
@@ -549,11 +550,11 @@ export function OverwriteButton({ job, actions }) {
       class="button button--small"
       data-action=${step.action}
       disabled=${busy || !retryable}
-      title=${
+      ...${describe(
         retryable
-          ? undefined
-          : "This retry must be started from a fresh install attempt"
-      }
+          ? step.description
+          : "This retry must be started from a fresh install attempt.",
+      )}
       onClick=${fire}
     >
       ${busy ? "Overwriting…" : step.label}

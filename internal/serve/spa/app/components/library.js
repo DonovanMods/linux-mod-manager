@@ -12,6 +12,7 @@
 // rather than computing it.
 
 import { html, useEffect, useMemo, useRef, useState } from "../render.js";
+import { describe } from "../describe.js";
 import { useShownWhile } from "../loading.js";
 import { navigate } from "../router.js";
 import { ApiError } from "../api.js";
@@ -89,6 +90,7 @@ function NoMatches({ query, filter, onFilterChange }) {
             type="button"
             class="button"
             data-action="clear-filter"
+            ...${describe("Clears the filter and the search, so the list shows every mod in this profile.")}
             onClick=${() => onFilterChange("all")}
           >
             Show all mods
@@ -321,7 +323,7 @@ export function Library({
   //
   // The two reasons a row in view is left out are each named when they are
   // the whole story, and together when both are.
-  function toggleRefusalTitle(action) {
+  function toggleRefusalReason(action) {
     if (togglableSelectedRows().length > 0) return undefined;
     const rows = selectedRows();
     if (rows.length === 0) return undefined;
@@ -591,6 +593,11 @@ export function Library({
         <button
           type="button"
           class="menu-item row-menu__item"
+          ...${describe(
+            row.isExternal
+              ? "Shows a plan to stop tracking this item - its files stay where Steam or the other program keeps them - then does it on Confirm (lmm uninstall)."
+              : "Shows a plan to remove this mod's files from the game and this profile, then does it on Confirm (lmm uninstall).",
+          )}
           onClick=${() => {
             setMenuKey(null);
             actions.openPlan({
@@ -613,7 +620,7 @@ export function Library({
                 type="button"
                 class="menu-item row-menu__item"
                 data-action="manage-with-lmm"
-                title="lmm manages its files again; files the other program replaced are kept as yours"
+                ...${describe("lmm manages this mod's files again; files the other program replaced are kept as yours (lmm mod set-managed --unset).")}
                 onClick=${() => manageWithLmm(row)}
               >
                 Manage with lmm again
@@ -623,6 +630,7 @@ export function Library({
                 type="button"
                 class="menu-item row-menu__item"
                 data-action="managed-elsewhere"
+                ...${describe("Hands this mod to another program that keeps it up to date; lmm keeps showing it and leaves its files alone (lmm mod set-managed).")}
                 onClick=${() => {
                   setMenuKey(null);
                   actions.openManagedElsewhereModal(row);
@@ -635,13 +643,15 @@ export function Library({
           type="button"
           class="menu-item row-menu__item"
           data-action="toggle-lock"
-          title=${
+          ...${describe(
             // issue 667: unlocking the collection's lock hands the mod to
             // the user - said on the action itself, before the click.
-            row.locked && row.locked_by_collection
-              ? "The collection will no longer manage this mod's version; update checks include it again"
-              : undefined
-          }
+            row.locked
+              ? row.locked_by_collection
+                ? "The collection will no longer manage this mod's version; update checks include it again (lmm mod unlock)."
+                : "Lets update checks offer this mod's newer versions again (lmm mod unlock)."
+              : "Keeps this mod at its current version: update checks skip it (lmm mod lock).",
+          )}
           onClick=${() => toggleLock(row)}
         >
           ${
@@ -662,7 +672,7 @@ export function Library({
             type="button"
             class="menu-item row-menu__item"
             data-action="row-verify"
-            title="Re-checks every mod in this profile — lmm verifies a profile as a whole"
+            ...${describe("Re-checks every mod in this profile - lmm verifies a profile as a whole (lmm verify).")}
             onClick=${() => {
               setMenuKey(null);
               verifyAll();
@@ -681,6 +691,7 @@ export function Library({
             type="button"
             class="menu-item row-menu__item"
             data-action="row-repair"
+            ...${describe("Shows a plan to re-download or re-record this mod's damaged files, then repairs them on Confirm (lmm verify --fix).")}
             onClick=${() => {
               setMenuKey(null);
               actions.openPlan({
@@ -702,6 +713,11 @@ export function Library({
             type="button"
             class="menu-item row-menu__item"
             data-action="toggle-convert"
+            ...${describe(
+              row.convert_paks
+                ? "Deploys this mod's .pak files as they are, no longer converted (lmm mod convert)."
+                : "Converts this mod's .pak files into the game's mod format when it deploys (lmm mod convert).",
+            )}
             onClick=${() => toggleConvert(row)}
           >
             ${row.convert_paks ? "Disable pak conversion" : "Enable pak conversion"}
@@ -733,6 +749,7 @@ export function Library({
             type="button"
             class="menu-item row-menu__item"
             data-action="relink"
+            ...${describe("Points this mod at another source or mod page, keeping its files (lmm mod edit).")}
             onClick=${() => {
               setMenuKey(null);
               actions.openPlan({
@@ -758,6 +775,7 @@ export function Library({
             type="button"
             class="menu-item row-menu__item"
             data-action="copy-to-profile"
+            ...${describe("Shows a plan to add this mod, at its installed version, to another profile of this game (lmm mod copy).")}
             onClick=${() => {
               setMenuKey(null);
               openCopyToProfile({
@@ -782,6 +800,7 @@ export function Library({
           type="button"
           class="menu-item row-menu__item"
           data-action="set-category"
+          ...${describe("Opens this mod's details at its category, to file it under one of your own (lmm mod set-category).")}
           onClick=${() => {
             setMenuKey(null);
             requestPanelFocus(`${row.source_id}/${row.id}`, "category");
@@ -793,6 +812,7 @@ export function Library({
         <button
           type="button"
           class="menu-item row-menu__item"
+          ...${describe("Opens the load order at this mod, to move it before or after others (lmm profile reorder).")}
           onClick=${() => {
             setMenuKey(null);
             actions.openReorderModal({
@@ -1175,6 +1195,7 @@ export function Library({
               type="button"
               class="button button--small button--primary"
               data-action="row-update"
+              ...${describe("Shows a plan to update this mod to its newest version, then updates it on Confirm (lmm update <mod>).")}
               disabled=${Boolean(mutation)}
               aria-label=${`Update ${row.name} to ${row.updateTarget}`}
               onClick=${() => updateRow(row)}
@@ -1186,6 +1207,7 @@ export function Library({
             type="button"
             class="button button--small"
             data-action="row-menu"
+            ...${describe("Opens this mod's actions: uninstall, lock, repair, re-link, copy and more.")}
             aria-label=${`Actions for ${row.name}`}
             aria-expanded=${menuKey === row.key ? "true" : "false"}
             onClick=${() => setMenuKey(menuKey === row.key ? null : row.key)}
@@ -1281,6 +1303,7 @@ export function Library({
           type="button"
           class="button"
           data-action="check-updates"
+          ...${describe("Asks every source whether a newer version of each mod exists (lmm update).")}
           disabled=${checking}
           aria-busy=${checking ? "true" : null}
           onClick=${checkForUpdates}
@@ -1297,11 +1320,11 @@ export function Library({
             class="button"
             data-action="update-all"
             disabled=${updatableRows().length === 0}
-            title=${
+            ...${describe(
               updatableRows().length === 0
-                ? "No mod in this profile has an update lmm can apply"
-                : undefined
-            }
+                ? "No mod in this profile has an update lmm can apply."
+                : "Shows a plan to update every mod with a newer version, then updates them on Confirm (lmm update --all).",
+            )}
             onClick=${updateAll}
           >
             ${`Update all (${updatableRows().length})`}
@@ -1311,6 +1334,7 @@ export function Library({
           type="button"
           class="button"
           data-action="verify"
+          ...${describe("Checks every installed mod's files against the cache and the game folder, and reports what is wrong on the Health card (lmm verify).")}
           disabled=${verifying}
           aria-busy=${verifying ? "true" : null}
           onClick=${verifyAll}
@@ -1321,6 +1345,7 @@ export function Library({
           type="button"
           class="button"
           data-action="reorder"
+          ...${describe("Opens the load order: which mod wins when two ship the same file (lmm profile reorder).")}
           onClick=${openReorder}
         >
           Reorder…
@@ -1403,6 +1428,7 @@ export function Library({
                                   type="button"
                                   class="button button--link library__group-toggle"
                                   data-action="toggle-group"
+                                  ...${describe(open ? "Hides this category's mods." : "Shows this category's mods.")}
                                   aria-expanded=${open ? "true" : "false"}
                                   onClick=${() => onToggleGroup?.(group.name)}
                                 >
@@ -1442,7 +1468,10 @@ export function Library({
               class="button"
               data-action="batch-enable"
               disabled=${togglableSelectedRows().length === 0}
-              title=${toggleRefusalTitle("enable")}
+              ...${describe(
+                toggleRefusalReason("enable") ||
+                  "Enables the selected mods and deploys their files (lmm mod enable).",
+              )}
               onClick=${() => batchEnable("enable")}
             >
               ${`Enable (${togglableSelectedRows().length})`}
@@ -1452,7 +1481,10 @@ export function Library({
               class="button"
               data-action="batch-disable"
               disabled=${togglableSelectedRows().length === 0}
-              title=${toggleRefusalTitle("disable")}
+              ...${describe(
+                toggleRefusalReason("disable") ||
+                  "Disables the selected mods and takes their files out of the game, keeping them installed (lmm mod disable).",
+              )}
               onClick=${() => batchEnable("disable")}
             >
               ${`Disable (${togglableSelectedRows().length})`}
@@ -1462,11 +1494,11 @@ export function Library({
               class="button"
               data-action="batch-update"
               disabled=${updatableSelectedRows().length === 0}
-              title=${
+              ...${describe(
                 updatableSelectedRows().length === 0
-                  ? "None of the selected mods offer an update"
-                  : undefined
-              }
+                  ? "None of the selected mods offer an update."
+                  : "Shows a plan to update the selected mods, then updates them on Confirm (lmm update <mod>).",
+              )}
               onClick=${batchUpdate}
             >
               ${`Update (${updatableSelectedRows().length})`}
@@ -1475,6 +1507,7 @@ export function Library({
               type="button"
               class="button button--danger"
               data-action="batch-uninstall"
+              ...${describe("Asks before removing the selected mods' files from the game and this profile (lmm uninstall).")}
               onClick=${batchUninstall}
             >
               ${`Uninstall (${selectedRows().length})`}

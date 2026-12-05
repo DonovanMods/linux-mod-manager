@@ -1472,6 +1472,22 @@ summary + .form-section {
   font-size: 0.85em;
 }
 
+/* The Profile card's explanation of its two directions (issue 686): what
+ * Apply and Update do to the mods the card names, in the card's own text,
+ * between its rows and its buttons. */
+.profile-choices {
+  margin: 0 0 var(--space-3);
+  font-size: 0.9em;
+}
+
+.profile-choices__line {
+  margin: 0;
+}
+
+.profile-choices__line + .profile-choices__line {
+  margin-top: var(--space-1);
+}
+
 /* The card's own select-all row (issue 434), between the title and the
  * list it takes. A <label> around the box, so the words are part of the
  * target rather than a caption beside it. */

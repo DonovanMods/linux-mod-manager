@@ -22,6 +22,8 @@
 // chrome (modal.js), and what a running job looks like (jobprogress.js).
 
 import { html } from "../render.js";
+import { describe } from "../describe.js";
+import { CONFIRM_DESCRIPTIONS } from "../descriptions.js";
 import { Modal } from "./modal.js";
 import { ErrorDetails } from "./errordetails.js";
 import { planRendererFor } from "./planrenderers.js";
@@ -172,6 +174,12 @@ export function ConfirmPlanModal({ modal, state, actions }) {
             ? "Replace"
             : confirmLabel;
 
+  // Issue 686: what Confirm does, and the command that does the same.
+  const confirmDescription =
+    kind === "switch" && plan?.flag_only
+      ? "Marks this profile as the active one; nothing is deployed or removed (lmm profile switch)."
+      : CONFIRM_DESCRIPTIONS[kind];
+
   const footer =
     status === "error"
       ? html`
@@ -198,6 +206,7 @@ export function ConfirmPlanModal({ modal, state, actions }) {
             type="button"
             class="button button--primary"
             data-action="confirm"
+            ...${describe(confirmDescription)}
             disabled=${status !== "ready" || emptyUpdatesPlan || relinkRefused || fromFileRefused || emptyCopyPlan || collectionUpdateBlocked || emptyFillPlan || emptyRestorePlan || emptyAdoptPlan || noInstallFiles || !nameTyped}
             onClick=${actions.confirmPlan}
           >

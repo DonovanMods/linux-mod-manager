@@ -49,6 +49,7 @@
 
 import { deployedKey, deployedPath } from "../deploypath.js";
 import { html, useEffect, useMemo, useState } from "../render.js";
+import { describe } from "../describe.js";
 import { contextPath, modPageKey } from "../router.js";
 import { loadModJobHistory, candidateJobKey } from "../jobhistory.js";
 import { mutationLabel, jobStateLabel } from "../progress.js";
@@ -375,7 +376,11 @@ export function FullModPage({ state, route, onThemeChange, actions }) {
             class="button"
             data-action="relink"
             disabled=${lockedActions || lockUnknown}
-            title=${lockedActions ? "Unlock this mod to re-link it" : undefined}
+            ...${describe(
+              lockedActions
+                ? "Unlock this mod to re-link it."
+                : "Points this mod at another source or mod page, keeping its files (lmm mod edit).",
+            )}
             onClick=${() =>
               actions.openPlan({
                 kind: "mod_relink",
@@ -398,7 +403,10 @@ export function FullModPage({ state, route, onThemeChange, actions }) {
             class="button"
             data-action="reconfigure-fomod"
             disabled=${Boolean(fomodRefusal)}
-            title=${fomodRefusal || undefined}
+            ...${describe(
+              fomodRefusal ||
+                "Asks this mod's installer questions again and reinstalls it with the new answers (lmm mod fomod).",
+            )}
             onClick=${() =>
               actions.openPlan({
                 kind: "mod_fomod",
@@ -698,7 +706,11 @@ function VersionsSection({
             type="button"
             class="button"
             disabled=${locked}
-            title=${locked ? "Unlock this mod to roll it back" : undefined}
+            ...${describe(
+              locked
+                ? "Unlock this mod to roll it back."
+                : "Shows a plan to reinstall the version this mod had before its last update (lmm update rollback).",
+            )}
             onClick=${() =>
               actions.openPlan({
                 kind: "rollback",
@@ -839,13 +851,13 @@ function VersionsTable({
                           type="button"
                           class="button button--small"
                           disabled=${locked || manual}
-                          title=${
+                          ...${describe(
                             locked
-                              ? "Unlock this mod to change its version"
+                              ? "Unlock this mod to change its version."
                               : manual
                                 ? MANUAL_DOWNLOAD_NOTE
-                                : undefined
-                          }
+                                : `Shows a plan to install version ${v} of this mod (lmm update).`,
+                          )}
                           onClick=${() =>
                             actions.openPlan({
                               kind: "updates",

@@ -17,6 +17,7 @@
 // closes and loses the outcome).
 
 import { html, useEffect, useRef, useState } from "../render.js";
+import { describe } from "../describe.js";
 import {
   ApiError,
   listSources,
@@ -249,7 +250,11 @@ export function SetupImportArchive({ state, actions }) {
                     type="button"
                     class="button"
                     disabled=${jobActive}
-                    title=${jobActive ? "This upload is already being imported" : undefined}
+                    ...${describe(
+                      jobActive
+                        ? "This upload is already being imported."
+                        : "Discards the uploaded archive without importing it.",
+                    )}
                     onClick=${cancelUpload}
                   >
                     Cancel

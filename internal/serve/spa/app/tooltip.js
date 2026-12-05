@@ -10,6 +10,11 @@
 // aria-label once and never the same words again; the tooltip is for the
 // people who can see it.
 //
+// An action button's description (issue 686) is drawn by this same
+// tooltip: describe.js gives the button a data-tooltip AND an
+// aria-describedby naming a hidden copy of the words, so a screen reader
+// hears them through the description while this element stays aria-hidden.
+//
 // One element, shared by every trigger, appended to <body> and positioned
 // fixed from the trigger's measured box. That is what keeps it from being
 // clipped by a table cell or a scrolling container, and the measurement is
