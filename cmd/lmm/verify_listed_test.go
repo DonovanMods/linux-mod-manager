@@ -22,7 +22,7 @@ func TestDoVerify_ListedNotInstalled(t *testing.T) {
 
 	text, result := verifyTally(t, cmd, svc, game)
 	assert.Contains(t, text, "? curseforge:26886 - listed in the profile but not installed")
-	assert.Contains(t, text, "  run `lmm profile apply default --game valheim` to install it, or `lmm profile sync default --game valheim` to remove it from the profile")
+	assert.Contains(t, text, "  run `lmm install --id 26886 --source curseforge --profile default --game valheim` to install it, or `lmm profile remove-entry curseforge:26886 --profile default --game valheim` to remove only this entry from the profile")
 	assert.NotContains(t, text, "curseforge:500", "an entry a profile import saved without installing waits for an apply")
 
 	var rows []core.VerifyFinding

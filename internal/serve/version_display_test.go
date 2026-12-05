@@ -82,7 +82,7 @@ var allowedRawVersionReads = map[string]map[string]versionAllowance{
 		"version": {1, "core.SchemaUpgradedError.Version (#648): the database's SCHEMA version a newer lmm migrated it to (an integer like 29), never a mod's version, so no external content id can reach it."},
 	},
 	"components/cards.js": {
-		"version":     {1, "core.ProfileDrift.Version (#686): the Profile card's COUNT of mods at another version than the profile names, never a version - the names beside it are mod names."},
+		"version":     {3, "core.ProfileDrift.Version (#686): the Profile card's COUNT of mods at another version than the profile names, never a version - the names beside it are mod names. The other two are a listed-not-installed row's Install (#687): the version the profile lists, sent as the install PICK in POST /api/v1/plans/install's apply options - a wire value, never rendered; the row's own line goes through findingSubject."},
 		"new_version": {2, "The Updates card's Skip (#542) sends the row's own new_version to POST .../skip-update as the version to skip, and its Skip all (#667) sends each row's to POST /api/v1/updates/skip-all - wire values, never rendered; the row's own detail line goes through displayUpdateTarget."},
 	},
 	"components/modpanel.js": {

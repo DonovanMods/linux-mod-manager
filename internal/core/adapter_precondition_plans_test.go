@@ -239,6 +239,12 @@ var adapterExemptPlans = map[string]string{
 	// no profile or snapshot references - and a game whose adapter refuses
 	// still has a cache to clear.
 	"PlanCachePrune": "TestRemovalPlansIgnoreTheAdapterPrecondition/cache_prune",
+	// #687: a game prune deletes the records of a game no games.yaml
+	// lists - there is no adapter to ask - and touches no file.
+	"PlanGamePrune": "TestRemovalPlansIgnoreTheAdapterPrecondition/game_prune",
+	// #687 review: removing one profile entry for a mod that is not
+	// installed writes the profile only; nothing is deployed.
+	"PlanRemoveProfileEntry": "TestRemovalPlansIgnoreTheAdapterPrecondition/profile_remove_entry",
 }
 
 // TestFileLoadOrderEditIsNoDeployUnderARefusingAdapter pins
@@ -319,6 +325,26 @@ func TestRemovalPlansIgnoreTheAdapterPrecondition(t *testing.T) {
 		res, err := svc.ApplyCachePrune(ctx, plan, nil)
 		require.NoError(t, err)
 		assert.Equal(t, 2, res.Versions)
+	})
+
+	t.Run("game_prune", func(t *testing.T) {
+		svc, _, _ := newPreconditionFixture(t)
+		require.NoError(t, svc.SaveInstalledMod(ctx, &domain.InstalledMod{
+			Mod: domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", GameID: "1"}, ProfileName: "default",
+		}))
+		plan, err := svc.PlanGamePrune(ctx, nil)
+		require.NoError(t, err)
+		res, err := svc.ApplyGamePrune(ctx, plan)
+		require.NoError(t, err)
+		assert.Equal(t, 1, res.Mods)
+	})
+
+	t.Run("profile_remove_entry", func(t *testing.T) {
+		svc, game, _ := newPreconditionFixture(t)
+		require.NoError(t, svc.NewProfileManager().AddMod(ctx, game.ID, "default", domain.ModReference{SourceID: "acme", ModID: "listed"}))
+		plan, err := svc.PlanRemoveProfileEntry(ctx, game, "default", "acme", "listed")
+		require.NoError(t, err)
+		require.NoError(t, svc.ApplyRemoveProfileEntry(ctx, plan))
 	})
 }
 
