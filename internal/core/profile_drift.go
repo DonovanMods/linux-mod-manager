@@ -65,10 +65,13 @@ type ProfileDrift struct {
 	// behind the three directional counts (#686) - the ones `lmm profile
 	// apply` and `lmm profile sync` answer in opposite directions - so the
 	// web UI's Profile card can say which mods its buttons act on. Each
-	// holds the first DriftNamesMax of its count's mods, in load order; the
-	// count says how many more there are. A mod installed under the
-	// profile goes by its row's name; a mod with no row here, by another
-	// profile's row's name, else its mod id (no source is asked).
+	// holds the first DriftNamesMax of its count's mods - the not-installed
+	// and version ones in the profile's load order, the unlisted ones
+	// (which have no place in it) by source and mod id - and the count
+	// says how many more there are. A mod installed under the profile goes
+	// by its row's name; a mod with no row here, by another profile's row's
+	// name, else the newest snapshot's record of it, else its mod id: no
+	// source is asked.
 	NotInstalledNames []string `json:"not_installed_names,omitempty"`
 	UnlistedNames     []string `json:"unlisted_names,omitempty"`
 	VersionNames      []string `json:"version_names,omitempty"`

@@ -79,7 +79,7 @@ export function SwitchPlanView({ plan }) {
         <${PlanWarnings} warnings=${plan.warnings} />
         <p class="plan__note" data-testid="switch-flag-only-recovery">
           ${codeSpans(
-            `Afterwards, apply ${plan.to} (the Profile card's Apply profile…, or \`lmm profile apply ${plan.to} --game ${plan.game_id}\`) to deploy its mods, then purge each other profile from Manage profiles (\`lmm purge -p <profile> --game ${plan.game_id}\`) to clear the files it recorded - a purge of a profile that is not active keeps what ${plan.to} uses.`,
+            `Afterwards, apply ${plan.to} (the Profile card's Apply to game…, or \`lmm profile apply ${plan.to} --game ${plan.game_id}\`) to deploy its mods, then purge each other profile from Manage profiles (\`lmm purge -p <profile> --game ${plan.game_id}\`) to clear the files it recorded - a purge of a profile that is not active keeps what ${plan.to} uses.`,
           )}
         </p>
       </div>

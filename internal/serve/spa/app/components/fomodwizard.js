@@ -12,6 +12,7 @@
 // server's next question picks up where this one stopped.
 
 import { html, useState } from "../render.js";
+import { describe } from "../describe.js";
 import { Modal } from "./modal.js";
 import {
   answerFor,
@@ -129,6 +130,7 @@ export function FomodWizardModal({ modal, actions }) {
             Cancel
           </button>
           <button
+            ...${describe("Installs the mod with the installer's own choices, which are its answer (lmm install --fomod-defaults).")}
             type="button"
             class="button button--primary"
             data-action="fomod-finish"
@@ -247,6 +249,7 @@ export function FomodWizardModal({ modal, actions }) {
           Back
         </button>
         <button
+          ...${describe(finishing ? "Installs the mod with the options chosen on every page (lmm install --fomod-choices)." : "Goes to the installer's next page of options.")}
           type="button"
           class="button button--primary"
           data-action=${finishing ? "fomod-finish" : "fomod-next"}
@@ -276,6 +279,7 @@ export function FomodWizardModal({ modal, actions }) {
         ${note && html`<p class="plan__note plan__note--warn">${note}</p>`}
         <p class="fomod__shortcut">
           <button
+            ...${describe("Answers every question with the installer's own preselection and installs the mod (lmm install --fomod-defaults).")}
             type="button"
             class="button button--small"
             data-action="fomod-defaults"

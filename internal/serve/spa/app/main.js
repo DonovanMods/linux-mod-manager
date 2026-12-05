@@ -1270,7 +1270,7 @@ async function openPlan({
   const seq = modalSeq;
   // The selected context, unless the caller names another (C-3). Every
   // mutation started from a control that is ABOUT the current profile uses
-  // the default; the profiles modal's own per-row Purge…/Sync… are the
+  // the default; the profiles modal's own per-row Purge…/Update from game… are the
   // exception, because the row names a profile that may not be the selected
   // one and the plan handle binds the profile at PLAN time - so the scope
   // has to be right before the plan is computed, not after.
@@ -1529,7 +1529,7 @@ function reopened(returnTo) {
 
 /** openReorderModal opens the reorder modal over profileName - reachable
  * from the library's own "Reorder…" control and every Conflicts-card row's
- * "Resolve…" (design doc §Modals, issue 332). Not a Plan/Apply mutation
+ * "Choose winner…" (design doc §Modals, issue 332). Not a Plan/Apply mutation
  * (reordermodal.js's own header comment), so there is no plan to compute
  * here - the modal fetches its own live preview once mounted. */
 function openReorderModal({ profileName, focusKey }) {

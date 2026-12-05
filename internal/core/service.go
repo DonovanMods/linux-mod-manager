@@ -182,10 +182,16 @@ type Service struct {
 	// polls does not walk the deployed tree again while nothing changed.
 	overrideMemoMu sync.Mutex
 	overrideMemo   map[string]overrideMemoEntry
-	downloader     *Downloader
-	extractor      *Extractor
-	log            *slog.Logger     // Diagnostics logger; nil means discard (see logger()).
-	nowFunc        func() time.Time // ServiceConfig.Now; nil means time.Now (see now()).
+
+	// snapshotNames keeps each snapshot file's mod names (#686,
+	// drift_names.go) until the file changes: the drift summary names a
+	// mod no profile has from them, on every status poll.
+	snapshotNamesMu sync.Mutex
+	snapshotNames   map[string]snapshotNamesEntry
+	downloader      *Downloader
+	extractor       *Extractor
+	log             *slog.Logger     // Diagnostics logger; nil means discard (see logger()).
+	nowFunc         func() time.Time // ServiceConfig.Now; nil means time.Now (see now()).
 
 	configDir string
 	dataDir   string

@@ -3590,7 +3590,7 @@ func TestE2E_LibraryBatchBar_UpdateFiltersToRowsWithAnUpdate(t *testing.T) {
 		chromedp.WaitVisible(`.batch-bar`, chromedp.ByQuery),
 	)
 	var betaOnlyDisabled bool
-	f.runInBrowser(t, chromedp.Evaluate(`document.querySelector('[data-action="batch-update"]').disabled`, &betaOnlyDisabled))
+	f.runInBrowser(t, chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="batch-update"]'))`, &betaOnlyDisabled))
 	assert.True(t, betaOnlyDisabled, "Update must be disabled when none of the selection has an update")
 
 	// Add Alpha (which DOES have one) to the selection: the button enables,
@@ -3601,7 +3601,7 @@ func TestE2E_LibraryBatchBar_UpdateFiltersToRowsWithAnUpdate(t *testing.T) {
 			.querySelector("td.col--select input").click();
 	`, nil))
 	var mixedEnabled bool
-	f.runInBrowser(t, chromedp.Evaluate(`!document.querySelector('[data-action="batch-update"]').disabled`, &mixedEnabled))
+	f.runInBrowser(t, chromedp.Evaluate(`!((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="batch-update"]'))`, &mixedEnabled))
 	assert.True(t, mixedEnabled, "a MIXED selection with at least one update must enable the button")
 
 	f.runInBrowser(t,
@@ -4963,7 +4963,7 @@ func TestE2E_ProfilePicker_PlainNavigationSurvivesTheSwitchAffordance(t *testing
 // TestE2E_ProfileCard_ApplyProfileInstallsWhatTheProfileLists drives `lmm
 // profile apply` from the browser (issue 334): Mission Control notices that
 // the profile lists more mods than are installed, says so as an attention
-// card, and the card's own "Apply profile…" runs the real convergence
+// card, and the card's own "Apply to game…" runs the real convergence
 // through the confirm-plan framework.
 //
 // The end state is asserted on disk: the mod the profile listed but nobody
@@ -5256,7 +5256,23 @@ func TestE2E_Keyboard_ModalContainsFocusAndGivesItBack(t *testing.T) {
 		assert.Truef(t, in, "Tab press %d walked out of the dialog", i+1)
 	}
 
+	// #686: Tab may have landed on a described control (Confirm), whose
+	// description the keyboard raised - the first Escape is then the
+	// description's, and leaves the dialog open; the next is the dialog's.
+	var described, stillOpen bool
 	var focused string
+	f.runInBrowser(t,
+		chromedp.Evaluate(`document.querySelector(".tooltip")?.dataset.visible === "true"`, &described),
+	)
+	if described {
+		f.runInBrowser(t,
+			chromedp.KeyEvent(kb.Escape),
+			pollUntil(`document.querySelector(".tooltip")?.dataset.visible !== "true"`),
+			settleEffects(),
+			chromedp.Evaluate(`document.querySelector(".modal") !== null`, &stillOpen),
+		)
+		assert.True(t, stillOpen, "Escape on a description dismisses only the description")
+	}
 	f.runInBrowser(t,
 		chromedp.KeyEvent(kb.Escape),
 		waitGone(`.modal`),
@@ -7552,7 +7568,7 @@ func TestE2E_FullModPageRefusesRelinkOnALockedMod(t *testing.T) {
 		// flight); wait for the lock to be KNOWN, which the hint marks.
 		chromedp.WaitVisible(`[data-testid="mod-page-locked-actions"]`, chromedp.ByQuery),
 		settleEffects(),
-		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').disabled`, &relinkDisabled),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="relink"]'))`, &relinkDisabled),
 		chromedp.Evaluate(`(document.querySelector('[data-action="relink"]')?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ")`, &relinkTitle),
 		chromedp.Evaluate(`(document.querySelector('[data-testid="mod-page-locked-actions"]')?.textContent ?? "")`, &hint),
 	)
@@ -7577,9 +7593,9 @@ func TestE2E_FullModPageRefusesRelinkOnALockedMod(t *testing.T) {
 		// whether the mod is locked is in flight; for an unlocked mod it
 		// turns live once that lands. Wait for it (a mod that never does
 		// still fails, on this poll's deadline).
-		pollUntil(`document.querySelector('[data-action="relink"]')?.disabled === false`),
+		pollUntil(`((b) => (b ? b.disabled || b.getAttribute("aria-disabled") === "true" : null))(document.querySelector('[data-action="relink"]')) === false`),
 		settleEffects(),
-		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').disabled`, &otherDisabled),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="relink"]'))`, &otherDisabled),
 		chromedp.Evaluate(`document.querySelectorAll('[data-testid="mod-page-locked-actions"]').length`, &otherHints),
 	)
 	assert.False(t, otherDisabled, "an unlocked mod still offers Re-link…")
@@ -7789,7 +7805,7 @@ func TestE2E_ALockedModStillRefusesRelinkWhenItsDetailIsOffline(t *testing.T) {
 		// line's " - locked" suffix comes from ModDetail alone, so its
 		// absence is this page running WITHOUT the detail document.
 		chromedp.Evaluate(`document.querySelector(".mod-page__meta").textContent`, &meta),
-		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').disabled`, &relinkDisabled),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="relink"]'))`, &relinkDisabled),
 		chromedp.Evaluate(`(document.querySelector('[data-action="relink"]')?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ")`, &relinkTitle),
 		chromedp.Evaluate(`(document.querySelector('[data-testid="mod-page-locked-actions"]')?.textContent ?? "")`, &hint),
 	)
@@ -7822,9 +7838,9 @@ func TestE2E_RelinkWaitsWhileTheLockIsUnknown(t *testing.T) {
 	f.runInBrowser(t,
 		chromedp.Navigate(f.ModPagePath("fake", "a")),
 		chromedp.WaitVisible(`[data-action="relink"]`, chromedp.ByQuery),
-		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').disabled && document.querySelector('[data-testid="mod-page-locked-actions"]') === null`, &whileLoading),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="relink"]')) && document.querySelector('[data-testid="mod-page-locked-actions"]') === null`, &whileLoading),
 		chromedp.WaitVisible(`[data-testid="mod-page-locked-actions"]`, chromedp.ByQuery),
-		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').disabled`, &hint),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="relink"]'))`, &hint),
 	)
 	assert.True(t, whileLoading, "Re-link waits, disabled, while the library read that carries the lock is in flight")
 	assert.True(t, hint, "and stays disabled once the listing says the mod is locked")
@@ -7843,8 +7859,8 @@ func TestE2E_RelinkFallsBackToEnabledWhenTheLockCannotBeRead(t *testing.T) {
 	f.runInBrowser(t,
 		chromedp.Navigate(f.ModPagePath("fake", "a")),
 		chromedp.WaitVisible(`[data-action="relink"]`, chromedp.ByQuery),
-		pollUntil(`!document.querySelector('[data-action="relink"]').disabled`),
-		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').disabled`, &disabled),
+		pollUntil(`!((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="relink"]'))`),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="relink"]'))`, &disabled),
 	)
 	assert.False(t, disabled)
 	assertNoUncaughtErrors(t, f.BrowserErrors())
@@ -7869,7 +7885,7 @@ func TestE2E_TheLockedHintOmitsAVersionTheProfileRefDoesNotCarry(t *testing.T) {
 		chromedp.Navigate(f.ModPagePath("fake", "a")),
 		chromedp.WaitVisible(`[data-testid="mod-page-locked-actions"]`, chromedp.ByQuery),
 		settleEffects(),
-		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').disabled`, &relinkDisabled),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="relink"]'))`, &relinkDisabled),
 		chromedp.Evaluate(`document.querySelector('[data-testid="mod-page-locked-actions"]').textContent.replace(/\s+/g, " ").trim()`, &hint),
 	)
 
@@ -7917,7 +7933,7 @@ func TestE2E_TheBatchBarStatesNoReasonItCannotKnow(t *testing.T) {
 		settleEffects(),
 		chromedp.Evaluate(`document.querySelectorAll(".mod-row").length`, &visibleRows),
 		chromedp.Evaluate(`(document.querySelector('[data-action="batch-enable"]')?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ")`, &enableTitle),
-		chromedp.Evaluate(`document.querySelector('[data-action="batch-enable"]').disabled`, &enableDisabled),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="batch-enable"]'))`, &enableDisabled),
 		chromedp.Evaluate(`(document.querySelector('[data-action="batch-disable"]')?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ")`, &disableTitle),
 	)
 

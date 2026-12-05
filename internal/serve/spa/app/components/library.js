@@ -12,7 +12,7 @@
 // rather than computing it.
 
 import { html, useEffect, useMemo, useRef, useState } from "../render.js";
-import { describe } from "../describe.js";
+import { describe, refusal } from "../describe.js";
 import { useShownWhile } from "../loading.js";
 import { navigate } from "../router.js";
 import { ApiError } from "../api.js";
@@ -1319,13 +1319,12 @@ export function Library({
             type="button"
             class="button"
             data-action="update-all"
-            disabled=${updatableRows().length === 0}
-            ...${describe(
-              updatableRows().length === 0
-                ? "No mod in this profile has an update lmm can apply."
-                : "Shows a plan to update every mod with a newer version, then updates them on Confirm (lmm update --all).",
+            ...${refusal(
+              updatableRows().length === 0 &&
+                "No mod in this profile has an update lmm can apply.",
+              "Shows a plan to update every mod with a newer version, then updates them on Confirm (lmm update --all).",
             )}
-            onClick=${updateAll}
+            onClick=${updatableRows().length === 0 ? undefined : updateAll}
           >
             ${`Update all (${updatableRows().length})`}
           </button>
@@ -1467,12 +1466,19 @@ export function Library({
               type="button"
               class="button"
               data-action="batch-enable"
-              disabled=${togglableSelectedRows().length === 0}
-              ...${describe(
-                toggleRefusalReason("enable") ||
-                  "Enables the selected mods and deploys their files (lmm mod enable).",
+              disabled=${
+                togglableSelectedRows().length === 0 &&
+                !toggleRefusalReason("enable")
+              }
+              ...${refusal(
+                toggleRefusalReason("enable"),
+                "Enables the selected mods and deploys their files (lmm mod enable).",
               )}
-              onClick=${() => batchEnable("enable")}
+              onClick=${
+                togglableSelectedRows().length === 0
+                  ? undefined
+                  : () => batchEnable("enable")
+              }
             >
               ${`Enable (${togglableSelectedRows().length})`}
             </button>
@@ -1480,12 +1486,19 @@ export function Library({
               type="button"
               class="button"
               data-action="batch-disable"
-              disabled=${togglableSelectedRows().length === 0}
-              ...${describe(
-                toggleRefusalReason("disable") ||
-                  "Disables the selected mods and takes their files out of the game, keeping them installed (lmm mod disable).",
+              disabled=${
+                togglableSelectedRows().length === 0 &&
+                !toggleRefusalReason("disable")
+              }
+              ...${refusal(
+                toggleRefusalReason("disable"),
+                "Disables the selected mods and takes their files out of the game, keeping them installed (lmm mod disable).",
               )}
-              onClick=${() => batchEnable("disable")}
+              onClick=${
+                togglableSelectedRows().length === 0
+                  ? undefined
+                  : () => batchEnable("disable")
+              }
             >
               ${`Disable (${togglableSelectedRows().length})`}
             </button>
@@ -1493,13 +1506,12 @@ export function Library({
               type="button"
               class="button"
               data-action="batch-update"
-              disabled=${updatableSelectedRows().length === 0}
-              ...${describe(
-                updatableSelectedRows().length === 0
-                  ? "None of the selected mods offer an update."
-                  : "Shows a plan to update the selected mods, then updates them on Confirm (lmm update <mod>).",
+              ...${refusal(
+                updatableSelectedRows().length === 0 &&
+                  "None of the selected mods offer an update.",
+                "Shows a plan to update the selected mods, then updates them on Confirm (lmm update <mod>).",
               )}
-              onClick=${batchUpdate}
+              onClick=${updatableSelectedRows().length === 0 ? undefined : batchUpdate}
             >
               ${`Update (${updatableSelectedRows().length})`}
             </button>

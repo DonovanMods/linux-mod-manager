@@ -295,6 +295,7 @@ export function ModPanel({
                     actions=${actions}
                   >
                     <button
+                      ...${describe("Shows a plan to download and install this mod into this profile, then installs it on Confirm (lmm install).")}
                       type="button"
                       class="button button--primary"
                       onClick=${() =>
@@ -523,6 +524,7 @@ export function ModPanel({
               actions=${actions}
             >
               <button
+                ...${describe(row.enabled ? "Disables this mod and takes its files out of the game, keeping it installed (lmm mod disable)." : "Enables this mod and deploys its files (lmm mod enable).")}
                 type="button"
                 class="button"
                 data-action="toggle"
@@ -569,6 +571,7 @@ export function ModPanel({
               actions=${actions}
             >
               <button
+                ...${describe("Shows a plan to add this mod, at its installed version, to another profile of this game (lmm mod copy).")}
                 type="button"
                 class="button"
                 data-action="copy-to-profile"
@@ -591,6 +594,7 @@ export function ModPanel({
             actions=${actions}
           >
             <button
+              ...${describe(row.external ? "Shows a plan to stop tracking this item - its files stay where Steam or the other program keeps them - then does it on Confirm (lmm uninstall)." : "Shows a plan to remove this mod's files from the game and this profile, then does it on Confirm (lmm uninstall).")}
               type="button"
               class="button button--danger"
               onClick=${() =>
@@ -960,6 +964,7 @@ export function CategoryControl({ row, route, actions }) {
         ${suggestions.map((name) => html`<option value=${name}></option>`)}
       </datalist>
       <button
+        ...${describe("Files this mod under the category typed here, in this profile (lmm mod set-category).")}
         type="submit"
         class="button"
         data-action="save-category"
@@ -1043,6 +1048,7 @@ export function ManagedByProgram({ row, actions }) {
       </p>
       <p class="slide-over__detail">
         <button
+          ...${describe("lmm manages this mod's files again; files the other program replaced are kept as yours (lmm mod set-managed --unset).")}
           type="button"
           class="button"
           data-action="manage-with-lmm"

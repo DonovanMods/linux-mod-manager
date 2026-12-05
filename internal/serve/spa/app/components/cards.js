@@ -194,7 +194,14 @@ export function AttentionCards({
     ? Math.max(0, finish.left - (drift?.unresolved ?? 0))
     : finish.left;
   const notInstalled = Math.max(0, listedNotInstalled - todosCounted);
-  const notListed = mods ? notListedCount(state, mods) : 0;
+  // Issue 686: for the active profile with drift, core's own count - the
+  // one its unlisted_names are the first of - so the card's number and the
+  // names beside it never disagree. The subtraction stays for any other.
+  const notListed = drift
+    ? (drift.unlisted ?? 0)
+    : mods
+      ? notListedCount(state, mods)
+      : 0;
   const driftTotal = drift
     ? Math.max(0, driftCount(drift) - (listedNotInstalled - notInstalled))
     : 0;
@@ -1695,7 +1702,7 @@ export function verifyCoverage(result) {
  * INSTALLED mod (GET /api/v1/mods). Planning the mutation would answer it
  * exactly, but a plan is a mutation-shaped round trip with a server-side
  * handle and a TTL, and Mission Control renders on every hydrate - so the
- * card is derived, and the PLAN behind "Apply profile…" is what tells the
+ * card is derived, and the PLAN behind "Apply to game…" is what tells the
  * precise truth.
  *
  * The one case the subtraction understates: core.ListMods also lists a mod
@@ -1847,7 +1854,13 @@ export function nameList(names, count) {
  * ways exactly here, and a button's description is only seen once it is
  * hovered or focused. One sentence per drift the card shows, with the
  * direction of each command spelled out. */
-function ProfileChoices({ notInstalled, notListed, versions, offerApply }) {
+function ProfileChoices({
+  notInstalled,
+  notListed,
+  versionCount,
+  versions,
+  offerApply,
+}) {
   const apply = html`<strong>${APPLY_LABEL}</strong>`;
   const sync = html`<strong>${SYNC_LABEL}</strong>`;
   const them = (n) => (n === 1 ? "it" : "them");
@@ -1865,9 +1878,14 @@ function ProfileChoices({ notInstalled, notListed, versions, offerApply }) {
         : html`${sync}${` adds ${them(notListed)} to the profile.`}`,
     );
   }
-  if (versions) {
+  if (versions && offerApply) {
+    // The mods are named in their own row above; this says what Apply
+    // does about them - "also" when the line above already spoke of
+    // other mods as "them".
     lines.push(
-      html`${`At another version than the profile names: ${versions}. `}${apply}${" reinstalls the profile's versions."}`,
+      lines.length > 0
+        ? html`${apply}${` also reinstalls the ${versionCount === 1 ? "mod" : "mods"} at another version, at the ${versionCount === 1 ? "version" : "versions"} the profile names.`}`
+        : html`${apply}${` reinstalls ${them(versionCount)} at the ${versionCount === 1 ? "version" : "versions"} the profile names.`}`,
     );
   }
   if (lines.length === 0 && offerApply) {
@@ -1923,8 +1941,15 @@ function ProfileCard({
   // the not-listed one. Mods the profile switches off are named either way.
   const driftSkip = ["not_installed"];
   if (notInstalled === 0 && notListed > 0) driftSkip.push("unlisted");
+  // Issue 686: mods at another version get a sentence of their own, with
+  // their names, rather than a count in the drift row as well.
+  const versionCount = drift?.version ?? 0;
+  const versions = nameList(drift?.version_names, versionCount);
+  if (versions) driftSkip.push("version");
+  const versionSentence = versions
+    ? `${versionCount} mod${versionCount === 1 ? "" : "s"} ${versionCount === 1 ? "is" : "are"} at another version than the profile names: ${versions}`
+    : "";
   const driftLine = drift ? driftSummary(drift, driftSkip) : "";
-  const versions = nameList(drift?.version_names, drift?.version ?? 0);
   // Apply is offered on what the apply plan would do: for the active
   // profile, its drift; for another, the listed mods it lacks (whose plan
   // then says the profile must be switched to first). Issue 660: both
@@ -1971,6 +1996,12 @@ function ProfileCard({
           </li>`
         }
         ${
+          versionSentence &&
+          html`<li class="card__row" data-testid="profile-versions">
+            <span class="card__row-name">${versionSentence}</span>
+          </li>`
+        }
+        ${
           driftLine &&
           html`<li class="card__row" data-testid="profile-drift">
             <span class="card__row-name">${DRIFT_HEADER + driftLine}</span>
@@ -1995,6 +2026,7 @@ function ProfileCard({
       <${ProfileChoices}
         notInstalled=${notInstalled}
         notListed=${notListed}
+        versionCount=${versionCount}
         versions=${versions}
         offerApply=${offerApply}
       />
@@ -2083,9 +2115,9 @@ function CardError({ message, detail, onRetry }) {
 }
 
 function ConflictsCard({ state, rows, error, onRetry, actions }) {
-  // Demo item 9 (unit 6 gate review): "Resolve…" used to always land the
-  // reorder modal at the top of the list, same as the library's own plain
-  // "Reorder…" - on a long profile the owner had to hunt for the two mods
+  // Demo item 9 (unit 6 gate review): "Choose winner…" ("Resolve…" until
+  // issue 686) used to always land the reorder modal at the top of the
+  // list, same as the library's own plain "Reorder…" - on a long profile the owner had to hunt for the two mods
   // they just clicked about. c.owner is the file's CURRENT deployed
   // provider (this row's own label lists it first, "owner ↔ also_in"),
   // which is what "Reorder here" already scrolls to for a single mod's own

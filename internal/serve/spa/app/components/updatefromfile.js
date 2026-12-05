@@ -19,7 +19,7 @@
 // Plan/Apply pipeline every mutation here travels.
 
 import { html } from "../render.js";
-import { describe } from "../describe.js";
+import { refusal } from "../describe.js";
 
 /** updateFromFileInputID is the one input's id, for main.js to open. */
 export const updateFromFileInputID = "update-from-file-input";
@@ -60,10 +60,9 @@ export function FromFileInput({ actions }) {
  * row-menu item instead of a button. The button's accessible name carries
  * the mod ("Update from file…: Name", beginning with the visible text as
  * WCAG 2.5.3 requires): two of them side by side in a batch readout (issue
- * 533) are told apart by it, while the visible label stays short. A locked mod's control is disabled - an
- * update of it is refused - with the reason in `title` and, for a keyboard
- * user who cannot reach a disabled control's title, wherever the surface
- * already says the mod is locked.
+ * 533) are told apart by it, while the visible label stays short. A locked mod's control is refused
+ * - aria-disabled, still focusable (issue 686) - with the reason as its
+ * description, which a keyboard or screen-reader user reaches too.
  */
 export function UpdateFromFileButton({
   mod,
@@ -77,18 +76,17 @@ export function UpdateFromFileButton({
     onOpen?.();
     actions.updateFromFile(mod, origin);
   };
-  const description = locked
-    ? "Unlock this mod to update it."
-    : "Updates this mod from an archive you downloaded yourself, for a source that refuses lmm's downloads (lmm update --from-file).";
   const label = mod?.name ? `${updateFromFileLabel}: ${mod.name}` : undefined;
   return menu
     ? html`<button
         type="button"
         class="menu-item row-menu__item"
         data-action="update-from-file"
-        disabled=${locked}
-        ...${describe(description)}
-        onClick=${open}
+        ...${refusal(
+          locked && "Unlock this mod to update it.",
+          "Updates this mod from an archive you downloaded yourself, for a source that refuses lmm's downloads (lmm update --from-file).",
+        )}
+        onClick=${locked ? undefined : open}
       >
         ${updateFromFileLabel}
       </button>`
@@ -97,9 +95,11 @@ export function UpdateFromFileButton({
         class="button"
         data-action="update-from-file"
         aria-label=${label}
-        disabled=${locked}
-        ...${describe(description)}
-        onClick=${open}
+        ...${refusal(
+          locked && "Unlock this mod to update it.",
+          "Updates this mod from an archive you downloaded yourself, for a source that refuses lmm's downloads (lmm update --from-file).",
+        )}
+        onClick=${locked ? undefined : open}
       >
         ${updateFromFileLabel}
       </button>`;

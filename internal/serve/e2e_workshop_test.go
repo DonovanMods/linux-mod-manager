@@ -600,7 +600,7 @@ func TestE2E_Workshop_BatchUpdateExcludesTheExternalRow(t *testing.T) {
 		chromedp.WaitVisible(`.library__table`, chromedp.ByQuery),
 		chromedp.Evaluate(selectRowJS("Sample Workshop Item"), nil),
 		chromedp.WaitVisible(`.batch-bar`, chromedp.ByQuery),
-		chromedp.Evaluate(`document.querySelector('[data-action="batch-update"]').disabled`, &externalOnlyDisabled),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="batch-update"]'))`, &externalOnlyDisabled),
 		chromedp.Evaluate(selectRowJS("Managed Mod"), nil),
 		clickWhenSettled(`[data-action="batch-update"]`),
 		chromedp.WaitVisible(`.modal[data-kind="updates"] .plan`, chromedp.ByQuery),
@@ -884,8 +884,8 @@ func TestE2E_Workshop_TheEnabledCheckboxIsDisabledOnAnExternalRow(t *testing.T) 
 		return true;
 	})()`
 	const batchStateJS = `({
-		enable: document.querySelector('[data-action="batch-enable"]').disabled,
-		disable: document.querySelector('[data-action="batch-disable"]').disabled,
+		enable: ((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="batch-enable"]')),
+		disable: ((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="batch-disable"]')),
 	})`
 
 	f.runInBrowser(t,

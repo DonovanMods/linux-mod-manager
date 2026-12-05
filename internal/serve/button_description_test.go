@@ -33,8 +33,9 @@ import (
 
 // describedButtonFiles are the components whose every action button is
 // described: the attention cards, the library (toolbar, row menu, batch
-// bar) and its Add mods menu, the top bar and its Play, and the plan and
-// confirm dialogs.
+// bar) and its Add mods menu, the top bar and its Play, the plan and
+// confirm dialogs, the mod panel, search results' Install, the profiles
+// list, the reorder modal and the FOMOD wizard.
 var describedButtonFiles = []string{
 	"components/cards.js",
 	"components/library.js",
@@ -43,6 +44,11 @@ var describedButtonFiles = []string{
 	"components/playbutton.js",
 	"components/confirmplan.js",
 	"components/plan_*.js",
+	"components/modpanel.js",
+	"components/searchresults.js",
+	"components/profilesmodal.js",
+	"components/reordermodal.js",
+	"components/fomodwizard.js",
 }
 
 // describedButtonAllowList is every button label in those files that says
@@ -50,16 +56,22 @@ var describedButtonFiles = []string{
 // between the tag and its </button>, whitespace collapsed; an entry needs
 // a reason a reviewer accepts.
 var describedButtonAllowList = map[string]string{
-	"Cancel":      "closes the dialog and changes nothing",
-	"Close":       "closes the dialog",
-	"Retry":       "re-reads the card that failed to load, beside the error it retries",
-	"Select all":  "ticks every row of the list it heads",
-	"Select none": "clears every tick of the list it heads",
-	"✕":           "the omnibar's clear: its aria-label is \"Clear search\"",
-	"${g.name}":   "a game picker's item: picking a game shows it",
-	"${p.name}":   "a profile picker's item: picking a profile shows it",
-	"${row.name}": "a library row's name: it opens that mod's details, as every name link does",
-	"${p.text}":   "a plan's count link: it scrolls to the section it counts",
+	"Cancel":                     "closes the dialog and changes nothing",
+	"Close":                      "closes the dialog",
+	"Retry":                      "re-reads the card that failed to load, beside the error it retries",
+	"Select all":                 "ticks every row of the list it heads",
+	"Select none":                "clears every tick of the list it heads",
+	"✕":                          "the omnibar's clear: its aria-label is \"Clear search\"",
+	"${g.name}":                  "a game picker's item: picking a game shows it",
+	"${p.name}":                  "a profile picker's item: picking a profile shows it",
+	"${row.name}":                "a library row's name: it opens that mod's details, as every name link does",
+	"${p.text}":                  "a plan's count link: it scrolls to the section it counts",
+	"×":                          "a slide-over's close: its aria-label is \"Close\"",
+	"<${Arrow} dir=\"left\" />":  "the mod panel's previous-mod step: its aria-label is \"Previous mod\"",
+	"<${Arrow} dir=\"right\" />": "the mod panel's next-mod step: its aria-label is \"Next mod\"",
+	"${hit.name}":                "a search result's name: it opens that mod's details, as every name link does",
+	"${label}":                   "a reorder-modal tab (role=tab): it shows the list it names",
+	"Back":                       "the installer wizard's previous page",
 }
 
 // buttonLabels pairs every <button opening tag in src with its label.
@@ -91,8 +103,9 @@ type describedButton struct {
 	label string
 }
 
-// describeCall matches a spread of describe(...) in a tag.
-var describeCall = regexp.MustCompile(`\.\.\.\$\{\s*describe\(`)
+// describeCall matches a spread of describe(...), or of refusal(...) - a
+// refusable button's describe() - in a tag.
+var describeCall = regexp.MustCompile(`\.\.\.\$\{\s*(describe|refusal)\(`)
 
 // describedViolations is TestActionButtonsAreDescribed's check over one
 // module's source.

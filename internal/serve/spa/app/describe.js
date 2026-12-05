@@ -26,11 +26,16 @@
 // ever removed (a button the render loop redraws names the same one).
 //
 // It is the only way a button explains itself: button_description_test.go
-// fails on a button in the covered components that does not spread it, and
-// on a title attribute on any button.
+// fails on a button in the covered components that spreads neither it nor
+// refusal() below, and on a title attribute on any button.
 
 let host = null;
 const ids = new Map();
+// next is the number the next id takes. It only ever grows - even when a
+// replaced host starts its texts afresh - so an id once given to one text
+// never names another, and a button still pointing at an old one names
+// nothing rather than the wrong words.
+let next = 1;
 
 /** descriptionHost is the hidden container the described-by elements live
  * in, made on first use. */
@@ -52,7 +57,7 @@ function descriptionID(text) {
   const parent = descriptionHost();
   let id = ids.get(text);
   if (!id) {
-    id = `description-${ids.size + 1}`;
+    id = `description-${next++}`;
     const el = document.createElement("span");
     el.id = id;
     el.textContent = text;
@@ -76,4 +81,19 @@ export function describe(text, also) {
     "aria-describedby": also ? `${also} ${id}` : id,
     "data-tooltip": text,
   };
+}
+
+/**
+ * refusal is describe() for a button that may be refused (issue 686): with
+ * a reason, the button is aria-disabled rather than disabled - so it stays
+ * focusable and a keyboard or screen-reader user reaches the reason, which
+ * describes it - and its caller drops its onClick; without one, it is
+ * described by what it does. Plain `disabled` stays right where the
+ * description says only what the button does (a job running, nothing
+ * selected yet), since then there is no reason to reach.
+ */
+export function refusal(reason, description) {
+  return reason
+    ? { "aria-disabled": "true", ...describe(reason) }
+    : describe(description);
 }

@@ -26,7 +26,10 @@
 // Events are delegated from the document, so a trigger the render loop
 // replaces needs nothing re-attached. Anything that acts on the trigger
 // (click) or moves it (resize, and a scroll under a hovered one) hides the
-// tooltip rather than leaving it pointing at the wrong place.
+// tooltip rather than leaving it pointing at the wrong place. The pointer
+// may move from the trigger onto the tooltip and stay there (WCAG 1.4.13,
+// issue 686): its box, and a band the width of the gap around it, keep it
+// up, so a long description can be read where it is.
 //
 // A tooltip keyboard focus raised belongs to the focus, not the pointer
 // (issue 572). Focusing a control the page has to scroll to - a narrow
@@ -127,12 +130,18 @@ export function installTooltips() {
 
   const offs = [
     on("mouseover", (event) => {
+      // Issue 686 (WCAG 1.4.13, hoverable): the pointer may move onto the
+      // tooltip itself - to read a long one - without taking it down.
+      if (tip?.contains(event.target)) return;
       const anchor = owner(event.target);
       if (anchor) show(anchor, "pointer");
       else if (via === "pointer") hide();
     }),
     on("mouseout", (event) => {
-      if (via === "pointer" && !trigger.contains(event.relatedTarget)) hide();
+      const to = event.relatedTarget;
+      if (via === "pointer" && !trigger.contains(to) && !tip?.contains(to)) {
+        hide();
+      }
     }),
     on("focusin", (event) => {
       const anchor = owner(event.target);
@@ -141,9 +150,19 @@ export function installTooltips() {
       if (anchor?.matches(":focus-visible")) show(anchor, "focus");
     }),
     on("focusout", () => hide()),
-    on("keydown", (event) => {
-      if (event.key === "Escape" && trigger) hide();
-    }),
+    // Capture phase (issue 686): Escape on a visible tooltip dismisses the
+    // tooltip and nothing else - stopped here, it never reaches the modal
+    // or the menu underneath that closes on Escape (modal.js, library.js's
+    // row menu, dismiss.js). The next Escape is theirs.
+    on(
+      "keydown",
+      (event) => {
+        if (event.key !== "Escape" || !trigger) return;
+        hide();
+        event.stopPropagation();
+      },
+      true,
+    ),
     on("click", () => hide()),
     on("scroll", onScroll, true),
   ];

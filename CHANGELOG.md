@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `version_names` (the first three of each). The one-line help of `lmm
 profile apply`, `sync`, `switch` and `import` now says which way each
   goes.
+  A button refused for a reason (Update all with nothing to update, a
+  locked mod's Re-link, Roll back or Update from file) stays reachable
+  with Tab and says why, and the first Escape on a description only
+  hides it - a dialog or menu under it stays open. A listed mod no profile
+  has is named from the newest snapshot that recorded it.
 - **Files replaced outside lmm are one finding per mod, and `lmm mod
 restore` takes them back (#683).** When another program (an addon's own
   updater, say) replaced 756 of a mod's deployed links, `lmm verify`

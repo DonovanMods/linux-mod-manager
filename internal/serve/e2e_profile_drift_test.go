@@ -50,9 +50,9 @@ func TestE2E_ProfileCard_OffersApplyForAHandEditedVersion(t *testing.T) {
 	f.runInBrowser(t,
 		chromedp.Navigate(f.HomePath()),
 		chromedp.WaitVisible(`.mission-control[data-hydrated="true"]`, chromedp.ByQuery),
-		pollUntil(`document.querySelector('.card--profile [data-testid="profile-drift"]') !== null`),
+		pollUntil(`document.querySelector('.card--profile [data-testid="profile-versions"]') !== null`),
 		textContent(`.card--profile .card__title`, &title),
-		textContent(`.card--profile [data-testid="profile-drift"]`, &row),
+		textContent(`.card--profile [data-testid="profile-versions"]`, &row),
 		clickWhenSettled(`[data-action="apply-profile"]`),
 		chromedp.WaitVisible(`.modal[data-kind="profile_apply"] .plan`, chromedp.ByQuery),
 		textContent(`.modal[data-kind="profile_apply"]`, &planText),
@@ -62,7 +62,8 @@ func TestE2E_ProfileCard_OffersApplyForAHandEditedVersion(t *testing.T) {
 		waitGone(`.card--profile`),
 	)
 	assert.Contains(t, title, "Profile (1)")
-	assert.Equal(t, "Differs from what is installed: 1 mod at another version", row)
+	// #686: the mod at another version is named, in one sentence.
+	assert.Equal(t, "1 mod is at another version than the profile names: Better Boots", row)
 	assert.Contains(t, planText, "Better Boots")
 
 	got, err = os.ReadFile(deployed)

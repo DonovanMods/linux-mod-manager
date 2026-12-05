@@ -30,7 +30,7 @@ export function driftCauses(drift) {
   if (drift.still_deployed > 0) {
     causes.push({
       key: "still-deployed",
-      text: `${countOf(drift.still_deployed, "disabled mod")} ${drift.still_deployed === 1 ? "is" : "are"} still deployed. A deploy leaves ${drift.still_deployed === 1 ? "it" : "them"} in place: Apply profile… on the Profile card takes ${drift.still_deployed === 1 ? "it" : "them"} down.`,
+      text: `${countOf(drift.still_deployed, "disabled mod")} ${drift.still_deployed === 1 ? "is" : "are"} still deployed. A deploy leaves ${drift.still_deployed === 1 ? "it" : "them"} in place: Apply to game… on the Profile card takes ${drift.still_deployed === 1 ? "it" : "them"} down.`,
     });
   }
   if (drift.mod_path_error) {

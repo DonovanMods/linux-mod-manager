@@ -164,10 +164,8 @@ func TestE2E_ProfileCard_ExplainsEachDrift(t *testing.T) {
 					profile_drift: { profile: "default", ...drift },
 				};
 				render(h(AttentionCards, { state, actions: { openPlan() {} }, mods: { mods } }), mount);
-				const out = [
-					mount.querySelector('[data-testid="profile-sentence"]')?.textContent.trim() ?? "",
-					mount.querySelector('[data-testid="profile-choices"]')?.textContent.trim() ?? "",
-				];
+				const text = (id) => mount.querySelector('[data-testid="' + id + '"]')?.textContent.trim() ?? "";
+				const out = [text("profile-sentence"), text("profile-versions"), text("profile-drift"), text("profile-choices")];
 				mount.remove();
 				return out;
 			};
@@ -185,12 +183,136 @@ func TestE2E_ProfileCard_ExplainsEachDrift(t *testing.T) {
 	)
 	assert.Equal(t, []string{
 		"1 installed mod is not in this profile's load order: Extra Mod",
+		"",
+		"",
 		"Apply to game disables it; Update from game adds it to the profile instead.",
 	}, got.Unlisted)
+	// One sentence names the mods at another version - the drift row does
+	// not count them a second time - and the choice says what Apply does.
 	assert.Equal(t, []string{
 		"",
-		"At another version than the profile names: A, B, C and 1 more. Apply to game reinstalls the profile's versions.",
+		"4 mods are at another version than the profile names: A, B, C and 1 more",
+		"",
+		"Apply to game reinstalls them at the versions the profile names.",
 	}, got.Version)
 	assert.Equal(t, []string{"A", "A and B", "A, B and C", "A, B, C and 2 more", "", "A"}, got.Names)
+	assertNoUncaughtErrors(t, f.BrowserErrors())
+}
+
+// TestE2E_ButtonDescription_EscapeInADialogDismissesOnlyTheDescription
+// (#686 review): Escape on a focused Confirm's description takes down the
+// description and leaves the plan open; the next Escape closes the plan.
+func TestE2E_ButtonDescription_EscapeInADialogDismissesOnlyTheDescription(t *testing.T) {
+	f := newE2EFixture(t)
+	const confirm = `.modal [data-action="confirm"]`
+	var shown tooltipState
+	var openAfterFirst, focusedAfterFirst, openAfterSecond bool
+	f.runInBrowser(t,
+		chromedp.EmulateViewport(1280, 800),
+		chromedp.Navigate(f.HomePath()),
+		chromedp.WaitVisible(`.mission-control[data-hydrated="true"]`, chromedp.ByQuery),
+		clickWhenSettled(`[data-action="deploy"]`),
+		chromedp.WaitVisible(`.modal[data-kind="deploy"] .plan`, chromedp.ByQuery),
+		pollUntil(`!document.querySelector(`+"`"+confirm+"`"+`).disabled`),
+		focusByKeyboard(confirm),
+		pollUntil(`document.querySelector(".tooltip")?.dataset.visible === "true"`),
+		chromedp.Evaluate(tooltipStateJS, &shown),
+		chromedp.KeyEvent(kb.Escape),
+		pollUntil(`document.querySelector(".tooltip")?.dataset.visible !== "true"`),
+		settleEffects(),
+		chromedp.Evaluate(`document.querySelector(".modal") !== null`, &openAfterFirst),
+		chromedp.Evaluate(`document.activeElement === document.querySelector(`+"`"+confirm+"`"+`)`, &focusedAfterFirst),
+		chromedp.KeyEvent(kb.Escape),
+		waitGone(`.modal`),
+		chromedp.Evaluate(`document.querySelector(".modal") !== null`, &openAfterSecond),
+	)
+	assertTooltipShows(t, "confirm", "Puts this profile's enabled mods into the game folder, as listed above (lmm deploy).", shown)
+	assert.True(t, openAfterFirst, "the first Escape dismisses the description, not the plan")
+	assert.True(t, focusedAfterFirst, "and focus stays on Confirm")
+	assert.False(t, openAfterSecond, "the second Escape is the plan's")
+	assertNoUncaughtErrors(t, f.BrowserErrors())
+}
+
+// TestE2E_ButtonDescription_StaysUpWhileThePointerIsOnIt (#686 review,
+// WCAG 1.4.13 hoverable): the pointer can move from the button onto its
+// description - across the gap between them - and the description stays.
+func TestE2E_ButtonDescription_StaysUpWhileThePointerIsOnIt(t *testing.T) {
+	f := newE2EFixture(t)
+	var onTip, away tooltipState
+	f.runInBrowser(t,
+		chromedp.EmulateViewport(1280, 800),
+		chromedp.Navigate(f.HomePath()),
+		chromedp.WaitVisible(`.mission-control[data-hydrated="true"]`, chromedp.ByQuery),
+		pointerTo(`[data-action="deploy"]`),
+		pollUntil(`document.querySelector(".tooltip")?.dataset.visible === "true"`),
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			var p struct{ X, Gap, Mid float64 }
+			if err := chromedp.Evaluate(`(() => {
+				const b = document.querySelector('[data-action="deploy"]').getBoundingClientRect();
+				const t = document.querySelector(".tooltip").getBoundingClientRect();
+				const below = t.top >= b.bottom;
+				return {
+					X: t.left + t.width / 2,
+					Gap: below ? (b.bottom + t.top) / 2 : (t.bottom + b.top) / 2,
+					Mid: t.top + t.height / 2,
+				};
+			})()`, &p).Do(ctx); err != nil {
+				return err
+			}
+			// Down through the gap, then onto the description.
+			for _, y := range []float64{p.Gap, p.Mid} {
+				if err := input.DispatchMouseEvent(input.MouseMoved, p.X, y).Do(ctx); err != nil {
+					return err
+				}
+			}
+			return nil
+		}),
+		settleEffects(),
+		chromedp.Evaluate(tooltipStateJS, &onTip),
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			return input.DispatchMouseEvent(input.MouseMoved, 1, 790).Do(ctx)
+		}),
+		pollUntil(`document.querySelector(".tooltip")?.dataset.visible !== "true"`),
+		chromedp.Evaluate(tooltipStateJS, &away),
+	)
+	assertTooltipShows(t, "pointer on the description", deployDescription, onTip)
+	assert.False(t, away.Visible, "leaving both takes it down")
+	assertNoUncaughtErrors(t, f.BrowserErrors())
+}
+
+// TestE2E_RefusedButton_IsFocusableAndSaysWhy (#686 review): a button
+// refused for a reason - Update all with nothing to update - is
+// aria-disabled, not disabled, so the keyboard reaches it and its
+// description says why; a click does nothing.
+func TestE2E_RefusedButton_IsFocusableAndSaysWhy(t *testing.T) {
+	f := newE2EFixtureWithDrillInMods(t)
+	const updateAll = `.library__toolbar [data-action="update-all"]`
+	var state struct {
+		Aria     string `json:"aria"`
+		Disabled bool   `json:"disabled"`
+	}
+	var shown tooltipState
+	var ax e2eAXNode
+	var focused, modal bool
+	f.runInBrowser(t,
+		chromedp.EmulateViewport(1280, 800),
+		chromedp.Navigate(f.HomePath()),
+		chromedp.WaitVisible(`.library__table`, chromedp.ByQuery),
+		chromedp.Evaluate(`(() => { const b = document.querySelector(`+"`"+updateAll+"`"+`); return { aria: b.getAttribute("aria-disabled") ?? "", disabled: b.disabled }; })()`, &state),
+		focusByKeyboard(updateAll),
+		pollUntil(`document.querySelector(".tooltip")?.dataset.visible === "true"`),
+		chromedp.Evaluate(tooltipStateJS, &shown),
+		chromedp.Evaluate(`document.activeElement === document.querySelector(`+"`"+updateAll+"`"+`)`, &focused),
+		accessibleNodeOf(updateAll, &ax),
+		chromedp.Evaluate(`document.querySelector(`+"`"+updateAll+"`"+`).click()`, nil),
+		settleEffects(),
+		chromedp.Evaluate(`document.querySelector(".modal") !== null`, &modal),
+	)
+	assert.Equal(t, "true", state.Aria)
+	assert.False(t, state.Disabled, "refused, not disabled: the keyboard can reach it")
+	assert.True(t, focused)
+	assertTooltipShows(t, "refused", "No mod in this profile has an update lmm can apply.", shown)
+	assert.Equal(t, "No mod in this profile has an update lmm can apply.", ax.Description)
+	assert.False(t, modal, "a click on a refused button opens nothing")
 	assertNoUncaughtErrors(t, f.BrowserErrors())
 }

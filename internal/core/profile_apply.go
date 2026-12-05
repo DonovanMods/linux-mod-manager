@@ -607,6 +607,7 @@ func (s *Service) diffProfileApply(ctx context.Context, pm *ProfileManager, game
 	// with no row here - the common apply has nothing to look up.
 	var externalElsewhere map[string]domain.InstalledMod
 	var elsewhere map[string][]domain.InstalledMod
+	var snapshotNames map[string]string
 	for _, ref := range profile.Mods {
 		key := domain.ModKey(ref.SourceID, ref.ModID)
 		if seen[key] {
@@ -639,6 +640,18 @@ func (s *Service) diffProfileApply(ctx context.Context, pm *ProfileManager, game
 			name := ref.ModID
 			if rows := elsewhere[key]; len(rows) > 0 {
 				name = rowName(&rows[0])
+			} else {
+				// No profile has it: a snapshot that recorded it, else
+				// its id (drift_names.go).
+				if snapshotNames == nil {
+					snapshotNames = s.snapshotModNames(game.ID)
+					if snapshotNames == nil {
+						snapshotNames = map[string]string{}
+					}
+				}
+				if recorded := snapshotNames[key]; recorded != "" {
+					name = recorded
+				}
 			}
 			addName(&drift.NotInstalledNames, name)
 		}

@@ -95,7 +95,7 @@ func TestE2E_UpdateControlsAreVisibleWithoutASelection(t *testing.T) {
 		chromedp.Evaluate(`({
 			check: document.querySelector('.library__toolbar [data-action="check-updates"]').textContent.trim(),
 			all: document.querySelector('.library__toolbar [data-action="update-all"]').textContent.trim(),
-			disabled: document.querySelector('.library__toolbar [data-action="update-all"]').disabled,
+			disabled: ((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('.library__toolbar [data-action="update-all"]')),
 		})`, &header),
 	)
 

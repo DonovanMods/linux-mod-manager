@@ -288,3 +288,37 @@ func TestProfileDrift_NamesTheModsItCounts(t *testing.T) {
 	assert.Equal(t, []string{"Extra Mod"}, drift.UnlistedNames)
 	assert.Equal(t, []string{"Old Version"}, drift.VersionNames)
 }
+
+// TestProfileDrift_NamesAModNoProfileHasFromASnapshot (#686 review): a
+// listed mod no profile has a row for - uninstalled since, or hand-added -
+// is named from the newest snapshot that recorded it, a local document,
+// before falling back to its id; no source is asked.
+func TestProfileDrift_NamesAModNoProfileHasFromASnapshot(t *testing.T) {
+	svc, game := newDefaultProfileService(t)
+	ctx := context.Background()
+	pm := svc.NewProfileManager()
+	svc.RegisterSource(offlineSource{mockSource: newMockSource("src"), t: t})
+
+	dir := filepath.Join(svc.DataDirForTest(), "snapshots", game.ID)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "before.json"), []byte(`{
+		"name": "before", "game_id": "g1", "profile": "default",
+		"installed": [{"id": "12345", "source_id": "src", "name": "TradeSkillMaster", "version": "1.0"}],
+		"deployed_files": [], "originals": []
+	}`), 0o644))
+	// A file that is no snapshot is passed over, not an error.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.json"), []byte(`{`), 0o644))
+
+	for _, id := range []string{"12345", "67890"} {
+		require.NoError(t, pm.AddMod(ctx, game.ID, "default", domain.ModReference{SourceID: "src", ModID: id, Version: "1.0"}))
+	}
+
+	drift := gameDrift(t, svc, game)
+	require.NotNil(t, drift)
+	assert.Equal(t, []string{"TradeSkillMaster", "67890"}, drift.NotInstalledNames,
+		"the snapshot names the mod it recorded; the other keeps its id")
+
+	// Read again, the answer is the same (the snapshot's names are kept
+	// until its file changes).
+	assert.Equal(t, []string{"TradeSkillMaster", "67890"}, gameDrift(t, svc, game).NotInstalledNames)
+}
