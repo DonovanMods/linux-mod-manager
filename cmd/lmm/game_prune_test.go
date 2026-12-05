@@ -13,6 +13,7 @@ import (
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/db"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -139,4 +140,70 @@ func TestGameList_PointsAtTheUnknownGames(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, stderr, "lmm holds records for 1 game id games.yaml does not list (1)")
 	assert.Contains(t, stderr, "lmm game prune --dry-run")
+}
+
+// seedGamePruneRecords writes deploy and held records under the owner's
+// game id "1" straight into the database, as an older lmm left them (#688).
+func seedGamePruneRecords(t *testing.T, held []domain.DeployPath, heldAt string, deployed ...db.DeployedFileRecord) {
+	t.Helper()
+	ctx := context.Background()
+	raw, err := db.New(filepath.Join(dataDir, "lmm.db"))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, raw.Close()) }()
+	if len(held) > 0 {
+		_, err = raw.SaveManagedElsewhereMod(ctx, &domain.InstalledMod{
+			Mod:         domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", GameID: "1"},
+			ProfileName: "EllesmereUI+", Enabled: true, ManagedElsewhere: true, ManagedBy: "WowUp",
+		}, heldAt, held)
+		require.NoError(t, err)
+	}
+	for _, rec := range deployed {
+		require.NoError(t, raw.RecordDeployedFile(ctx, rec))
+	}
+}
+
+// TestGamePrune_HeldRecordsArePruned is #688 on the owner's machine:
+// TradeSkillMaster's files, held for another program under the AddOns
+// folder (which exists), no longer keep game 1. The dry run counts them as
+// held, the prune forgets them, and the files stay.
+func TestGamePrune_HeldRecordsArePruned(t *testing.T) {
+	svc, game := setupGamePruneTest(t)
+	toc := filepath.Join(game.ModPath, "TradeSkillMaster", "TradeSkillMaster.toc")
+	require.NoError(t, os.MkdirAll(filepath.Dir(toc), 0o755))
+	require.NoError(t, os.WriteFile(toc, []byte("## Title: TSM"), 0o644))
+	seedGamePruneRecords(t, []domain.DeployPath{
+		domain.ModPathFile("TradeSkillMaster/TradeSkillMaster.toc"), domain.ModPathFile("TradeSkillMaster/Core.lua"),
+	}, game.ModPath)
+
+	gamePruneDryRun = true
+	out, stderr, err := captureStdoutAndStderr(t, func() error { return doGamePrune(context.Background(), svc, nil) })
+	require.NoError(t, err)
+	assert.NotContains(t, stderr, "kept")
+	assert.Contains(t, out, "2 held records of another program's files (they stay on disk)")
+	assert.NotContains(t, out, "deploy record")
+
+	gamePruneDryRun = false
+	out = captureStdout(t, func() error { return doGamePrune(context.Background(), svc, nil) })
+	assert.Contains(t, out, "✓ Removed lmm's records of 1 (2 installed mods).")
+	assert.Zero(t, strayRowsLeft(t, svc))
+	assert.FileExists(t, toc, "a prune never touches a held file")
+}
+
+// TestGamePrune_KeptForDeployedFilesSaysWhichAndWhatToDo (#688): files lmm
+// deployed, still under a folder that exists, keep the game; the warning
+// counts them, names them, gives a remedy, and says the id looks like a
+// source's.
+func TestGamePrune_KeptForDeployedFilesSaysWhichAndWhatToDo(t *testing.T) {
+	svc, _ := setupGamePruneTest(t)
+	addons := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(addons, "a.lua"), []byte("x"), 0o644))
+	seedGamePruneRecords(t, []domain.DeployPath{domain.ModPathFile("TSM/b.lua")}, addons, db.DeployedFileRecord{
+		GameID: "1", Profile: "EllesmereUI+", Path: domain.ModPathFile("a.lua"), SourceID: "curseforge", ModID: "1815567", ModPath: addons,
+	})
+
+	gamePruneDryRun = true
+	_, stderr, err := captureStdoutAndStderr(t, func() error { return doGamePrune(context.Background(), svc, nil) })
+	require.NoError(t, err)
+	assert.Contains(t, stderr, "Warning: kept lmm's records of 1: 1 file lmm deployed is still in "+addons+" (a.lua), and no game in games.yaml records it: add the game back to games.yaml and run `lmm purge`, or delete that file, then prune again (game id 1 looks like a source's game id")
+	assert.Equal(t, 2, strayRowsLeft(t, svc))
 }

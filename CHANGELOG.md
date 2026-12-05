@@ -39,10 +39,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   touches a file - the game's snapshots and any cache folder for its id
   stay where they are - and it keeps a game's records,
   saying why, when its profiles are still in the config directory or files
-  lmm deployed are recorded under a folder that still exists or that lmm
-  can't place without the game. In the web UI, Setup > Games lists them
+  lmm deployed are still on disk or are recorded where lmm can't place
+  them without the game. In the web UI, Setup > Games lists them
   under **Unknown games**, with **Remove records…** opening the same
   preview.
+- **`lmm game prune` no longer keeps a game id for records of another
+  program's files, and says what to do when it keeps one (#688).** Held
+  records (the files of a mod another program manages, such as an addon
+  WowUp keeps) are no longer counted as files lmm deployed, so an old
+  adopt's records under CurseForge's `1` are removed even though the
+  AddOns folder still exists; the records go with their mod and the files
+  stay. A game is kept only for a file lmm itself deployed that is still
+  on disk and that no configured game records too. The reason counts
+  those files and names a few, says to add the game back and run
+  `lmm purge` or delete them, and says when the id looks like a site's
+  own game id (all digits, or a configured game's id on a source). The
+  `--dry-run` list and its JSON (`held_records`, beside
+  `deploy_records`, which now counts lmm's own records only) show held
+  records apart, and Setup > Games' **Unknown games** says the same.
 
 - **Every action button says what it does, and the Profile card says which
   way each of its buttons goes (#686).** Hover over a button, or move to it

@@ -45,9 +45,9 @@ func TestForgetGame_DeletesEveryRowOfTheGameAndNoOther(t *testing.T) {
 	seedGameRows(t, database, "1", "/gone/AddOns")
 	seedGameRows(t, database, "wow", "/games/wow/AddOns")
 
-	records, err := database.GameDeployRecords(ctx, "1")
+	files, err := database.GameDeployedFiles(ctx, "1")
 	require.NoError(t, err)
-	assert.Equal(t, []db.GameDeployRecord{{Root: "mod_path", ModPath: "/gone/AddOns", Rows: 1}}, records)
+	assert.Equal(t, []db.GameDeployedFile{{Root: "mod_path", ModPath: "/gone/AddOns", Path: "TSM/a.lua", Rows: 1, OtherGames: []string{}}}, files)
 
 	mods, err := database.ForgetGame(ctx, "1")
 	require.NoError(t, err)
@@ -59,4 +59,43 @@ func TestForgetGame_DeletesEveryRowOfTheGameAndNoOther(t *testing.T) {
 	ids, err := database.InstalledGameIDs(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"wow"}, ids)
+}
+
+// TestGameDeployedFiles_HeldRecordsAreApart (#688): a game's deploy
+// records are its deployed_files rows only, one entry per file however
+// many profiles recorded it, naming every other game that records the same
+// file; managed_elsewhere_files rows - another program's files - are
+// counted apart.
+func TestGameDeployedFiles_HeldRecordsAreApart(t *testing.T) {
+	database, err := db.New(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, database.Close()) })
+	ctx := context.Background()
+	for _, rec := range []db.DeployedFileRecord{
+		{GameID: "old", Profile: "a", Path: domain.ModPathFile("x.esp"), SourceID: "s", ModID: "1", ModPath: "/games/Data"},
+		{GameID: "old", Profile: "b", Path: domain.ModPathFile("x.esp"), SourceID: "s", ModID: "1", ModPath: "/games/Data"},
+		{GameID: "old", Profile: "a", Path: domain.ModPathFile("y.esp"), SourceID: "s", ModID: "1", ModPath: "/games/Data"},
+		{GameID: "new", Profile: "default", Path: domain.ModPathFile("x.esp"), SourceID: "s", ModID: "1", ModPath: "/games/Data"},
+		{GameID: "other", Profile: "default", Path: domain.ModPathFile("x.esp"), SourceID: "s", ModID: "1", ModPath: "/elsewhere"},
+	} {
+		require.NoError(t, database.RecordDeployedFile(ctx, rec))
+	}
+	_, err = database.SaveManagedElsewhereMod(ctx, &domain.InstalledMod{
+		Mod:         domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", GameID: "old"},
+		ProfileName: "a", ManagedElsewhere: true, ManagedBy: "WowUp",
+	}, "/games/Data", []domain.DeployPath{domain.ModPathFile("TSM/a.lua"), domain.ModPathFile("TSM/b.lua")})
+	require.NoError(t, err)
+
+	files, err := database.GameDeployedFiles(ctx, "old")
+	require.NoError(t, err)
+	assert.Equal(t, []db.GameDeployedFile{
+		{Root: "mod_path", ModPath: "/games/Data", Path: "x.esp", Rows: 2, OtherGames: []string{"new"}},
+		{Root: "mod_path", ModPath: "/games/Data", Path: "y.esp", Rows: 1, OtherGames: []string{}},
+	}, files)
+	held, err := database.GameHeldRecords(ctx, "old")
+	require.NoError(t, err)
+	assert.Equal(t, 2, held)
+	held, err = database.GameHeldRecords(ctx, "new")
+	require.NoError(t, err)
+	assert.Zero(t, held)
 }

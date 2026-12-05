@@ -23,12 +23,26 @@ package core
 //
 //   - its profiles are still in the config directory (the game was taken
 //     out of games.yaml by hand and may come back);
-//   - a deploy record is relative to the game's install folder or prefix,
-//     which lmm cannot place without the game;
-//   - a deploy record names no folder;
-//   - a deploy record's folder still exists, or lmm cannot tell whether
-//     it does: what lmm deployed there may still be on disk, and only the
-//     game's own purge removes it.
+//   - a file lmm deployed is recorded relative to the game's install
+//     folder or prefix, which lmm cannot place without the game;
+//   - a file lmm deployed is recorded with no folder;
+//   - a file lmm deployed is still on disk, under a folder that still
+//     exists, and no game games.yaml lists records it too - or lmm cannot
+//     tell whether it is: only the game's own purge removes it, so
+//     forgetting its record would leave it there unaccounted for.
+//
+// Only deployed_files rows - the files lmm itself deployed - can keep a
+// game (#688). A managed_elsewhere_files row records another program's
+// file, which lmm never deployed and never removes; it is forgotten with
+// its installed row, and the file stays where it is. A deployed file that
+// is gone, or that a configured game records deploying at the same place,
+// leaves nothing of lmm's on disk that only the unknown game accounts for.
+//
+// There is no --force past these rules (#688): only a game games.yaml
+// listed can have deployed a file - an adopt saving rows under a source's
+// game id never recorded one - so each kept game has a remedy that leaves
+// nothing behind: add the game back and run `lmm purge`, or delete the
+// files the reason names.
 
 import (
 	"context"
@@ -63,8 +77,14 @@ type UnknownGame struct {
 	// by profile, source and mod.
 	Mods []UnknownGameMod `json:"mods"`
 	// DeployRecords counts the game's deploy records: the files lmm
-	// recorded deploying, or found managed by another tool.
+	// recorded deploying, one record per profile (#688: held records are
+	// not among them).
 	DeployRecords int `json:"deploy_records"`
+	// HeldRecords counts the game's held records: the files of mods
+	// another program manages (#684), which lmm never deployed. A prune
+	// forgets them with their row and leaves the files where they are; they
+	// never keep a game (#688).
+	HeldRecords int `json:"held_records"`
 	// Removable reports whether a prune removes the game's records.
 	Removable bool `json:"removable"`
 	// KeptReason says why a prune keeps them; empty when Removable.
@@ -91,22 +111,24 @@ type GamePruneResult struct {
 	Kept []UnknownGame `json:"kept,omitempty"`
 }
 
-// configuredGameIDs is every game id games.yaml lists, read from disk and
-// from the running snapshot: a game either knows is configured. A
+// configuredGames is every game games.yaml lists, by id, read from disk
+// and from the running snapshot: a game either knows is configured. A
 // games.yaml that cannot be read refuses, rather than reading as no games.
-func (s *Service) configuredGameIDs() (map[string]bool, error) {
+func (s *Service) configuredGames() (map[string]*domain.Game, error) {
 	onDisk, err := s.LoadGamesFromDisk()
 	if err != nil {
 		return nil, fmt.Errorf("reading games.yaml: %w", err)
 	}
-	ids := make(map[string]bool, len(onDisk))
-	for id := range onDisk {
-		ids[id] = true
+	games := make(map[string]*domain.Game, len(onDisk))
+	for id, g := range onDisk {
+		games[id] = g
 	}
 	for _, g := range s.gamesSnapshot() {
-		ids[g.ID] = true
+		if _, ok := games[g.ID]; !ok {
+			games[g.ID] = g
+		}
 	}
-	return ids, nil
+	return games, nil
 }
 
 // UnknownGames returns lmm's records of every game id games.yaml does not
@@ -115,7 +137,7 @@ func (s *Service) configuredGameIDs() (map[string]bool, error) {
 // listed too, with no mods), and whether a prune would remove them. It
 // reads only.
 func (s *Service) UnknownGames(ctx context.Context) ([]UnknownGame, error) {
-	configured, err := s.configuredGameIDs()
+	configured, err := s.configuredGames()
 	if err != nil {
 		return nil, err
 	}
@@ -125,10 +147,10 @@ func (s *Service) UnknownGames(ctx context.Context) ([]UnknownGame, error) {
 	}
 	out := []UnknownGame{}
 	for _, id := range ids {
-		if configured[id] {
+		if configured[id] != nil {
 			continue
 		}
-		g, err := s.unknownGame(ctx, id)
+		g, err := s.unknownGame(ctx, id, configured)
 		if err != nil {
 			return nil, err
 		}
@@ -138,8 +160,8 @@ func (s *Service) UnknownGames(ctx context.Context) ([]UnknownGame, error) {
 }
 
 // unknownGame reads gameID's records and decides whether a prune removes
-// them.
-func (s *Service) unknownGame(ctx context.Context, gameID string) (UnknownGame, error) {
+// them; configured is every game games.yaml lists.
+func (s *Service) unknownGame(ctx context.Context, gameID string, configured map[string]*domain.Game) (UnknownGame, error) {
 	g := UnknownGame{GameID: gameID, Mods: []UnknownGameMod{}}
 	rows, err := s.db.GameVersionRows(ctx, gameID)
 	if err != nil {
@@ -148,41 +170,156 @@ func (s *Service) unknownGame(ctx context.Context, gameID string) (UnknownGame, 
 	for _, r := range rows {
 		g.Mods = append(g.Mods, UnknownGameMod{SourceID: r.SourceID, ModID: r.ModID, Name: domain.SanitizeLine(r.Name), Profile: r.Profile, Version: r.Version})
 	}
-	records, err := s.db.GameDeployRecords(ctx, gameID)
+	files, err := s.db.GameDeployedFiles(ctx, gameID)
 	if err != nil {
 		return g, err
 	}
-	for _, r := range records {
-		g.DeployRecords += r.Rows
+	for _, f := range files {
+		g.DeployRecords += f.Rows
 	}
-	g.KeptReason = s.keepGameRecords(gameID, records)
+	if g.HeldRecords, err = s.db.GameHeldRecords(ctx, gameID); err != nil {
+		return g, err
+	}
+	g.KeptReason = s.keepGameRecords(gameID, files, configured)
 	g.Removable = g.KeptReason == ""
 	return g, nil
 }
 
+// keptFileExamples is how many of a kept game's files its reason names.
+const keptFileExamples = 3
+
 // keepGameRecords is why a prune keeps gameID's records, or "" when it
-// removes them (see this file's comment).
-func (s *Service) keepGameRecords(gameID string, records []db.GameDeployRecord) string {
+// removes them (see this file's comment). files is the game's deployed
+// files, configured every game games.yaml lists.
+func (s *Service) keepGameRecords(gameID string, files []db.GameDeployedFile, configured map[string]*domain.Game) string {
 	profiles := filepath.Join(s.configDir, "games", gameID)
 	if _, err := os.Lstat(profiles); err == nil {
 		return fmt.Sprintf("its profiles are still in %s: add the game back to games.yaml, or remove that folder first", profiles)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Sprintf("lmm cannot tell whether %s holds its profiles: %v", profiles, err)
 	}
-	for _, r := range records {
+	const purge = "add the game back to games.yaml and run `lmm purge`"
+	// Files by the reason they keep the game, in the order they are
+	// reported: those lmm cannot place, those with no folder, and those
+	// still on disk, by folder.
+	unplaced := map[string]int{}
+	var unplacedRoots []string
+	noFolder := 0
+	present := map[string][]string{}
+	var presentDirs []string
+	for _, f := range files {
 		switch {
-		case r.Root != domain.RootModPath.String():
-			return fmt.Sprintf("%d deployed file(s) are recorded relative to the game's %s, which lmm cannot place without the game in games.yaml", r.Rows, strings.ReplaceAll(r.Root, "_", " "))
-		case r.ModPath == "":
-			return fmt.Sprintf("%d deployed file(s) are recorded with no folder, so lmm cannot tell whether they are still on disk", r.Rows)
+		case f.Root != domain.RootModPath.String():
+			if unplaced[f.Root] == 0 {
+				unplacedRoots = append(unplacedRoots, f.Root)
+			}
+			unplaced[f.Root]++
+			continue
+		case f.ModPath == "":
+			noFolder++
+			continue
 		}
-		if _, err := os.Lstat(r.ModPath); err == nil {
-			return fmt.Sprintf("%d deployed file(s) are recorded under %s, which still exists: add the game back to games.yaml and run `lmm purge` first", r.Rows, r.ModPath)
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Sprintf("lmm cannot tell whether %s still exists: %v", r.ModPath, err)
+		if _, err := os.Lstat(f.ModPath); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return fmt.Sprintf("lmm cannot tell whether %s still exists: %v", f.ModPath, err)
+		}
+		if _, err := os.Lstat(filepath.Join(f.ModPath, filepath.FromSlash(f.Path))); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return fmt.Sprintf("lmm cannot tell whether %s is still in %s: %v", f.Path, f.ModPath, err)
+		}
+		if slices.ContainsFunc(f.OtherGames, func(id string) bool { return configured[id] != nil }) {
+			continue // a configured game accounts for it, and purges it
+		}
+		if present[f.ModPath] == nil {
+			presentDirs = append(presentDirs, f.ModPath)
+		}
+		present[f.ModPath] = append(present[f.ModPath], f.Path)
+	}
+	var reason string
+	switch {
+	case len(unplacedRoots) > 0:
+		root := unplacedRoots[0]
+		n := unplaced[root]
+		reason = fmt.Sprintf("%s lmm deployed %s recorded relative to the game's %s, which lmm cannot place without the game in games.yaml: %s, then prune again",
+			pluralCount(n, "file"), isAre(n), strings.ReplaceAll(root, "_", " "), purge)
+	case noFolder > 0:
+		reason = fmt.Sprintf("%s lmm deployed %s recorded with no folder, so lmm cannot tell whether %s still on disk: %s, then prune again",
+			pluralCount(noFolder, "file"), isAre(noFolder), itThey(noFolder, "it is", "they are"), purge)
+	case len(presentDirs) > 0:
+		dir := presentDirs[0]
+		paths := present[dir]
+		n := len(paths)
+		named := strings.Join(paths[:min(n, keptFileExamples)], ", ")
+		if n > keptFileExamples {
+			named += fmt.Sprintf(" and %d more", n-keptFileExamples)
+		}
+		reason = fmt.Sprintf("%s lmm deployed %s still in %s (%s), and no game in games.yaml records %s: %s, or delete %s, then prune again",
+			pluralCount(n, "file"), isAre(n), dir, named, itThey(n, "it", "them"), purge, itThey(n, "that file", "those files"))
+	default:
+		return ""
+	}
+	if hint := sourceGameIDHint(gameID, configured); hint != "" {
+		reason += " (" + hint + ")"
+	}
+	return reason
+}
+
+// sourceGameIDHint says so when gameID looks like a source's own game id
+// rather than one a user gave a game (#688): a configured game's id on a
+// source (CurseForge's "1" for World of Warcraft), or purely numeric. An
+// adopt in earlier versions saved rows under such an id, but never a
+// deploy record, so an id that holds one was once a game games.yaml
+// listed. "" for any other id.
+func sourceGameIDHint(gameID string, configured map[string]*domain.Game) string {
+	const deploys = "but lmm deploys only for a game games.yaml lists, so a game with that id was configured once"
+	ids := make([]string, 0, len(configured))
+	for id := range configured {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		g := configured[id]
+		sources := make([]string, 0, len(g.SourceIDs))
+		for src := range g.SourceIDs {
+			sources = append(sources, src)
+		}
+		slices.Sort(sources)
+		for _, src := range sources {
+			if g.SourceIDs[src] == gameID {
+				return fmt.Sprintf("game id %s looks like %s's game id for %s (%s), %s", gameID, src, domain.SanitizeLine(g.Name), g.ID, deploys)
+			}
 		}
 	}
+	if gameID != "" && strings.Trim(gameID, "0123456789") == "" {
+		return fmt.Sprintf("game id %s looks like a source's game id, %s", gameID, deploys)
+	}
 	return ""
+}
+
+// pluralCount is "1 file" or "n files".
+func pluralCount(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// isAre is the verb that agrees with n.
+func isAre(n int) string {
+	if n == 1 {
+		return "is"
+	}
+	return "are"
+}
+
+// itThey is one when n is 1, else many.
+func itThey(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 // PlanGamePrune computes what a prune of gameIDs' records removes - every
@@ -198,13 +335,13 @@ func (s *Service) PlanGamePrune(ctx context.Context, gameIDs []string) (*GamePru
 	if len(gameIDs) == 0 {
 		plan.Games = unknown
 	} else {
-		configured, err := s.configuredGameIDs()
+		configured, err := s.configuredGames()
 		if err != nil {
 			return nil, err
 		}
 		plan.ids = slices.Clone(gameIDs)
 		for _, id := range gameIDs {
-			if configured[id] {
+			if configured[id] != nil {
 				return nil, fmt.Errorf("game %q is in games.yaml: a game prune only removes the records of a game games.yaml does not list", id)
 			}
 			i := slices.IndexFunc(unknown, func(g UnknownGame) bool { return g.GameID == id })
@@ -269,6 +406,7 @@ func (s *Service) ApplyGamePrune(ctx context.Context, plan *GamePrunePlan) (*Gam
 func sameGamePrune(a, b []UnknownGame) bool {
 	return slices.EqualFunc(a, b, func(x, y UnknownGame) bool {
 		return x.GameID == y.GameID && x.Removable == y.Removable &&
-			x.DeployRecords == y.DeployRecords && slices.Equal(x.Mods, y.Mods)
+			x.DeployRecords == y.DeployRecords && x.HeldRecords == y.HeldRecords &&
+			slices.Equal(x.Mods, y.Mods)
 	})
 }

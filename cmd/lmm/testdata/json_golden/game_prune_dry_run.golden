@@ -17,6 +17,7 @@
         }
       ],
       "deploy_records": 0,
+      "held_records": 0,
       "removable": true
     }
   ],

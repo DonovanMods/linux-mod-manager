@@ -11,6 +11,7 @@
 
 import { html, useEffect, useState } from "../render.js";
 import { getUnknownGames } from "../api.js";
+import { describe } from "../describe.js";
 import { InlineJob } from "./jobprogress.js";
 
 const PRUNE_ORIGIN = "setup:game-prune";
@@ -20,6 +21,20 @@ function finishedState(state, origin) {
   const id = state?.origins?.[origin];
   if (!id) return "";
   return (state.jobsIndex ?? []).find((row) => row.id === id)?.state ?? "";
+}
+
+/**
+ * pruneOf says what a prune does with an unknown game's records: removes
+ * them - with any held records of another program's files, whose files
+ * stay (issue 688) - or keeps them, with core's reason, the words
+ * `lmm game prune` prints.
+ */
+function pruneOf(g) {
+  if (!g.removable) return `Keeps them: ${g.kept_reason}`;
+  const held = g.held_records ?? 0;
+  if (held === 0) return "Removes them";
+  const records = held === 1 ? "1 held record" : `${held} held records`;
+  return `Removes them, with ${records} of another program's files (the files stay)`;
 }
 
 /** modsOf names an unknown game's installed rows in a few words. */
@@ -96,9 +111,7 @@ export function UnknownGames({ state, actions }) {
               >
                 <td class="mono">${g.game_id}</td>
                 <td>${(g.mods ?? []).length}: ${modsOf(g)}</td>
-                <td>
-                  ${g.removable ? "Removes them" : `Keeps them: ${g.kept_reason}`}
-                </td>
+                <td>${pruneOf(g)}</td>
               </tr>
             `,
           )}
@@ -116,6 +129,7 @@ export function UnknownGames({ state, actions }) {
               type="button"
               class="button"
               data-action="plan-game-prune"
+              ...${describe("Previews every record of these game ids it deletes, and the ones it keeps, before anything changes. No file is touched (lmm game prune).")}
               onClick=${prune}
             >
               Remove records…
