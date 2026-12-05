@@ -2000,6 +2000,10 @@ func TestJSONGoldens(t *testing.T) {
 			core.ProfileDrift{
 				Profile: "default", NotInstalled: 1, Version: 2, ModType: 1, Files: 1,
 				Fomod: 1, NotEnabled: 1, Unlisted: 3, SwitchedOff: 2, Overrides: 1,
+				// #686: the directional counts' mods, by name.
+				NotInstalledNames: []string{"ExploreForever"},
+				UnlistedNames:     []string{"Extra One", "Extra Two", "Extra Three"},
+				VersionNames:      []string{"Old Version", "Older Version"},
 			},
 		},
 		{
@@ -2016,7 +2020,7 @@ func TestJSONGoldens(t *testing.T) {
 				ActiveProfile:       "default",
 				InstalledModCount:   2,
 				EnabledModCount:     2,
-				ProfileDrift:        &core.ProfileDrift{Profile: "default", NotInstalled: 1, Version: 2, Overrides: 1},
+				ProfileDrift:        &core.ProfileDrift{Profile: "default", NotInstalled: 1, Version: 2, Overrides: 1, NotInstalledNames: []string{"ExploreForever"}, VersionNames: []string{"Old Version", "Older Version"}},
 			},
 		},
 		{

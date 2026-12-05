@@ -2,7 +2,7 @@
 .TH "LMM" "1" "Nov 2026" "lmm 2.3.0" "User Commands"
 
 .SH NAME
-lmm-profile-sync - Sync profile to match installed mods
+lmm-profile-sync - Update the profile to match the installed mods (the opposite of apply)
 
 
 .SH SYNOPSIS
@@ -11,6 +11,7 @@ lmm-profile-sync - Sync profile to match installed mods
 
 .SH DESCRIPTION
 Update the profile YAML to match currently installed/enabled mods in the database.
+\&'lmm profile apply' goes the other way: it makes the game match the profile.
 
 .PP
 Enabled mods the profile does not list are added, and entries for mods not

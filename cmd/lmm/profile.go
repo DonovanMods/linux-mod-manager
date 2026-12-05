@@ -101,7 +101,7 @@ Examples:
 
 var profileSwitchCmd = &cobra.Command{
 	Use:   "switch <name>",
-	Short: "Switch to a different profile",
+	Short: "Make another profile the active one and deploy its mods",
 	Long: `Switch to a different profile, deploying its mods to the game directory.
 
 This will undeploy mods from the current profile and deploy mods from the new profile.
@@ -162,7 +162,7 @@ Examples:
 
 var profileImportCmd = &cobra.Command{
 	Use:   "import [file|https-url]",
-	Short: "Import a profile",
+	Short: "Import a profile or a collection as a new profile",
 	Long: `Import a profile from a file or an https address - an lmm collection
 (.lmmc, or its YAML document) or an older profile export - or from a Steam
 Workshop or NexusMods collection.
@@ -263,8 +263,9 @@ Examples:
 
 var profileSyncCmd = &cobra.Command{
 	Use:   "sync [name]",
-	Short: "Sync profile to match installed mods",
+	Short: "Update the profile to match the installed mods (the opposite of apply)",
 	Long: `Update the profile YAML to match currently installed/enabled mods in the database.
+'lmm profile apply' goes the other way: it makes the game match the profile.
 
 Enabled mods the profile does not list are added, and entries for mods not
 installed under the profile at all are removed. An entry for a mod that is
@@ -337,8 +338,10 @@ Examples:
 
 var profileApplyCmd = &cobra.Command{
 	Use:   "apply [name]",
-	Short: "Apply profile to system",
-	Long: `Make the system match the profile by installing/enabling/disabling mods.
+	Short: "Make the game match the profile: install, reinstall, enable and disable mods",
+	Long: `Make the game match the profile by installing, reinstalling, enabling and
+disabling mods. 'lmm profile sync' goes the other way: it updates the profile
+to match what is installed.
 
 Use this after manually editing a profile YAML to apply those changes.
 If no name is given, uses the current/default profile. Prompts for

@@ -407,12 +407,17 @@ func TestShowGameStatus_ProfileDrift_TextAndJSON(t *testing.T) {
 	textOut = captureStdout(t, func() error { return showGameStatus(context.Background(), svc, game.ID) })
 	assert.Contains(t, textOut, "Differs from what is installed: 2 mods at another version")
 	assert.Contains(t, textOut, "lmm profile apply")
+	// #686: which mods, and both directions, as the web UI's Profile card
+	// says them.
+	assert.Contains(t, textOut, "At another version: Test Mod and Other Mod")
+	assert.Contains(t, textOut, "make the game match it")
+	assert.Contains(t, textOut, "'lmm profile sync --game "+game.ID+"' to update the profile from the game instead")
 
 	jsonOut := captureStdout(t, func() error { return showGameStatusJSON(context.Background(), svc, game.ID) })
 	var decoded core.GameStatus
 	require.NoError(t, json.Unmarshal([]byte(jsonOut), &decoded))
 	require.NotNil(t, decoded.ProfileDrift)
-	assert.Equal(t, core.ProfileDrift{Profile: "default", Version: 2}, *decoded.ProfileDrift)
+	assert.Equal(t, core.ProfileDrift{Profile: "default", Version: 2, VersionNames: []string{"Test Mod", "Other Mod"}}, *decoded.ProfileDrift)
 }
 
 // TestDriftSummary_WordsAsTheSharedFixture holds the CLI's drift wording
@@ -440,4 +445,16 @@ func TestDriftSummary_WordsAsTheSharedFixture(t *testing.T) {
 		checked++
 	}
 	assert.NotZero(t, checked)
+}
+
+// TestDriftNames_WordsAsTheWebCard pins the CLI's list of drifted mods to
+// the web UI's nameList (cards.js, TestE2E_ProfileCard_ExplainsEachDrift):
+// "A, B and C", and "and N more" past the names core gives.
+func TestDriftNames_WordsAsTheWebCard(t *testing.T) {
+	assert.Equal(t, "A", driftNames([]string{"A"}, 1))
+	assert.Equal(t, "A and B", driftNames([]string{"A", "B"}, 2))
+	assert.Equal(t, "A, B and C", driftNames([]string{"A", "B", "C"}, 3))
+	assert.Equal(t, "A, B, C and 2 more", driftNames([]string{"A", "B", "C"}, 5))
+	assert.Equal(t, "", driftNames(nil, 2))
+	assert.Equal(t, "A", driftNames([]string{"A", "B"}, 1))
 }

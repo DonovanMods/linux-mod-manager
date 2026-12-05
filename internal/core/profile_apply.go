@@ -520,6 +520,7 @@ func (s *Service) diffProfileApply(ctx context.Context, pm *ProfileManager, game
 			if im.Enabled {
 				plan.ToDisable = append(plan.ToDisable, *im)
 				drift.Unlisted++
+				addName(&drift.UnlistedNames, rowName(im))
 			}
 			continue
 		}
@@ -629,6 +630,17 @@ func (s *Service) diffProfileApply(ctx context.Context, pm *ProfileManager, game
 		drift.NotInstalled++
 		if externalElsewhere == nil {
 			externalElsewhere = s.externalRowsElsewhere(ctx, pm, game.ID, profileName)
+		}
+		if len(drift.NotInstalledNames) < DriftNamesMax {
+			// #686: named from another profile's row, as the card shows it.
+			if elsewhere == nil {
+				elsewhere = s.rowsElsewhere(ctx, pm, game.ID, profileName)
+			}
+			name := ref.ModID
+			if rows := elsewhere[key]; len(rows) > 0 {
+				name = rowName(&rows[0])
+			}
+			addName(&drift.NotInstalledNames, name)
 		}
 		entry := ProfileApplyInstall{Ref: ref}
 		if row, ok := externalElsewhere[key]; ok {

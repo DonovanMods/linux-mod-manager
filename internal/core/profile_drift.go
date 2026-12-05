@@ -60,6 +60,36 @@ type ProfileDrift struct {
 	// not installed, and not counted in NotInstalled - an apply leaves
 	// them alone; Finish collection resolves them. Not part of Total.
 	Unresolved int `json:"unresolved,omitzero"`
+
+	// NotInstalledNames, UnlistedNames and VersionNames name the mods
+	// behind the three directional counts (#686) - the ones `lmm profile
+	// apply` and `lmm profile sync` answer in opposite directions - so the
+	// web UI's Profile card can say which mods its buttons act on. Each
+	// holds the first DriftNamesMax of its count's mods, in load order; the
+	// count says how many more there are. A mod installed under the
+	// profile goes by its row's name; a mod with no row here, by another
+	// profile's row's name, else its mod id (no source is asked).
+	NotInstalledNames []string `json:"not_installed_names,omitempty"`
+	UnlistedNames     []string `json:"unlisted_names,omitempty"`
+	VersionNames      []string `json:"version_names,omitempty"`
+}
+
+// DriftNamesMax is how many mods each of ProfileDrift's name lists holds.
+const DriftNamesMax = 3
+
+// addName appends name to list while it holds fewer than DriftNamesMax.
+func addName(list *[]string, name string) {
+	if len(*list) < DriftNamesMax {
+		*list = append(*list, name)
+	}
+}
+
+// rowName is an installed row's display name, else its mod id.
+func rowName(im *domain.InstalledMod) string {
+	if im.Name != "" {
+		return im.Name
+	}
+	return im.ID
 }
 
 // Total is every change the drift counts: mods and override files.
@@ -73,6 +103,7 @@ func (d *ProfileDrift) countReinstall(ref domain.ModReference, im *domain.Instal
 	switch {
 	case ref.Version != "" && im.Version != ref.Version:
 		d.Version++
+		addName(&d.VersionNames, rowName(im))
 	case im.ModType != ref.ModType:
 		d.ModType++
 	case fileSetDrift(ref, im):

@@ -32,6 +32,13 @@
     "profile": "default",
     "not_installed": 1,
     "version": 2,
-    "overrides": 1
+    "overrides": 1,
+    "not_installed_names": [
+      "ExploreForever"
+    ],
+    "version_names": [
+      "Old Version",
+      "Older Version"
+    ]
   }
 }
