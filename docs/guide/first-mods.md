@@ -84,6 +84,11 @@ You can skip this and do it later from **Setup → Adopt**.
 You're now on lmm's main screen, **Mission Control**. Your installed mods are
 listed in the middle (the library), with the game and profile at the top.
 
+Not sure what a button does? Point at it, or move to it with **Tab**: a
+short description says what it does, and names the terminal command that
+does the same, such as `lmm profile apply`. **Esc** hides it again. Screen
+readers announce the same description.
+
 1. Type the name of a mod into the search box at the top and press **Enter**.
    lmm searches every site the game is connected to.
 2. Click **Install** on the mod you want.

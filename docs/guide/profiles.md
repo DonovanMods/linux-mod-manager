@@ -833,7 +833,7 @@ own file back.
 
 A profile's overrides are part of what it describes, so `lmm profile
 switch` and `lmm profile apply` (in the browser, **Switch and deploy…** and
-**Apply profile…**) put them in place as `lmm deploy` does:
+**Apply to game…**) put them in place as `lmm deploy` does:
 
 - The profile's overrides are written. An override over a file the game
   shipped, such as an INI, keeps the game's own file aside first.
@@ -866,14 +866,24 @@ A profile is the list of what *should* be installed. If the two drift apart,
 for example after you edit a profile file by hand, lmm's main screen shows a
 **Profile** card with two ways to fix it:
 
-- **Apply profile…** changes the game to match the profile, installing,
+- **Apply to game…** changes the game to match the profile, installing,
   removing, upgrading or downgrading mods as needed.
-- **Sync…** does the opposite and updates the profile to match what's
-  installed.
+- **Update from game…** does the opposite and updates the profile to match
+  what's installed. The profiles list offers it for every profile.
 
 The terminal versions are `lmm profile apply` and `lmm profile sync`.
 
-For the active profile, the card offers **Apply profile…** whenever an
+The card names the mods involved and says what each button would do to
+them. For example: "2 mods in this profile are not installed:
+ExploreForever and TradeSkillMaster. **Apply to game** installs them;
+**Update from game** removes them from the profile instead."
+It names mods that are installed but not in the profile, and mods at
+another version than the profile names, the same way. Past three names
+it adds "and N more". `lmm status --game <game>` lists the same mods
+under its drift line, and `--json` carries them as `profile_drift`'s
+`not_installed_names`, `unlisted_names` and `version_names`.
+
+For the active profile, the card offers **Apply to game…** whenever an
 apply would change something, and says what: for example "Differs from
 what is installed: 2 mods at another version, 1 override changed". The
 reasons it names are mods not installed, at another version, of another
@@ -887,7 +897,7 @@ never a download. An override is the one reason that looks at the game
 directory, and lmm remembers that answer until the next change it makes
 or the next edit of a profile file. So if you edit an override's file in
 the game folder yourself, the card may not notice until then; the
-**Apply profile…** plan always compares afresh.
+**Apply to game…** plan always compares afresh.
 
 A mod the profile pins to another version, other installer answers or
 other files than the ones installed is reinstalled the same way, by an

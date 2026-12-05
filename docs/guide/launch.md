@@ -98,7 +98,7 @@ The game loads one mod folder at a time. With mods in several folders
 enabled, lmm names the folder of the one last in the load order, the one
 that wins when mods overlap, and warns that the others won't load: disable
 them, or move the one you want to the end (`lmm profile reorder`, or
-**Resolve…** on the web UI's Conflicts card). Two mods that carry the same
+**Choose winner…** on the web UI's Conflicts card). Two mods that carry the same
 `<name>.mpq` (an add-on for another mod, say) both deploy into the one
 `mods/<name>/` folder and load together; where they carry the same file,
 the later in the load order wins, and lmm says so.
@@ -192,7 +192,7 @@ If some mods aren't deployed, **Play** asks before it starts anything:
 
 When a deploy can't fix it (a mod you disabled is still deployed, or the
 mods folder needs attention), the message says what to do instead, such as
-**Apply profile…** on the Profile card.
+**Apply to game…** on the Profile card.
 
 If the Health card says BepInEx hasn't run since you deployed new plugins
 ("launch the game once to confirm"), that row has a **Play** button too.

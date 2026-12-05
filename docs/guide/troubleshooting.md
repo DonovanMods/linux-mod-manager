@@ -168,7 +168,7 @@ lmm mod enable <mod-id>
 ## Two mods change the same file
 
 When two mods both include the same file, only one can win. A **Conflicts**
-card on the main screen lists these, and **Resolve…** lets you change the
+card on the main screen lists these, and **Choose winner…** lets you change the
 load order so the right mod wins: the mod lower in the list wins. In the
 terminal, `lmm conflicts` lists them and `lmm profile reorder` changes the
 order.
