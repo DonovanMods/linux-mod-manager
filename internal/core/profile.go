@@ -607,6 +607,7 @@ func (pm *ProfileManager) upsertModRef(ctx context.Context, gameID, profileName 
 func upsertRef(profile *domain.Profile, profileName string, mod domain.ModReference, rec fomodRecord, disown bool) (appended bool, err error) {
 	mod.SetFomodRecord(domain.FomodRecord{})
 	mod.Todo = nil
+	mod.PendingInstall = false // #687: every upsert records an install
 	if rec.op == fomodSet {
 		mod.SetFomodRecord(rec.rec)
 	}
@@ -642,6 +643,7 @@ func upsertRef(profile *domain.Profile, profileName string, mod domain.ModRefere
 			// #660: every upsert records an install, which resolves the
 			// item's to-do.
 			profile.Mods[i].Todo = nil
+			profile.Mods[i].PendingInstall = false // #687
 			if disown {
 				profile.Mods[i].FromCollection, profile.Mods[i].SubstitutedFor = false, nil
 			}

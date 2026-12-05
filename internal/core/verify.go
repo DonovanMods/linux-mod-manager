@@ -186,6 +186,9 @@ type VerifyFinding struct {
 	//	                      purge judges its own
 	//	catalog_missing       never: re-link or uninstall is the user's
 	//	                      call (#590), not --fix's
+	//	listed_not_installed  never: installing the mod (profile apply)
+	//	                      or removing the entry (profile sync) is the
+	//	                      user's call (#687), not --fix's
 	//	everything else       never - ok, skipped, file_count_mismatch,
 	//	                      missing_cache (no recorded file to download
 	//	                      again, #469),
@@ -256,7 +259,8 @@ type VerifyFinding struct {
 	// SourceID names the source ModURL is a page of (#517), set whenever
 	// ModURL is: a frontend names the link "Open on <source>", and the row
 	// carries no other source to name. Same key as DownloadError's details.
-	// A catalog_missing row (#590) sets it too: the source to re-link in.
+	// A catalog_missing row (#590) sets it too: the source to re-link in,
+	// and a listed_not_installed row (#687): the entry's source.
 	SourceID string `json:"source_id,omitzero"`
 
 	// Repair is what a --fix run did to make this row healthy, in the

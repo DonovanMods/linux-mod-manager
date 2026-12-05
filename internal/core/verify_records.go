@@ -134,6 +134,8 @@ func (r *verifyRun) recordsPassTolerant(installedMods []domain.InstalledMod, fil
 		r.result.Warnings++
 		r.finding(VerifyFinding{Status: "skipped", Note: fmt.Sprintf("records: %v", err)}, VerifyEvent{})
 	}
+	// #687: the profile's own records, against the installed rows.
+	r.listedNotInstalledPass(installedMods)
 }
 
 // orphanedRecordFindings reports, and under --fix on the active profile
