@@ -70,13 +70,17 @@ type Adapter struct {
 	id    string
 	label string
 	types map[string]adapter.DeployRoot
+	// structural are the folders the game's mods install into (#689
+	// review), mod_path-relative.
+	structural []string
 }
 
 // Compile-time proof of the capabilities the package documents.
 var (
-	_ adapter.GameAdapter   = (*Adapter)(nil)
-	_ adapter.RootRouter    = (*Adapter)(nil)
-	_ adapter.LayoutNeutral = (*Adapter)(nil)
+	_ adapter.GameAdapter    = (*Adapter)(nil)
+	_ adapter.RootRouter     = (*Adapter)(nil)
+	_ adapter.LayoutNeutral  = (*Adapter)(nil)
+	_ adapter.StructuralDirs = (*Adapter)(nil)
 )
 
 // Witcher3 returns The Witcher 3's adapter.
@@ -84,7 +88,17 @@ func Witcher3() *Adapter {
 	return &Adapter{id: Witcher3ID, label: "The Witcher 3 (Vortex mod types)", types: map[string]adapter.DeployRoot{
 		"witcher3tl": adapter.RootInstallPath,
 		"dinput":     adapter.RootInstallPath,
+	}, structural: []string{
+		"", "Mods", "dlc", "bin", "bin/x64", "bin/config", "bin/config/r4game",
+		"bin/config/r4game/user_config_matrix", "bin/config/r4game/user_config_matrix/pc",
 	}}
+}
+
+// StructuralDir reports whether rel is one of the folders the game's mods
+// install into (#689 review): the Witcher 3's Mods/, dlc/ and the folders
+// its script and input mods share.
+func (a *Adapter) StructuralDir(_ *domain.Game, rel string) bool {
+	return adapter.FoldDir(rel, a.structural)
 }
 
 // All returns every adapter this package provides, for the composition

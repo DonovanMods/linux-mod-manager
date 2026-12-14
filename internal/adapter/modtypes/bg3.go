@@ -88,6 +88,19 @@ func BaldursGate3() *BG3 {
 // ID returns the adapter's games.yaml value.
 func (*BG3) ID() string { return BaldursGate3ID }
 
+// bg3Structural are the Data/ folders Baldur's Gate 3's loose mods share
+// (#689 review); its .pak Mods folder is in the prefix, which attribution
+// never reads.
+var bg3Structural = []string{"", "Public", "Mods", "Generated", "Localization"}
+
+var _ adapter.StructuralDirs = (*BG3)(nil)
+
+// StructuralDir reports whether rel is one of the Data/ folders Baldur's
+// Gate 3's loose mods share (#689 review).
+func (*BG3) StructuralDir(_ *domain.Game, rel string) bool {
+	return adapter.FoldDir(rel, bg3Structural)
+}
+
 // Label returns the display name a frontend shows.
 func (*BG3) Label() string { return "Baldur's Gate 3 (Vortex mod types)" }
 

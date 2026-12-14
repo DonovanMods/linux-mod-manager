@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/bethesda"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/cyberpunk2077"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/clrmeta/clrmetatest"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
@@ -502,4 +503,50 @@ func TestAttributeLeftovers_AModKeptOffTheCreatorsFolderStillSharesIt(t *testing
 
 	got, _ := leftoverPaths(t, svc, game, "a")
 	assert.Empty(t, got, "b deployed under ModA, if only on paper")
+}
+
+// #689 review, common mod folders (rule a): a folder an adapter names as
+// where mods install - Cyberpunk 2077's archive/pc/mod - is structural,
+// whoever created it. Archives the user dropped in by hand, and any other
+// file there, are never one mod's by baseline.
+func TestAttributeLeftovers_AnInstallLocationIsNeverOneModsFolder(t *testing.T) {
+	ctx := context.Background()
+	svc := newFlowsTestService(t)
+	svc.RegisterAdapter(cyberpunk2077.New())
+	game := &domain.Game{ID: "cp", Name: "Cyberpunk 2077", ModPath: t.TempDir(), LinkMethod: domain.LinkSymlink, LinkMethodExplicit: true, Adapter: "cyberpunk2077"}
+	require.NoError(t, svc.SaveGame(ctx, game))
+	deployMods(t, svc, game, map[string][]byte{"archive/pc/mod/a.archive": []byte("A"), "r6/scripts/ModA/a.reds": []byte("A")}, nil)
+	b, err := svc.DirBaselineForTest(ctx, game.ID, filepath.Join(game.ModPath, "archive", "pc", "mod"))
+	require.NoError(t, err)
+	require.True(t, b.Created, "lmm created archive/pc/mod for a")
+	writeStock(t, filepath.Join(game.ModPath, "archive", "pc", "mod", "manual.archive"), "the user's")
+	writeStock(t, filepath.Join(game.ModPath, "archive", "pc", "mod", "notes.ini"), "?")
+	writeStock(t, filepath.Join(game.ModPath, "r6", "scripts", "other.reds"), "the user's")
+	writeStock(t, filepath.Join(game.ModPath, "r6", "scripts", "ModA", "settings.json"), "a's")
+
+	got, _ := leftoverPaths(t, svc, game, "a")
+	assert.Equal(t, map[string]string{"r6/scripts/ModA/settings.json": core.LeftoverByBaseline}, got,
+		"archive/pc/mod and r6/scripts are where every mod installs; r6/scripts/ModA is a's own")
+}
+
+// #689 review, common mod folders (rule b): a file with the extension of
+// a file lmm deployed into the same folder - from any mod - is mod content,
+// not output a mod made, and so is a new folder holding one. Configs, logs
+// and caches are still found in the mod's own folder.
+func TestAttributeLeftovers_ContentIsNotALeftover(t *testing.T) {
+	svc, game := leftoverGame(t, domain.LinkSymlink, map[string][]byte{"MyMod/a.archive": []byte("A"), "MyMod/a.dll": []byte("A")}, nil)
+	writeStock(t, filepath.Join(game.ModPath, "MyMod", "manual.archive"), "the user's")
+	writeStock(t, filepath.Join(game.ModPath, "MyMod", "Other.DLL"), "the user's")
+	writeStock(t, filepath.Join(game.ModPath, "MyMod", "extra", "deep", "x.archive"), "the user's")
+	writeStock(t, filepath.Join(game.ModPath, "MyMod", "extra", "deep", "readme.ini"), "beside it")
+	writeStock(t, filepath.Join(game.ModPath, "MyMod", "settings.ini"), "a's")
+	writeStock(t, filepath.Join(game.ModPath, "MyMod", "a.log"), "a's")
+	writeStock(t, filepath.Join(game.ModPath, "MyMod", "cache", "blob.bin"), "a's")
+
+	got, _ := leftoverPaths(t, svc, game, "a")
+	assert.Equal(t, map[string]string{
+		"MyMod/settings.ini":   core.LeftoverByBaseline,
+		"MyMod/a.log":          core.LeftoverByBaseline,
+		"MyMod/cache/blob.bin": core.LeftoverByBaseline,
+	}, got)
 }

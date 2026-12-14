@@ -26,13 +26,26 @@ import (
 // deployed file, a profile override, a captured original, a save, a link,
 // or a name the directory's baseline holds is never moved.
 type LeftoverAttributor interface {
+	StructuralDirs
+	// AttributeLeftovers names the leftovers req.Mod's files claim by g's
+	// conventions, none when it has none.
+	AttributeLeftovers(g *domain.Game, req LeftoverRequest) []LeftoverClaim
+}
+
+// StructuralDirs is the optional capability of an adapter that knows where
+// its game's mods install (#689 review): the folders every mod of a kind
+// deploys into - Cyberpunk 2077's archive/pc/mod or r6/scripts, a script
+// extender's plugin folder, BepInEx/plugins. Such a folder is never one
+// mod's, whoever created it, so attribution (core's leftovers.go) never
+// reads a leftover there as a mod's by its baseline: the user drops mods
+// of their own in. LeftoverAttributor includes it; an adapter with no
+// naming conventions may declare its folders alone. Core also treats the
+// directory of every file load order the adapter declares as one.
+type StructuralDirs interface {
 	// StructuralDir reports whether rel, a mod_path-relative directory
 	// (slash-separated, "" for the mod_path itself), is one of g's
 	// structural directories.
 	StructuralDir(g *domain.Game, rel string) bool
-	// AttributeLeftovers names the leftovers req.Mod's files claim by g's
-	// conventions, none when it has none.
-	AttributeLeftovers(g *domain.Game, req LeftoverRequest) []LeftoverClaim
 }
 
 // LeftoverRequest is what AttributeLeftovers is asked about. Every path is

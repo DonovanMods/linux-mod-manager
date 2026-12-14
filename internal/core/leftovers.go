@@ -17,8 +17,15 @@
 //     is marked shared at that deploy and stays so (#689 re-review). Each
 //     directory is judged by its own mark: one below a shared directory
 //     that only this mod ever deployed under is still its own;
-//   - D is not a deploy root and not a directory the game's adapter marks
-//     structural.
+//   - D is not a deploy root, not a directory the game's adapter marks
+//     structural (adapter.StructuralDirs: where mods install, whoever
+//     created it), and not one of its file load orders' directories.
+//
+// Nor is mod content a leftover (#689 review): an entry whose extension
+// is that of a file any record deploys into the same directory - a new
+// .archive beside deployed ones, a .dll beside a .dll - or a new folder
+// holding one, unless the extension is one a mod generates (.ini, .json,
+// .log, .cfg and the like: generatedExts).
 //
 // D is each directory the mod deploys into, and each directory above it
 // up to the first that fails those rules. A directory lmm did not create -
@@ -163,7 +170,15 @@ type leftoverScan struct {
 	siblings                                 []leftoverSibling
 	attributor                               adapter.LeftoverAttributor
 	adapterID                                string
-	modRel, otherRel                         []string // mod_path-relative records, for the adapter
+	// structurer is the adapter's install locations; loadOrderDirs the
+	// directories of its file load orders, phys - both structural.
+	structurer    adapter.StructuralDirs
+	loadOrderDirs map[string]bool
+	// contentExts is, per phys directory, the extensions (lower case) of
+	// every file any record deploys into it: mod content, never a
+	// leftover there (contentExt).
+	contentExts      map[string]map[string]bool
+	modRel, otherRel []string // mod_path-relative records, for the adapter
 }
 
 // leftoverSibling is another configured game whose directories overlap the
@@ -216,9 +231,15 @@ func (a *leftoverScan) load(ctx context.Context, profileName string) error {
 		a.installDir, a.installPhys = filepath.Clean(game.InstallPath), resolvedDir(game.InstallPath)
 	}
 	a.recorded, a.added, a.baselines, a.protected = map[string]bool{}, map[string]bool{}, map[string]*db.DirBaseline{}, map[string]bool{}
+	a.contentExts = map[string]map[string]bool{}
 	note := func(phys string, other bool) {
 		a.recorded[phys] = true
 		a.allFiles = append(a.allFiles, phys)
+		dir := filepath.Dir(phys)
+		if a.contentExts[dir] == nil {
+			a.contentExts[dir] = map[string]bool{}
+		}
+		a.contentExts[dir][strings.ToLower(filepath.Ext(phys))] = true
 		if other {
 			a.othersFiles = append(a.othersFiles, phys)
 			if rel, ok := relWithin(a.modPhys, phys); ok {
@@ -307,9 +328,23 @@ func (a *leftoverScan) load(ctx context.Context, profileName string) error {
 		a.protectedSorted = append(a.protectedSorted, p)
 	}
 	slices.Sort(a.protectedSorted)
+	a.loadOrderDirs = map[string]bool{}
 	if ad, err := s.AdapterFor(game); err == nil {
 		if la, ok := ad.(adapter.LeftoverAttributor); ok {
 			a.attributor, a.adapterID = la, ad.ID()
+		}
+		if sd, ok := ad.(adapter.StructuralDirs); ok {
+			a.structurer = sd
+		}
+		// #689 review: where a file load order's files live, and its list.
+		if game.InstallPath != "" {
+			for _, spec := range adapter.FileLoadOrders(ad, game) {
+				for _, d := range []adapter.RootedPath{spec.Dir, spec.ListDirectory()} {
+					if d.Root == adapter.SpecRootGame && d.Path != "" {
+						a.loadOrderDirs[a.physPath(filepath.Join(game.InstallPath, filepath.FromSlash(d.Path)))] = true
+					}
+				}
+			}
 		}
 	}
 	return nil
@@ -400,10 +435,14 @@ func anyUnder(sorted []string, dir string) bool {
 	return i < len(sorted) && strings.HasPrefix(sorted[i], prefix)
 }
 
-// structural reports whether the adapter marks dir, under the mod_path,
-// structural.
+// structural reports whether dir is where mods install (#689 review): a
+// directory the adapter marks structural under the mod_path, or one of
+// its file load orders' directories - whoever created it.
 func (a *leftoverScan) structural(dir string) bool {
-	if a.attributor == nil || !under(dir, a.game.ModPath) {
+	if a.loadOrderDirs[a.physPath(dir)] {
+		return true
+	}
+	if a.structurer == nil || !under(dir, a.game.ModPath) {
 		return false
 	}
 	rel, err := filepath.Rel(filepath.Clean(a.game.ModPath), dir)
@@ -413,7 +452,7 @@ func (a *leftoverScan) structural(dir string) bool {
 	if rel == "." {
 		rel = ""
 	}
-	return a.attributor.StructuralDir(a.game, filepath.ToSlash(rel))
+	return a.structurer.StructuralDir(a.game, filepath.ToSlash(rel))
 }
 
 // modsOwn reports whether dir is the mod's own by baseline (this file's
@@ -473,12 +512,60 @@ func (a *leftoverScan) scanEntries(ctx context.Context, dir string) {
 	if err != nil || b == nil {
 		return
 	}
+	exts := a.contentExts[a.physPath(dir)]
 	for _, e := range entries {
 		if _, stock := slices.BinarySearch(b.Names, e.Name()); stock {
 			continue
 		}
-		a.attribute(ctx, filepath.Join(dir, e.Name()), LeftoverByBaseline, "")
+		abs := filepath.Join(dir, e.Name())
+		// #689 review: mod content - a file like the ones lmm deploys
+		// here, or a folder holding one - is not output a mod made.
+		if e.IsDir() {
+			if holdsModContent(abs, exts) {
+				continue
+			}
+		} else if contentExt(e.Name(), exts) {
+			continue
+		}
+		a.attribute(ctx, abs, LeftoverByBaseline, "")
 	}
+}
+
+// generatedExts are the extensions of what a mod writes as it runs -
+// settings, logs, caches - which attribution still finds in a mod's own
+// folder when the mod also ships a file of the kind (a default .ini).
+var generatedExts = map[string]bool{
+	".ini": true, ".json": true, ".log": true, ".cfg": true, ".toml": true,
+	".yaml": true, ".yml": true, ".txt": true, ".bak": true, ".tmp": true, ".cache": true,
+}
+
+// contentExt reports whether name has the extension of a file lmm deployed
+// into the same directory, from any mod (exts), and is not one of the
+// kinds a mod generates: mod content, which a user adds by hand - a new
+// .archive beside deployed ones - rather than a mod's output.
+func contentExt(name string, exts map[string]bool) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	return exts[ext] && !generatedExts[ext]
+}
+
+// holdsModContent reports whether the directory dir holds, anywhere below
+// it, a file with a content extension of dir's parent (contentExt).
+func holdsModContent(dir string, exts map[string]bool) bool {
+	if len(exts) == 0 {
+		return false
+	}
+	found := false
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || found {
+			return filepath.SkipDir
+		}
+		if !d.IsDir() && contentExt(d.Name(), exts) {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
 }
 
 // scanClaims attributes by the adapter's conventions.
