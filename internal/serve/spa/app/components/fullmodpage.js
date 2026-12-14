@@ -432,7 +432,7 @@ export function FullModPage({ state, route, onThemeChange, actions }) {
         ${
           // issue 689: a fresh install set files of this mod aside, and
           // they are still in lmm's set-aside store.
-          installed?.has_set_aside &&
+          modPage.detail?.has_set_aside &&
           html`<button
             type="button"
             class="button"

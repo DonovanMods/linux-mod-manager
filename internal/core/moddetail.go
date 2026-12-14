@@ -46,6 +46,11 @@ type ModDetail struct {
 	// Mod.Description above, source.ChangelogProvider's contract requires
 	// plain text, so this field never needs its own sanitization pass.
 	Changelog string `json:"changelog,omitzero"`
+	// HasSetAside reports that a fresh install set aside files of this mod
+	// that are still in lmm's set-aside store (#689), installed or not, so
+	// the web UI offers "Restore set-aside files…" (`lmm mod
+	// restore-set-aside`). omitzero.
+	HasSetAside bool `json:"has_set_aside,omitzero"`
 	// Notes carries non-fatal degradations (currently: a failed changelog
 	// fetch) - populated only when something best-effort didn't work, never
 	// present on a clean fetch.
@@ -116,10 +121,6 @@ type InstalledDetail struct {
 	// working as it always did; reconfiguring it runs its installer.
 	// omitzero.
 	FomodNotRun bool `json:"fomod_not_run,omitzero"`
-	// HasSetAside reports that a fresh install set aside files of this mod
-	// that are still in lmm's set-aside store (#689), so the web UI offers
-	// "Restore set-aside files…" (`lmm mod restore-set-aside`). omitzero.
-	HasSetAside bool `json:"has_set_aside,omitzero"`
 }
 
 // ModDetail fetches modID from sourceID and joins whatever local install
@@ -171,6 +172,7 @@ func (s *Service) ModDetail(ctx context.Context, game *domain.Game, profile, sou
 	mod.ManualOnly = mod.ManualOnly || s.manualOnlyRecorded(ctx, game.ID, sourceID, modID)
 	s.fillModDescription(ctx, sourceID, game, mod)
 	detail.DescriptionText = CleanChangelog(mod.Description)
+	detail.HasSetAside = s.HasSetAside(game.ID, sourceID, modID)
 	detail.Changelog, detail.Notes = s.modChangelog(ctx, sourceID, game, modID, mod.Version)
 
 	// Only a genuine "not installed" - the ordinary case for a mod browsed
@@ -236,7 +238,6 @@ func (s *Service) ModDetail(ctx context.Context, game *domain.Game, profile, sou
 		info.Fomod = &domain.FomodChoices{Steps: []domain.FomodStepChoice{}}
 	}
 	info.EffectiveCategory, info.CategorySource = effectiveCategory(userCategory, installed.CategoryName)
-	info.HasSetAside = s.HasSetAside(game.ID, sourceID, modID)
 	detail.Installed = info
 	return detail, nil
 }

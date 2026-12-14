@@ -219,6 +219,7 @@ export function UpdatesBatchPlanView({ plan, modal, actions }) {
                   update: true,
                   origin: modal.origin,
                   openerSelector: modal.openerSelector,
+                  from: modal,
                 })}
             />
             <span class="plan__option-label">

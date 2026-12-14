@@ -13,10 +13,27 @@ import { deployedKey, deployedPath } from "../deploypath.js";
 import { modKey } from "../modrows.js";
 import { PlanAdvanced, ApplyOption } from "./planoptions.js";
 
+/** sharedApplyOptions are the apply-time choices an update and a
+ * reinstall both take, which the "Fresh install" option carries across
+ * when it swaps one confirmation for the other (issue 689 review C4). */
+const sharedApplyOptions = ["skip_hooks", "force"];
+
+/** carriedApplyOptions is modal's apply-time choices both kinds take. */
+export function carriedApplyOptions(modal) {
+  const out = {};
+  for (const name of sharedApplyOptions) {
+    if (modal?.applyOptions?.[name]) out[name] = true;
+  }
+  return out;
+}
+
 /**
  * openReinstall opens the confirm-plan modal for a reinstall of mod
  * ({source_id, id, name}): fresh for "Fresh install…", update for a fresh
- * install of the mod's update.
+ * install of the mod's update. from, when the update confirmation's "Fresh
+ * install" option opens it, is that confirmation's modal: its apply-time
+ * choices, its context and its on-confirm callback carry over, and
+ * unticking the option goes back to it as it was.
  */
 export function openReinstall({
   actions,
@@ -25,6 +42,7 @@ export function openReinstall({
   update,
   origin,
   openerSelector,
+  from,
 }) {
   const title = update
     ? `Update ${mod.name} fresh`
@@ -47,6 +65,16 @@ export function openReinstall({
       ...(update ? { update: true } : {}),
     },
     openerSelector,
+    ...(from
+      ? {
+          applyOptions: carriedApplyOptions(from),
+          onConfirmed: from.onConfirmed,
+          context: from.context,
+          extra: {
+            updates: { title: from.title, confirmLabel: from.confirmLabel },
+          },
+        }
+      : {}),
   });
 }
 
@@ -113,9 +141,14 @@ export function ReinstallPlanView({ plan, modal, actions }) {
                 actions.openPlan({
                   kind: "updates",
                   origin: modal.origin,
-                  title: `Update ${mod.name}`,
-                  confirmLabel: "Update",
+                  title: modal.extra?.updates?.title ?? `Update ${mod.name}`,
+                  confirmLabel: modal.extra?.updates?.confirmLabel ?? "Update",
                   options: { mods: [modKey(mod)] },
+                  // issue 689 review C4: what the user chose in either
+                  // confirmation stays chosen.
+                  applyOptions: carriedApplyOptions(modal),
+                  onConfirmed: modal.onConfirmed,
+                  context: modal.context,
                   openerSelector: modal.openerSelector,
                 })}
             />

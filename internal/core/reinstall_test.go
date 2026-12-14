@@ -551,3 +551,24 @@ func TestReinstall_FreshReplaysTheCollectionsOwnAnswers(t *testing.T) {
 	assert.Equal(t, "4K", string(got), "the collection's own answer, not the one recorded since")
 	assert.Equal(t, "4K", f.installerRef(t).Fomod.Steps[0].Groups[0].Choices[0].Name)
 }
+
+// TestModDetail_SaysASetAsideIsKeptForAModNoLongerInstalled (#689 review
+// C1): the set-aside outlives the mod, and so does the detail's word for
+// it - the web UI's mod page offers the restore from it.
+func TestModDetail_SaysASetAsideIsKeptForAModNoLongerInstalled(t *testing.T) {
+	ctx := context.Background()
+	f := installedWithLeftovers(t)
+	_, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+	require.NoError(t, err)
+	require.NotNil(t, res.SetAside)
+	detail, err := f.svc.ModDetail(ctx, f.game, "default", "src", "mod2")
+	require.NoError(t, err)
+	assert.True(t, detail.HasSetAside)
+
+	_, err = f.svc.UninstallMod(ctx, f.game, "default", "src", "mod2", core.UninstallOptions{})
+	require.NoError(t, err)
+	detail, err = f.svc.ModDetail(ctx, f.game, "default", "src", "mod2")
+	require.NoError(t, err)
+	assert.Nil(t, detail.Installed)
+	assert.True(t, detail.HasSetAside, "the set-aside is still there to restore")
+}

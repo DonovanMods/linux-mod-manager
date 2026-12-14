@@ -741,8 +741,10 @@ export function Library({
         ${
           // issue 689: install the mod's version again - from the cache,
           // or fresh, setting aside the files it made. Core refuses an
-          // external or disabled row, so the menu does not offer it.
+          // external, managed-elsewhere or disabled row, so the menu does
+          // not offer it.
           !row.external &&
+          !row.managed_elsewhere &&
           row.enabled &&
           html`<button
               type="button"
