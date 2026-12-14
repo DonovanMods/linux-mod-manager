@@ -85,6 +85,7 @@ internal/
 │   └── cache/            # Central mod file cache
 ├── fomod/                # FOMOD installer evaluator (#604): Locate/Parse/Evaluate, Vortex semantics, stdlib only; core runs its ops (fomod_resolve.go)
 ├── larian/               # #646: stdlib-only LSPK (.pak v15/16/18) reader - file list + Mods/*/meta.lsx only, LZ4 block + zlib, zstd/solid refused - and the modsettings.lsx codec; fuzzed; lariantest/ builds synthetic paks for tests
+├── clrmeta/              # #689: stdlib-only ECMA-335 (.NET) metadata reader - a custom attribute's string arguments (BepInPlugin's GUID) via debug/pe; capped, fuzzed; clrmetatest/ builds synthetic assemblies for tests
 ├── notices/              # THIRD_PARTY_NOTICES generator + drift test (`make notices`, go run ./tools/notices; stdlib only, dev-time, #522)
 ├── safeyaml/             # The one YAML decode every reader uses: a decoder panic is an error, never a crash (#452)
 ├── releasesig/           # ed25519 sign/verify of a release's checksums.txt (#569); tools/releasekey is its maintainer CLI, docs/release-signing.md the key
@@ -181,8 +182,8 @@ internal/
     ├── deploy_root.go     # #629: game-root deploys - deployItem (domain.DeployPath + cache member) routing, gameRootPath, rootLinker's contained openat writes/removals
     ├── mod_checks.go      # #672: the per-mod check record (db mod_checks) - an update check or verify answers a mod its source.ChangeTracker says is unchanged from the record, fetching only changed mods' file lists; refresh bypasses it; UnchangedSummary is both frontends' sentence
     ├── verify_cache_complete.go # #642: lostCacheFiles - a cache entry judged against the row's recorded files (cache_incomplete), and the convergence guard that keeps a lost member's deployed copy
-    ├── dir_baseline.go    # #689: the deploy-time baseline - the names a directory held before lmm first deployed into it (db dir_baselines, v33), once, late for a directory deployed into before; dropped when lmm removes the directory
-    ├── leftovers.go       # #689: AttributeLeftovers - which files lmm did not deploy are a mod's own (baseline in an exclusive directory, or an adapter.LeftoverAttributor convention); a primitive any flow can call
+    ├── dir_baseline.go    # #689: the deploy-time baseline - the names a directory held before lmm first deployed into it, and the mod whose deploy created it (db dir_baselines, v33), once, late for a directory deployed into before; removeEmptyDirs, the one directory removal that drops it (dir_baseline_ratchet_test.go)
+    ├── leftovers.go       # #689: AttributeLeftovers - which files lmm did not deploy are a mod's own (by baseline only inside a directory created for that mod that no other mod or game sharing the path deploys under; elsewhere only an adapter.LeftoverAttributor convention); a primitive any flow can call
     ├── set_aside.go       # #689: the purpose-keyed set-aside store (<data>/set-aside/<game>/<stamp>-<source>-<mod>/ + manifest.json): moves, never deletes; restore works from the manifest alone
     ├── set_aside_restore.go # #689: PlanRestoreSetAside/ApplyRestoreSetAside (`lmm mod restore-set-aside`): the newest set-aside back, refused while anything is in the way
     ├── reinstall.go       # #689: PlanReinstall/ApplyReinstall (`lmm mod reinstall [--fresh]`, `lmm update --fresh`): from the cache, or a fresh install - set aside, FOMOD as on a first install

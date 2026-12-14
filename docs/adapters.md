@@ -169,7 +169,7 @@ adapter.
 | `FileLoadOrderer` | `FileLoadOrders(g) []FileLoadOrderSpec` | `cyberpunk2077`, `baldurs-gate-3` | the load-order sync beside the plugin list (`syncMergedPak`), purge's restore, `lmm load-order` and the reorder modal's load-order tab, and the collection gate's `file_load_order:<id>` (#620); a `FileListModSettings` order (#646) is written by `internal/core/modsettings_sync.go`, and a `CollectionLoadOrder` one is what a Vortex collection's top-level `loadOrder` fills |
 | `LayoutNeutral` | `LayoutNeutral()` (a marker) | `generic-files`, `cyberpunk2077`, `witcher3` | treats a switch between two layout-neutral adapters as moving nothing: no reinstall warning on `lmm game edit --adapter`, the game page or verify's `adapter_suggested` note (#635) |
 | `PrefixConsumer` | `UsesPrefix(g) bool` | `bethesda`, `baldurs-gate-3` | reports a prefix it cannot resolve as a `prefix_unresolved` finding (`lmm verify`, `lmm game show`) |
-| `LeftoverAttributor` | `StructuralDir(g, rel) bool`, `AttributeLeftovers(g, req) []LeftoverClaim` | `bethesda`, `bepinex` | attribution of a mod's leftover files (`internal/core/leftovers.go`, #689): a structural folder is never attributed into by its baseline alone, and a claim names a leftover in a shared folder by the game's naming convention; core still judges every claim |
+| `LeftoverAttributor` | `StructuralDir(g, rel) bool`, `AttributeLeftovers(g, req) []LeftoverClaim` | `bethesda`, `bepinex` | attribution of a mod's leftover files (`internal/core/leftovers.go`, #689): a baseline attributes only inside a folder lmm created for the mod, so a claim by the game's naming convention is the only way a leftover in a shared or stock folder is found; core still judges every claim |
 
 ### FileRouter
 
@@ -401,22 +401,27 @@ the list into the prefix after every deploying flow
 ### LeftoverAttributor
 
 A fresh install (#689) sets aside the files a mod left behind. Core finds
-most of them from each directory's deploy-time baseline: in a directory only
-one mod deploys into, a name the baseline does not hold is that mod's. Two
-things the baseline cannot answer come from the adapter. `StructuralDir`
-names the game's own folders that every mod of a kind deploys into
-(`Data/SKSE/Plugins`, `BepInEx/plugins`); a leftover there is never a mod's
-because only one mod happens to deploy there today. `AttributeLeftovers`
-claims leftovers in such shared folders by convention, from the mod's own
-deployed files: `bethesda` claims `<SE>/Plugins/<name>.ini|.toml|.json|.log`
-and a `<name>/` folder beside a deployed `<SE>/Plugins/<name>.dll`, and
-`MCM/Settings/<X>.ini` for a deployed `MCM/Config/<X>/`; `bepinex` claims
-`BepInEx/config/<name>.cfg` when `<name>` occurs as a byte string in exactly
-one deployed plugin DLL of the game, and that DLL is the mod's (the GUID of
-its `[BepInPlugin]` attribute, which BepInEx names the file after). Core lists
-the directories and reads the DLLs (`LeftoverRequest.List`, `.Contains`), and
-judges each claim with the same rules as any leftover: never a deployed file,
-an override, a captured original, a save, a link, or a name the nearest
+some of them from each directory's deploy-time baseline, but only inside a
+directory lmm created for that mod, where no other mod (of any profile, or
+of another game entry deploying to the same place) deploys: there, a name
+the baseline does not hold is the mod's. In any other directory - the
+game's own, or one other mods share - only the adapter can claim a file,
+by the mod's naming convention. `StructuralDir` names the game's own
+folders that every mod of a kind deploys into (`Data/SKSE/Plugins`,
+`BepInEx/plugins`); a leftover there is never a mod's by its baseline.
+`AttributeLeftovers` claims leftovers in such shared folders, from the
+mod's own deployed files: `bethesda` claims
+`<SE>/Plugins/<name>.ini|.toml|.json|.log` and a `<name>/` folder beside a
+deployed `<SE>/Plugins/<name>.dll`, and `MCM/Settings/<X>.ini` for a
+deployed `MCM/Config/<X>/`; `bepinex` claims `BepInEx/config/<GUID>.cfg`
+for the GUID of a `[BepInPlugin(GUID, …)]` attribute in one of the mod's
+own plugin DLLs, and never a loader config (`BepInEx.cfg`, any
+`BepInEx.*`). Core lists the directories (`LeftoverRequest.List`) and reads
+an assembly's custom-attribute string arguments from its CLI metadata
+(`LeftoverRequest.AttributeStrings`, `internal/clrmeta`: standard library
+only, capped and fuzzed); an adapter never opens a file. Core judges each
+claim with the same rules as any leftover: never a deployed file, an
+override, a captured original, a save, a link, or a name the nearest
 baseline holds.
 
 ### FileLoadOrderer

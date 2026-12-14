@@ -188,7 +188,9 @@ the mod later gives the same files even if the profile changed since.
 A fresh install (`lmm mod reinstall <mod-id> --fresh`, or **Fresh
 install…** in the web interface) is the exception: it asks the installer's
 questions again, as on a first install, with nothing preselected from your
-earlier answers. See [Fresh install](updates.md#fresh-install).
+earlier answers - except for a mod a collection installed, which gets the
+answers the collection installed it with. See
+[Fresh install](updates.md#fresh-install).
 
 ## Changing your choices later
 

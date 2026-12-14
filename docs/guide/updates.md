@@ -323,9 +323,13 @@ A fresh install:
 - sets aside the files the mod made while the game ran, such as its
   settings, logs and caches: lmm moves them to its set-aside folder and
   never deletes them;
+- puts the mod's own copy back over any of its files you changed, and
+  sets your changed copy aside too (an ordinary reinstall, deploy or
+  update keeps your changes);
 - asks the mod's FOMOD installer its questions again, as on a first
-  install. A mod that a collection installed replays the curator's
-  answers instead;
+  install. A mod that a collection installed replays the answers the
+  collection installed it with instead (a fresh update keeps the answers
+  recorded for the mod);
 - installs the version again. The mod keeps its place in the load order,
   its lock, its update setting and the profile's overrides.
 
@@ -338,16 +342,26 @@ save after an update, do that yourself.
 
 #### Which files are set aside
 
-lmm sets a file aside only when it can tell the file belongs to the mod:
+lmm sets a file aside only when it can tell the file belongs to the mod.
+Files a mod creates in its own folders are found. Files it writes into
+the game's folders are found only where lmm knows the mod's naming
+convention.
 
-- the file appeared after lmm first deployed into a folder that only this
-  mod deploys into; a new folder made there goes whole;
-- or the game's adapter recognises the file's name, even in a folder
-  other mods share: a script extender plugin's `.ini`, `.toml`, `.json` or
-  `.log`, an MCM settings file, or a BepInEx plugin's `.cfg`.
+- **The mod's own folders.** A folder lmm created when it first deployed
+  this mod, and that no other mod deploys into, in any profile: anything
+  that appeared there since is the mod's, and a new folder made inside it
+  goes whole.
+- **The game's folders.** A folder that was there before lmm deployed
+  into it, or that other mods share: only a file whose name the game's
+  adapter recognises is the mod's - a script extender plugin's `.ini`,
+  `.toml`, `.json` or `.log`, an MCM settings file, or a BepInEx plugin's
+  `<GUID>.cfg`, where the GUID is the one the plugin's own DLL declares.
+  BepInEx's own `BepInEx.cfg` is never touched.
 
-Everything else stays where it is, including the game's own files and
-files that were already in a folder before lmm first deployed there. The
+Everything else stays where it is, including the game's own files, files
+that were already in a folder before lmm first deployed there, and
+anything in a folder another game entry deploying to the same place
+uses. The
 plan lists every file it will set aside, and why. lmm only began recording
 what a folder held before its first deploy in this release, so for a mod
 deployed earlier the plan says once: "lmm started tracking files this mod
@@ -370,8 +384,14 @@ lmm mod restore-set-aside <mod-id>
 Restore puts back the newest set-aside of the mod; run it again for an
 older one. It never overwrites anything. If the mod has made a new file
 at one of the original places, restore lists it and puts nothing back
-until you move or delete that file. The mod doesn't have to be installed
-any more.
+until you move or delete that file. That includes a file you changed:
+the fresh install put the mod's own copy there, so delete it first if
+you want yours back. The mod doesn't have to be installed any more: its
+search result offers **Restore set-aside files…** too.
+
+If a fresh install fails before the new version is in place, lmm puts
+every set-aside file back itself. If it fails after, the files stay set
+aside and the error names the folder and the restore command.
 
 `lmm mod restore` is a different command: it puts back a mod's own
 deployed files after something else replaced them (see

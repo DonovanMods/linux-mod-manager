@@ -13,25 +13,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <mod-id>` puts the installed version's files back from the cache. With
   `--fresh`, the mod starts as if it had never been installed: every file
   its installed version deployed is removed, the files it made while the
-  game ran (settings, logs, caches) are set aside, its FOMOD installer asks
-  again as on a first install (a collection's mod replays the curator's
-  answers), and the version is installed again. `lmm update <mod-id>
---fresh` takes an update the same way. lmm never touches save games.
-  A file is set aside only when lmm can tell it is the mod's: it appeared
-  after lmm first deployed into a folder only that mod deploys into, or
-  the game's adapter recognises its name (a script extender plugin's
-  ini/toml/json/log, an MCM settings file, a BepInEx plugin's `.cfg`). To
-  tell, lmm now records which names each folder held before its first
-  deploy there (database schema v33). A folder deployed into before this
-  release gets that record late, and the plan says from when. Set-aside
-  files go to `<data>/set-aside/<game>/`, one folder per fresh install
-  with a manifest, and are never deleted. The new `lmm mod restore-set-aside
-<mod-id>` puts them back, and refuses while any file is in the way. The
-  web UI offers **Reinstall…** and **Fresh install…** in the library row
-  menu and the mod panel, a **Fresh install** option in a single mod's
-  update confirmation, and **Restore set-aside files…** on the mod's page.
-  New plan kinds: `mod_reinstall` and `mod_restore_set_aside`; a mod's
-  detail carries `has_set_aside`.
+  game ran (settings, logs, caches) are set aside, any of its files you
+  changed get the mod's own copy back (your copy is set aside too), its
+  FOMOD installer asks again as on a first install (a collection's mod
+  replays the answers the collection installed it with), and the version
+  is installed again. `lmm update <mod-id> --fresh` takes an update the
+  same way. lmm never touches save games. A file is set aside only when
+  lmm can tell it is the mod's: files a mod creates in its own folders -
+  folders lmm created for that mod, which no other mod deploys into - are
+  found; files it writes into the game's folders are found only where lmm
+  knows the mod's naming convention (a script extender plugin's
+  ini/toml/json/log, an MCM settings file, a BepInEx plugin's
+  `<GUID>.cfg`, the GUID read from the plugin DLL's own `[BepInPlugin]`
+  attribute). Another game entry deploying to the same place counts as
+  another mod. To tell, lmm now records which names each folder held
+  before its first deploy there, and which mod's deploy created it
+  (database schema v33). A folder deployed into before this release gets
+  that record late, and the plan says from when. Set-aside files go to
+  `<data>/set-aside/<game>/`, one folder per fresh install with a
+  manifest, and are never deleted or overwritten; a move across
+  filesystems goes through a verified temporary copy. A fresh install
+  that fails before its new version is in place puts every file back; one
+  that fails after says where the files are. The new `lmm mod
+restore-set-aside <mod-id>` puts them back, and refuses while any file is
+  in the way. The web UI offers **Reinstall…** and **Fresh install…** in
+  the library row menu and the mod panel, a **Fresh install** option in a
+  single mod's update confirmation, and **Restore set-aside files…** on
+  the mod's page and, once it is uninstalled, its search result. New plan
+  kinds: `mod_reinstall` and `mod_restore_set_aside`; a mod's detail
+  carries `has_set_aside`.
 
 ## [2.4.0] - 2026-12-14
 
