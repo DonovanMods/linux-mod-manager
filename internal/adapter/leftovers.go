@@ -1,0 +1,74 @@
+package adapter
+
+import (
+	"strings"
+
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+)
+
+// LeftoverAttributor is the optional capability of an adapter whose game's
+// mods leave files by a naming convention (#689, design
+// docs/plans/2026-12-14-fresh-install-design.md §2): an SKSE plugin's
+// Data/SKSE/Plugins/<name>.ini beside its <name>.dll, a BepInEx plugin's
+// BepInEx/config/<guid>.cfg. Core's attribution asks it for two things a
+// directory's deploy-time baseline cannot answer on its own:
+//
+//   - which directories are STRUCTURAL - the game's own folders every mod
+//     of a kind deploys into, such as Data/SKSE/Plugins or BepInEx/plugins.
+//     Core never attributes a leftover there by the baseline alone, even
+//     when only one mod deploys into it today;
+//   - which leftovers in such a shared directory are one mod's by name.
+//
+// It is pure, like every adapter: core lists directories and reads the
+// deployed files it is asked about (LeftoverRequest.List, .Contains), and
+// then judges every claim itself - a claimed path that is another mod's
+// deployed file, a profile override, a captured original, a save, a link,
+// or a name the directory's baseline holds is never moved.
+type LeftoverAttributor interface {
+	// StructuralDir reports whether rel, a mod_path-relative directory
+	// (slash-separated, "" for the mod_path itself), is one of g's
+	// structural directories.
+	StructuralDir(g *domain.Game, rel string) bool
+	// AttributeLeftovers names the leftovers req.Mod's files claim by g's
+	// conventions, none when it has none.
+	AttributeLeftovers(g *domain.Game, req LeftoverRequest) []LeftoverClaim
+}
+
+// LeftoverRequest is what AttributeLeftovers is asked about. Every path is
+// relative to the game's mod_path and slash-separated.
+type LeftoverRequest struct {
+	// Mod is the deployed files of the mod whose leftovers are wanted.
+	Mod []string
+	// Others is every other mod's deployed files, in every profile of the
+	// game.
+	Others []string
+	// List returns the names directly in a directory, nil when it does not
+	// exist or cannot be read.
+	List func(dir string) []string
+	// Contains reports whether the deployed file rel holds needle as a
+	// byte string; false when it cannot be read.
+	Contains func(rel string, needle []byte) bool
+}
+
+// LeftoverClaim is one leftover an adapter attributes to a mod: a file, or
+// a directory whose whole subtree is claimed.
+type LeftoverClaim struct {
+	// Path is the leftover, mod_path-relative and slash-separated.
+	Path string
+	// Rule names the convention that claims it ("skse-plugin-config"), for
+	// the reason core records with it.
+	Rule string
+}
+
+// FoldDir reports whether rel, a slash-separated relative directory, is
+// one of dirs, case-insensitively - the Windows-authored mods a structural
+// table describes spell a folder either way.
+func FoldDir(rel string, dirs []string) bool {
+	rel = strings.Trim(rel, "/")
+	for _, d := range dirs {
+		if strings.EqualFold(rel, d) {
+			return true
+		}
+	}
+	return false
+}
