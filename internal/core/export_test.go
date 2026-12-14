@@ -599,3 +599,14 @@ func CacheLinkOwnerForTest(ctx context.Context, cacheRoot, name, path string) (s
 	owner, ok := t.cacheLinkOwner(name, path)
 	return owner, ok, t.unchecked, t.err
 }
+
+// DirBaselineForTest reads gameID's deploy-time baseline of dir (#689).
+func (s *Service) DirBaselineForTest(ctx context.Context, gameID, dir string) (*db.DirBaseline, error) {
+	return s.db.DirBaseline(ctx, gameID, dir)
+}
+
+// ForgetDirBaselinesForTest drops gameID's baselines of dirs: a game
+// deployed into before baselines existed (#689).
+func (s *Service) ForgetDirBaselinesForTest(ctx context.Context, gameID string, dirs ...string) error {
+	return s.db.ForgetDirBaselines(ctx, gameID, dirs)
+}

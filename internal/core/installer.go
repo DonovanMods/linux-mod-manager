@@ -116,6 +116,10 @@ type Installer struct {
 	// repair's, a purge's - never does. Nil - an Installer built without a
 	// Service - hands nothing on.
 	heirs *heirSource
+
+	// baseline takes the deploy-time baseline of every directory this
+	// Installer deploys into (#689, dir_baseline.go); made on first use.
+	baseline *baseliner
 }
 
 // NewInstaller creates a new installer
@@ -903,7 +907,7 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 			continue
 		}
 
-		if err := i.place(game, file, srcPath, dstPath); err != nil {
+		if err := i.placeBaselined(ctx, game, file, srcPath, dstPath); err != nil {
 			rollbackErr := i.rollbackDeploy(game, deployed)
 			// A rolled-back install must leave no hole either: every file
 			// it removed on the way out gets its original back, including
@@ -1234,7 +1238,7 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 			skipped[file] = true
 			continue
 		}
-		if err := i.place(game, file, srcPath, dstPath); err != nil {
+		if err := i.placeBaselined(ctx, game, file, srcPath, dstPath); err != nil {
 			cleanupErr := i.unplace(game, file, dstPath)
 			rollbackFiles := append(append([]domain.DeployPath(nil), replacedOrAdded...), file)
 			rollbackErr := i.restoreOldFiles(oldCache, game, oldMod, removedOld, rollbackFiles, oldSet)
@@ -1638,7 +1642,7 @@ func (i *Installer) uninstallReporting(ctx context.Context, game *domain.Game, m
 	}
 	// Pruned even on failure: the paths in removed are gone either way, so
 	// the directories they emptied are lmm's to tidy either way.
-	cleanupRemoved(game, removed)
+	forgetBaselines(ctx, i.db, i.log, game.ID, cleanupRemoved(game, removed))
 	return err
 }
 
@@ -1737,6 +1741,7 @@ func (i *Installer) uninstall(ctx context.Context, game *domain.Game, mod *domai
 			continue
 		}
 
+		_, statErr := os.Lstat(dstPath)
 		if err := removeDeployed(linkerFor(i.linker, game, file), dstPath, rc.ownCopy); err != nil {
 			return removed, held, fmt.Errorf("undeploying %s: %w", file, err)
 		}
@@ -1744,6 +1749,11 @@ func (i *Installer) uninstall(ctx context.Context, game *domain.Game, mod *domai
 			i.noteUnverified(file, rc.legacy)
 		}
 		removed = append(removed, file)
+		if statErr == nil {
+			// #689: lmm's file was there, so lmm deployed into its
+			// directory before - a baseline taken there next is late.
+			i.baselines().noteRemoved(game, []domain.DeployPath{file})
+		}
 		// #633: the next mod in load order that ships the path takes it,
 		// over the original lmm keeps set aside.
 		if i.handOffPath(ctx, game, profileName, ho, others, file, dstPath) {

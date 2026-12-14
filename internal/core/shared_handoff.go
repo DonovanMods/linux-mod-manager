@@ -519,7 +519,7 @@ func (i *Installer) placeHeir(ctx context.Context, game *domain.Game, profileNam
 		return false
 	}
 	srcPath := i.cache.GetFilePath(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}, item.member)
-	if err := i.place(game, file, srcPath, dstPath); err != nil {
+	if err := i.placeBaselined(ctx, game, file, srcPath, dstPath); err != nil {
 		i.log.Warn("could not hand a shared path to the next mod in load order", "path", dstPath, "err", err)
 		i.noteHeld(fmt.Sprintf("%s: could not deploy %s's file there in place of the removed mod's (%v); the next deploy puts it in place", file, modLabel(mod), err))
 		return false

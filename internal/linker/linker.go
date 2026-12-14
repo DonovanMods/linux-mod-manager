@@ -77,9 +77,12 @@ func New(method domain.LinkMethod) Linker {
 // directory one of those leaves behind now persists. That is the trade:
 // leaving a stray empty directory is cosmetic, and removing a directory
 // the game shipped is not.
-func CleanupEmptyDirs(basePath string, removedFiles []string) {
+//
+// It returns the directories it removed, absolute, in the order it removed
+// them (#689: core drops each one's deploy-time baseline).
+func CleanupEmptyDirs(basePath string, removedFiles []string) (removedDirs []string) {
 	if basePath == "" {
-		return
+		return nil
 	}
 	base := filepath.Clean(basePath)
 	// Every ancestor step must stay strictly INSIDE base: that is what
@@ -102,8 +105,10 @@ func CleanupEmptyDirs(basePath string, removedFiles []string) {
 			if err := os.Remove(dir); err != nil {
 				break
 			}
+			removedDirs = append(removedDirs, dir)
 		}
 	}
+	return removedDirs
 }
 
 // realDirChain reports whether every step from dir up to (but not

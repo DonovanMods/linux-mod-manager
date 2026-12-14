@@ -133,6 +133,7 @@ func (d *DB) migrations() []func(context.Context, migrationExec) error {
 		migrateV30,
 		migrateV31,
 		migrateV32,
+		migrateV33,
 	}
 }
 
@@ -974,4 +975,52 @@ func migrateV32(ctx context.Context, d migrationExec) error {
 		)
 	`)
 	return err
+}
+
+// migrateV33 adds the deploy-time baseline (#689): dir_baselines, one row
+// per directory of a game's deployed tree that lmm has deployed into, and
+// dir_baseline_entries, one row per name that directory held before lmm
+// first wrote into it. A name not among them appeared after lmm started
+// deploying there, so it is not the game's own - what lets a fresh install
+// tell a mod's leftovers from the game's files.
+//
+// Game-wide, not per profile: the deployed tree is the game's, shared by
+// every profile. The path is absolute, as the directory was when the
+// baseline was taken: a game whose mod_path moves gets new baselines at
+// its next deploy rather than another directory's. dev and ino are the
+// directory's identity when it was taken, so a directory removed and made
+// again outside lmm is never judged by its predecessor's baseline. late
+// marks a baseline taken where lmm had deployed before the record existed
+// (whatever was there then, old leftovers included, counts as the game's);
+// created marks a directory lmm itself made on the way to a file.
+//
+// One row per name rather than a blob, so a Data/ of ten thousand entries
+// is written once and read with one query. The entries go with their
+// directory by foreign key.
+func migrateV33(ctx context.Context, d migrationExec) error {
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS dir_baselines (
+			game_id TEXT NOT NULL,
+			path TEXT NOT NULL,
+			taken_at DATETIME NOT NULL,
+			late INTEGER NOT NULL DEFAULT 0,
+			created INTEGER NOT NULL DEFAULT 0,
+			dev INTEGER NOT NULL DEFAULT 0,
+			ino INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (game_id, path)
+		)`,
+		`CREATE TABLE IF NOT EXISTS dir_baseline_entries (
+			game_id TEXT NOT NULL,
+			path TEXT NOT NULL,
+			name TEXT NOT NULL,
+			PRIMARY KEY (game_id, path, name),
+			FOREIGN KEY (game_id, path) REFERENCES dir_baselines(game_id, path)
+				ON DELETE CASCADE ON UPDATE CASCADE
+		)`,
+	} {
+		if _, err := d.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("adding the directory baselines: %w", err)
+		}
+	}
+	return nil
 }

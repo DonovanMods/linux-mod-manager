@@ -239,7 +239,7 @@ func (s *Service) purgeMods(ctx context.Context, game *domain.Game, profileName 
 		spec.emit(w)
 	}
 
-	cleanupRemoved(game, removed)
+	forgetBaselines(ctx, s.db, s.logger(), game.ID, cleanupRemoved(game, removed))
 	spec.emit(StepEvent{Scope: Scope{Op: spec.op}, Phase: PurgeComplete})
 	return nil
 }
@@ -1707,7 +1707,7 @@ func (s *Service) removeRecordedPaths(ctx context.Context, game *domain.Game, pr
 		}
 	}
 	for _, root := range roots {
-		cleanupRemoved(rootGames[root], removed[root])
+		forgetBaselines(ctx, s.db, s.logger(), rootGames[root].ID, cleanupRemoved(rootGames[root], removed[root]))
 	}
 	return left, nil
 

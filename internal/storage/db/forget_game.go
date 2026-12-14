@@ -82,8 +82,8 @@ func (d *DB) GameHeldRecords(ctx context.Context, gameID string) (int, error) {
 // ForgetGame deletes every row lmm keeps for gameID, in one transaction
 // (#687): its installed_mods rows (whose file ids, checks and
 // managed-elsewhere files go with them, by foreign key), its deploy
-// records, and its per-game source records - manual-only marks and file
-// lists. It touches no file. It reports how many
+// records, its per-game source records - manual-only marks and file
+// lists - and its directory baselines (#689). It touches no file. It reports how many
 // installed rows it deleted. A caller decides first that the game is
 // one games.yaml does not list and that nothing it deployed can still be
 // on disk; this only deletes.
@@ -94,7 +94,7 @@ func (d *DB) ForgetGame(ctx context.Context, gameID string) (int, error) {
 	}
 	defer tx.Rollback() //nolint:errcheck // rollback after commit is a no-op
 	var mods int
-	for _, table := range []string{"deployed_files", "managed_elsewhere_files", "installed_mods", "manual_only_mods", "mod_file_lists"} {
+	for _, table := range []string{"deployed_files", "managed_elsewhere_files", "installed_mods", "manual_only_mods", "mod_file_lists", "dir_baselines"} {
 		res, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE game_id = ?`, gameID)
 		if err != nil {
 			return 0, fmt.Errorf("forgetting %s's %s: %w", gameID, table, err)
@@ -115,7 +115,8 @@ func (d *DB) ForgetGame(ctx context.Context, gameID string) (int, error) {
 
 // RecordedGameIDs returns every game id lmm holds a row for, sorted
 // (#687): an installed row, a deploy record, a manual-only mark or a
-// cached file list - every table ForgetGame clears.
+// cached file list or a directory baseline (#689) - every table
+// ForgetGame clears.
 func (d *DB) RecordedGameIDs(ctx context.Context) (out []string, err error) {
 	rows, err := d.QueryContext(ctx, `
 		SELECT game_id FROM installed_mods
@@ -123,6 +124,7 @@ func (d *DB) RecordedGameIDs(ctx context.Context) (out []string, err error) {
 		UNION SELECT game_id FROM managed_elsewhere_files
 		UNION SELECT game_id FROM manual_only_mods
 		UNION SELECT game_id FROM mod_file_lists
+		UNION SELECT game_id FROM dir_baselines
 		ORDER BY game_id
 	`)
 	if err != nil {
