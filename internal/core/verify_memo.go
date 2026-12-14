@@ -195,13 +195,29 @@ func (s *Service) verifyFingerprint(ctx context.Context, game *domain.Game, prof
 	if prof, err := config.LoadProfile(s.ConfigDir(), game.ID, profile); err == nil && prof != nil {
 		refs := make([]string, 0, len(prof.Mods))
 		for _, ref := range prof.Mods {
-			refs = append(refs, fmt.Sprintf("ref\x1f%s\x1f%s\x1f%s\x1f%t",
-				ref.SourceID, ref.ModID, ref.Version, ref.Locked))
+			// #687: and what decides a listed-not-installed row.
+			refs = append(refs, fmt.Sprintf("ref\x1f%s\x1f%s\x1f%s\x1f%t\x1f%t",
+				ref.SourceID, ref.ModID, ref.Version, ref.Locked, listedAwaitsNothing(ref)))
 		}
 		sort.Strings(refs)
 		for _, ref := range refs {
 			_, _ = fmt.Fprintln(h, ref)
 		}
+		// #616: the plugin list the drift check compares against.
+		if !prof.Plugins.IsZero() {
+			_, _ = fmt.Fprintf(h, "plugins\x1f%q\n", fmt.Sprint(prof.Plugins))
+		}
+		// #620: the load orders the drift check compares against.
+		for _, id := range prof.LoadOrders.IDs() {
+			_, _ = fmt.Fprintf(h, "loadorder\x1f%s\x1f%q\n", id, prof.LoadOrders[id])
+		}
+	}
+	// #616: the game's own list files, which the game and other tools edit
+	// out of process.
+	_, _ = fmt.Fprintf(h, "pluginlist\x1f%s\n", s.pluginListToken(game))
+	// #620: likewise the game's load-order lists (modlist.txt).
+	if tok := s.loadOrderToken(game); tok != "" {
+		_, _ = fmt.Fprintf(h, "loadorderlist\x1f%s\n", tok)
 	}
 
 	// The deployed_files checksum rows - verify's own FIRST read
@@ -255,6 +271,33 @@ func (s *Service) verifyFingerprint(ctx context.Context, game *domain.Game, prof
 
 	if err := fingerprintTree(ctx, h, game.ModPath); err != nil {
 		return "", err
+	}
+
+	// #629: the files deployed under the game root are not under the mod
+	// path the walk above covers, and the install directory is the game's
+	// own tree - too big to walk for a handful of files. Each recorded
+	// game-root path is stat'ed instead: its record and its state on disk.
+	deployed, err := s.db.ListDeployedFiles(ctx, game.ID, profile)
+	if err != nil {
+		return "", fmt.Errorf("fingerprinting deployed files: %w", err)
+	}
+	for _, row := range deployed {
+		if row.Path.Root == domain.RootModPath {
+			continue
+		}
+		token := "absent"
+		if info, err := os.Lstat(deployTarget(game, row.Path)); err == nil {
+			token = fmt.Sprintf("%d\x1f%d\x1f%s", info.Size(), info.ModTime().UnixNano(), info.Mode())
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			token = "error"
+		}
+		// #636: a prefix file is stat'ed the same way, under its own
+		// tag, so it is never one game-root file of the same name.
+		tag := "rootfile"
+		if row.Path.IsPrefix() {
+			tag = "prefixfile"
+		}
+		_, _ = fmt.Fprintf(h, "%s\x1f%s\x1f%s\x1f%s\x1f%s\n", tag, row.Path.Rel, row.SourceID, row.ModID, token)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

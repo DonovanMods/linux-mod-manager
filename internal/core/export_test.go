@@ -10,6 +10,7 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/db"
 )
 
@@ -28,7 +29,7 @@ func (s *Service) DownloadModForTest(ctx context.Context, sourceID string, game 
 		return nil, err
 	}
 	defer release()
-	return s.downloadMod(ctx, sourceID, game, mod, file, sink)
+	return s.downloadMod(ctx, sourceID, game, mod, file, fomodInput{}, sink)
 }
 
 // NewDownloaderWithoutBackoffForTest is NewDownloader with the retry backoff
@@ -100,6 +101,12 @@ func (s *Service) SetAfterDeployLinkForTest(fn func(file string)) {
 	s.afterDeployLink = fn
 }
 
+// SetImportSwitchPlannedForTest arms the hook between an import's switch
+// plan and its apply (#666).
+func (s *Service) SetImportSwitchPlannedForTest(fn func()) {
+	s.importSwitchPlanned = fn
+}
+
 // SetAfterInstallSaveForTest arms the BATCH install engine's
 // post-SaveInstalledMod hook so a test can cancel the ctx after the DB row
 // lands but before ensureProfileExists's own read (the NEW-6 race).
@@ -143,7 +150,7 @@ func (s *Service) GetInstallerForProfileForTest(ctx context.Context, game *domai
 // classification rules (copy vs extract mode, symlink detection, tilde
 // expansion) are pinned directly by importer_test.go.
 func (i *Importer) ScanModPathForTest(ctx context.Context, game *domain.Game, installedMods []domain.InstalledMod, opts ScanOptions) ([]ScanResult, error) {
-	return i.scanModPath(ctx, game, installedMods, opts)
+	return i.scanModPath(ctx, game, installedMods, opts, nil)
 }
 
 // FindDuplicateModForTest exposes findDuplicateMod, unexported by the same
@@ -214,7 +221,7 @@ func (s *Service) ApplyModUpdateForTest(ctx context.Context, sourceID, modID, ga
 		return err
 	}
 	defer release()
-	return s.applyModUpdate(ctx, sourceID, modID, gameID, profileName, newVersion, fileIDs)
+	return s.applyModUpdate(ctx, sourceID, modID, gameID, profileName, newVersion, "", domain.FomodRecord{}, fileIDs)
 }
 
 // ConvergeDeployedFilesForTest exposes convergeDeployedFiles behind the same
@@ -299,6 +306,16 @@ func NewLoaderRequirementForTest(game *domain.Game, modName, kind, version, evid
 	return newLoaderRequirement(game, modName, kind, version, evidence)
 }
 
+// MergeLoaderRequirementsForTest is the decide step's merge of several
+// mods' loader refusals into one (#602), as the engine builds it.
+func MergeLoaderRequirementsForTest(errs ...*LoaderRequiredError) *LoaderRequiredError {
+	refusals := make([]AcquireRefusal, 0, len(errs))
+	for _, e := range errs {
+		refusals = append(refusals, AcquireRefusal{Err: e})
+	}
+	return mergeLoaderRequirements(refusals)
+}
+
 // OweProfileDisabledBackfillForTest puts the Service in the state
 // migrateV17 leaves a database an older lmm wrote: the one-time
 // profile-document backfill (#431) is owed. Every test database is created
@@ -331,6 +348,14 @@ func (s *Service) SetBeforeProfileBackfillScanForTest(fn func()) {
 // did - or restores it when fn is nil.
 func (s *Service) SetProfileMarkerForTest(fn func(path string, mods []domain.ModReference) ([]domain.ModReference, error)) {
 	s.profileMarker = fn
+}
+
+// SetAfterExtractForTest arms the acquire's post-extract seam: fn runs
+// with the archive's base name once it is extracted into its pristine tree,
+// so a test can panic where an extractor or an adapter's layout would
+// (#628).
+func (s *Service) SetAfterExtractForTest(fn func(archive string)) {
+	s.afterExtract = fn
 }
 
 // SetNestedTreeHookForTest arms verify's nested-BepInEx-tree seam: fn runs
@@ -423,4 +448,154 @@ func WithAutoTargetForTest(ref CatalogModRef, modID string) CatalogModRef {
 // (#592) directly, as the update check's backfill does.
 func (s *Service) SetModCategoryNameForTest(ctx context.Context, sourceID, modID, gameID, profileName, name string) error {
 	return s.db.SetModCategoryName(ctx, sourceID, modID, gameID, profileName, name)
+}
+
+// FomodVariantForTest exposes fomodVariant (#614): the cache variant a
+// recorded choice set names.
+func FomodVariantForTest(c domain.FomodChoices) string { return fomodVariant(c) }
+
+// SetReinstallTxnOpenedForTest arms fillPrimaryCache's seam: fn is told the
+// key of every same-version reinstall transaction it opens (#614).
+func (s *Service) SetReinstallTxnOpenedForTest(fn func(cache.Key)) { s.reinstallTxnOpened = fn }
+
+// ImportForTest saves an imported profile document with nothing held back
+// - importDocument with a zero adjustment - for the ProfileManager tests of
+// the save itself (path validation, the default flag, cancellation).
+// Production imports go through ApplyImport and its gates (#621).
+func (pm *ProfileManager) ImportForTest(ctx context.Context, data []byte, force bool) (*domain.Profile, error) {
+	return pm.importDocument(ctx, data, force, importAdjust{})
+}
+
+// RecordManualOnlyForTest records sourceID's modID as manual-only for gameID
+// (#543) the way a refused download does, without a download - for tests of
+// the flows that clear it (#627).
+func (s *Service) RecordManualOnlyForTest(ctx context.Context, gameID, sourceID, modID string) {
+	s.recordManualOnly(ctx, gameID, sourceID, modID)
+}
+
+// SetPluginListBeforeWriteForTest installs fn as the pluginListBeforeWrite
+// seam (#616 review 3: a list saved between the read and the write) and
+// returns a func that removes it.
+func SetPluginListBeforeWriteForTest(fn func()) func() {
+	pluginListBeforeWrite = fn
+	return func() { pluginListBeforeWrite = nil }
+}
+
+// SetRenameRecipeForTest replaces the rename that moves an extracted
+// collection recipe into the cache (#607), so a test can force the
+// cross-device (EXDEV) path; the returned func restores it.
+func SetRenameRecipeForTest(f func(oldpath, newpath string) error) (restore func()) {
+	old := renameRecipe
+	renameRecipe = f
+	return func() { renameRecipe = old }
+}
+
+// SyncLoadOrdersForTest runs the file load-order sync (#620) on its own,
+// as the choke point would, for a state no flow reaches (a folder removed
+// after a deploy).
+func (s *Service) SyncLoadOrdersForTest(ctx context.Context, game *domain.Game, profileName string) []FileLoadOrderResult {
+	return s.syncLoadOrders(ctx, game, profileName)
+}
+
+// CountHeirListingsForTest counts the cache entries every flow lists for
+// the heirs of a shared path (#633) until the returned func restores the
+// previous hook.
+func CountHeirListingsForTest(count func()) (restore func()) {
+	prev := heirListingHook
+	heirListingHook = count
+	return func() { heirListingHook = prev }
+}
+
+// CountHeirCandidateReadsForTest counts the reads of a profile's heir
+// candidates (#638) until the returned func restores the previous hook.
+func CountHeirCandidateReadsForTest(count func()) (restore func()) {
+	prev := heirCandidatesHook
+	heirCandidatesHook = count
+	return func() { heirCandidatesHook = prev }
+}
+
+// RecordOverrideWriteForTest records, as applyOneOverride does just before
+// a write, that an override is about to write content at rel of gameID's
+// install path, over lmm's own earlier write prev - without writing it: the
+// state a crash between the record and the write leaves (#631 review).
+func (s *Service) RecordOverrideWriteForTest(gameID, rel string, content, prev []byte) error {
+	return s.originalsStoreFor(gameID).recordOverrideWrite(rel, content, sha256Hex(prev), false, nil)
+}
+
+// SetLoadOrderEditAfterSaveForTest sets the hook ApplyFileLoadOrderEdit
+// calls between its profile write and its list write (#620), until the
+// returned func restores the previous one.
+func SetLoadOrderEditAfterSaveForTest(f func()) (restore func()) {
+	prev := loadOrderEditAfterSave
+	loadOrderEditAfterSave = f
+	return func() { loadOrderEditAfterSave = prev }
+}
+
+// FileSetVariantForTest exposes fileSetVariant (#639): the cache variant of
+// base's tree built from exactly the files ids.
+func FileSetVariantForTest(base string, ids []string) string { return fileSetVariant(base, ids) }
+
+// IsArchiveTreeOfForTest exposes isArchiveTreeOf (#644): variant is an
+// archive variant of base's tree.
+func IsArchiveTreeOfForTest(variant, base string) bool { return isArchiveTreeOf(variant, base) }
+
+// ProfileDriftForTest exposes profileDriftOf: game's active profile's drift
+// summary (#641), which production reads through GameStatus.
+func (s *Service) ProfileDriftForTest(ctx context.Context, game *domain.Game) (*ProfileDrift, error) {
+	return s.profileDriftOf(ctx, game)
+}
+
+// ConvergeLastCopiesForTest is the paths convergeDeployedFiles kept because
+// the deployed copy was the only one left (#645).
+func ConvergeLastCopiesForTest(r *ConvergeResult) []ConvergedFile {
+	out := make([]ConvergedFile, 0, len(r.lastCopies))
+	for _, lc := range r.lastCopies {
+		out = append(out, lc.ConvergedFile)
+	}
+	return out
+}
+
+// SetRefBatchItemsForTest sizes every profileRefBatch s makes (#661): 1
+// saves after every upsert, as the per-item writes did.
+func (s *Service) SetRefBatchItemsForTest(n int) {
+	s.refBatchItems = n
+}
+
+// ProfileSavesForTest is how many profile saves s's ProfileManagers have
+// made so far (#661).
+func (s *Service) ProfileSavesForTest() int64 {
+	return s.profileSaves.Load()
+}
+
+// ForgetFileListVouchesForTest drops the file-list store's in-memory
+// change-signal answers (#676), so a test's next read asks the source.
+func ForgetFileListVouchesForTest(s *Service) {
+	s.fileLists.mu.Lock()
+	defer s.fileLists.mu.Unlock()
+	s.fileLists.vouches = nil
+}
+
+// SetChangeTimeUntrustedForTest makes every filesystem one whose inode
+// change time lmm does not trust (NTFS, FUSE, exFAT), until restore.
+func SetChangeTimeUntrustedForTest() (restore func()) {
+	prev := fsKeepsChangeTime
+	fsKeepsChangeTime = func(string) bool { return false }
+	return func() { fsKeepsChangeTime = prev }
+}
+
+// SetCacheLinkWalkBudgetForTest sets the adopt scan's scan-wide cache-link
+// walk budget (#685 review) for the rest of the test.
+func SetCacheLinkWalkBudgetForTest(t interface{ Cleanup(func()) }, n int) {
+	old := cacheLinkWalkBudget
+	cacheLinkWalkBudget = n
+	t.Cleanup(func() { cacheLinkWalkBudget = old })
+}
+
+// CacheLinkOwnerForTest runs the adopt scan's cache-link walk over path
+// (entry name) with ctx, against cacheRoot, and reports what it found, the
+// entries it could not finish, and the error it ended with.
+func CacheLinkOwnerForTest(ctx context.Context, cacheRoot, name, path string) (string, bool, []string, error) {
+	t := &scanTracking{ctx: ctx, cacheRoot: cacheRoot, budget: cacheLinkWalkBudget}
+	owner, ok := t.cacheLinkOwner(name, path)
+	return owner, ok, t.unchecked, t.err
 }

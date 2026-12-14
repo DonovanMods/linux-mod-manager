@@ -1,10 +1,14 @@
 package core
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 )
 
 // --- ImportPlan/ApplyImport (Phase 6b Task 8) ---
@@ -16,6 +20,11 @@ import (
 // parses the given data and inspects existing DB/cache/profile state, but
 // never writes anything.
 type ImportPlan struct {
+	// todoMode says the plan runs as a collection import's (or its
+	// finish's), where a failure is the item's to-do (#660): a FOMOD
+	// question's text then names the to-do, not a command to run again.
+	todoMode bool `json:"-"`
+
 	// Profile is the parsed-but-not-yet-saved profile (ProfileManager.
 	// ParseProfile's result) - its Name/Mods drive both the CLI's preview
 	// print and ApplyImport's own save step.
@@ -74,6 +83,27 @@ type ImportPlan struct {
 	NeedsRedownload []domain.ModReference `json:"needs_redownload"`
 	Missing         []domain.ModReference `json:"missing"`
 
+	// ReinstallReasons says, keyed by domain.ModKey, why a NeedsRedownload
+	// entry reinstalls a mod the profile already has at that version:
+	// ReinstallFilesChanged, for a document that pins another set of its
+	// files (#639). Absent for every other entry. Additive; omitted when
+	// empty.
+	ReinstallReasons map[string]string `json:"reinstall_reasons,omitempty"`
+
+	// Heals is each NeedsRedownload or Missing mod whose stored file ids
+	// still mix main files of more than one version (#662): the import
+	// installs one version's main files with every secondary file, and
+	// records those ids on the reference. Read from the source at plan
+	// time for the user's own references with more than one file; a
+	// collection's are installed as the curator chose them, which the
+	// collection's own notes say. Additive; absent when there are none.
+	Heals []StoredFilesHeal `json:"heals,omitempty"`
+	// HealsUnchecked counts the user references with several stored files
+	// that the plan did not look up (#662: it looks up at most 25); one
+	// among them that needs a heal is healed when the import reaches it,
+	// with a warning. omitzero.
+	HealsUnchecked int `json:"heals_unchecked,omitzero"`
+
 	// WorkshopCollection describes the Steam Workshop collection this plan
 	// was built from, when it was built from one
 	// (Service.PlanWorkshopCollectionImport, #269 W2): what the collection
@@ -82,10 +112,39 @@ type ImportPlan struct {
 	// this addition byte-identical for every existing golden.
 	WorkshopCollection *WorkshopCollection `json:"workshop_collection,omitempty"`
 
+	// Collection describes the lmm collection document (version 1, #621)
+	// this plan was built from (Service.PlanCollectionImport): the gate's
+	// verdict, the matched game, the hooks, overrides and external items.
+	// Nil - and absent - for a version-0 import, so every existing golden
+	// is unchanged.
+	Collection *CollectionImport `json:"collection,omitempty"`
+
+	// Hooks lists every hook the imported document carries (#621): scripts
+	// lmm runs, so ApplyImport saves them only with
+	// ProfileImportOptions.WithHooks. RestrictedOverrides lists the
+	// document's overrides that do not target a text config file, which
+	// ApplyImport skips unless ProfileImportOptions.AllowAnyOverrides
+	// (import_gates.go). Both apply to every document import, version 0
+	// included, and both are absent when empty, so a document with neither
+	// plans exactly as before.
+	Hooks               []ImportHook         `json:"hooks,omitempty"`
+	RestrictedOverrides []RestrictedOverride `json:"restricted_overrides,omitempty"`
+	// TreeInputs lists the mods that install with an exact file list or
+	// binary patches (#610), every patch with why it needs
+	// --allow-any-overrides when it does: without it, Apply refuses an
+	// import with one (ErrCodePatch). For every document import, version 0
+	// included; absent when no mod has either.
+	TreeInputs []ImportTreeInputs `json:"tree_inputs,omitempty"`
+	// Overrides lists every override path the document carries, held back
+	// or not, in path order (#621 review N1): a file the import writes into
+	// the game directory is never one the user did not see. Absent when
+	// the document has none.
+	Overrides []string `json:"overrides,omitempty"`
+
 	// Exists reports whether a profile with this name is already saved for
 	// the game - purely informational (e.g. so a caller can warn before even
 	// attempting the save); ApplyImport does not consult it, instead letting
-	// ProfileManager.ImportWithOptions' own existence check (driven by
+	// ProfileManager.importDocument' own existence check (driven by
 	// ProfileImportOptions.Force) produce the authoritative error.
 	Exists bool `json:"exists"`
 
@@ -101,9 +160,44 @@ type ImportPlan struct {
 	ActiveProfile string `json:"active_profile,omitempty"`
 
 	// data is the raw import bytes, preserved so ApplyImport can hand them
-	// to ProfileManager.ImportWithOptions unchanged - PlanImport parses via
+	// to ProfileManager.importDocument unchanged - PlanImport parses via
 	// ParseProfile purely for preview, without persisting anything.
 	data []byte
+
+	// collectionState is what a collection import adds to the saved profile
+	// beyond its version-0 document (#621): nil for every other plan.
+	collectionState *collectionState
+	// bundle is a collection container's bundled files (#623): what the
+	// apply keeps for the lmm-collection source, and what it holds back.
+	bundle *pendingBundle
+	// patchSources names the patch uses a collection import brings itself
+	// (#610), by "<sha256>|<admission key>" (broughtUses): their patches
+	// kept in the store at plan, admitted for those targets at apply. Nil
+	// for an import that brings none, whose patches must be ones the store
+	// keeps and admits.
+	patchSources map[string]bool
+	// patchListed limits what --allow-any-overrides admits to the patches
+	// a plan listed, by "<sha256>|<admission key>" (#610 re-review: a
+	// collection update lists only the new version's); nil admits every
+	// patch the document names.
+	patchListed map[string]bool
+	// autoUpdate names the mods (domain.ModKey) whose installed rows the
+	// import writes with the auto update policy (#607: a source
+	// collection's "latest" items) - in the same write as the row, inside
+	// the import's mutation, so no other job and no cancellation can leave
+	// one on notify.
+	autoUpdate map[string]bool
+
+	// archiveMD5 is the md5 a collection records for each item's file
+	// (#609), by domain.ModKey then file id: the archive the item's
+	// recorded FOMOD choices were made against, which a replay checks
+	// first (fomodInput.fileMD5). Nil for any other import.
+	archiveMD5 map[string]map[string]string
+	// phases is a source collection's install phase per item (#609), by
+	// domain.ModKey: acquire runs in phase order, and an item's FOMOD
+	// file conditions see only earlier phases' mods (importFileStates).
+	// Nil for any other import, which has no phases.
+	phases map[string]int
 
 	// storedFileIDs maps domain.ModKey keys (for NeedsRedownload's cache-miss
 	// entries only) to that mod's DB-recorded FileIDs - preserving
@@ -125,6 +219,11 @@ type ImportPlan struct {
 	// row - External/ExternalPath. Private, like storedFileIDs: pure
 	// plan-to-apply plumbing no preview renders.
 	cachedRows map[string]domain.InstalledMod
+
+	// archiveGone holds the NeedsRedownload keys whose own row is an
+	// imported archive's tree whose cache entry is gone (#644): no download
+	// rebuilds it, so the apply fails each with ReasonArchiveTree.
+	archiveGone map[string]bool
 
 	// priorVersions maps domain.ModKey keys to the installed row being
 	// converged AWAY from - the import twin of SwitchPlan.PriorVersions (see
@@ -152,15 +251,37 @@ type ImportPlan struct {
 	// world it never saw. Unexported and outside the wire contract on
 	// purpose - see InstallPlan.snapshot's doc comment.
 	snapshot installedSnapshot `json:"-"`
+
+	// supplied and fillNames are a profile fill's (#608, profile_fill.go):
+	// per mod key, the user's own archive for each pinned file id, which
+	// acquire copies instead of downloading, and the collection's name for
+	// the mod, which stands in when the source cannot describe it. Nil for
+	// every import.
+	supplied  map[string]map[string]suppliedArchive
+	fillNames map[string]string
 }
 
 // PlanImport parses data (an exported profile) and categorizes its mods
 // against game's current installed/cache state, without saving anything or
 // touching the network - mirrors doProfileImport's preview step
 // (:411-459) exactly.
+//
+// A document naming a collection's bundled item (source lmm-collection,
+// #623) is refused: such an item comes in only with the `.lmmc` container
+// that carries it (PlanCollectionImport), whose import decides whether it
+// is admitted - a profile document must not bring in an item that import
+// held back.
 func (s *Service) PlanImport(ctx context.Context, game *domain.Game, data []byte) (*ImportPlan, error) {
+	return s.planImport(ctx, game, data, nil)
+}
+
+// planImport is PlanImport; allowBundled says which bundled references
+// (#623) the document may name - a container's own items, for its
+// collection import (PlanCollectionImport), and the profile's own, for a
+// collection update - and nil allows none. Any other is refused.
+func (s *Service) planImport(ctx context.Context, game *domain.Game, data []byte, allowBundled func(domain.ModReference) bool) (*ImportPlan, error) {
 	// #451 F3: a dry run must not promise what its own Apply refuses.
-	if err := s.refuseModPathMoved(ctx, game.ID); err != nil {
+	if err := s.refuseUndeployable(ctx, game.ID); err != nil {
 		return nil, err
 	}
 	pm := s.NewProfileManager()
@@ -168,6 +289,13 @@ func (s *Service) PlanImport(ctx context.Context, game *domain.Game, data []byte
 	profile, err := pm.ParseProfile(data)
 	if err != nil {
 		return nil, fmt.Errorf("parsing profile: %w", err)
+	}
+	// #621: what no option lets through is refused before anything else.
+	if err := checkImportedProfile(profile); err != nil {
+		return nil, err
+	}
+	if err := refuseBundledRefs(profile.Mods, allowBundled); err != nil {
+		return nil, err
 	}
 
 	_, existErr := pm.Get(ctx, game.ID, profile.Name)
@@ -189,7 +317,7 @@ func (s *Service) PlanImport(ctx context.Context, game *domain.Game, data []byte
 	// against, so ApplyImport can refuse it once profile.Name's has moved on
 	// - snapshotOf reuses installedMods rather than re-querying (see its own
 	// doc comment).
-	snapshot, err := s.snapshotOf(game.ID, installedMods)
+	snapshot, err := s.snapshotOf(ctx, game.ID, installedMods)
 	if err != nil {
 		return nil, err
 	}
@@ -234,12 +362,14 @@ func (s *Service) PlanImport(ctx context.Context, game *domain.Game, data []byte
 
 	var installed, alreadyCached, needsRedownload, missing []domain.ModReference
 	storedFileIDs := make(map[string][]string)
+	archiveGone := make(map[string]bool)
 	cachedRows := make(map[string]domain.InstalledMod) // #371 - see ImportPlan.cachedRows
 	// pickedElsewhere records which candidate row answered for each
 	// cross-profile mod, so the display stamping below describes the SAME
 	// row the classification used rather than an arbitrary one.
 	pickedElsewhere := make(map[string]domain.InstalledMod)
 	var priorVersions map[string]domain.InstalledMod // #138 - see ImportPlan.priorVersions
+	var reinstallReasons map[string]string           // #639 - see ImportPlan.ReinstallReasons
 	gameCache := s.GetGameCache(game)
 	// seen: a mod listed twice is decided by its first reference, as every
 	// other flow decides it (firstRefs), and lands in one bucket at most.
@@ -254,7 +384,7 @@ func (s *Service) PlanImport(ctx context.Context, game *domain.Game, data []byte
 		if ref.Disabled {
 			// #431: the document says this mod belongs to the profile but
 			// is switched off. It keeps its place and its pinned version in
-			// the imported document (ImportWithOptions writes the document
+			// the imported document (importDocument writes the document
 			// verbatim), and it reaches none of the four buckets below, so
 			// the import neither fetches nor deploys a mod the profile says
 			// is off. Enabling it later is what fetches it.
@@ -271,8 +401,8 @@ func (s *Service) PlanImport(ctx context.Context, game *domain.Game, data []byte
 				// branch below into a reinstall lmm has no way to perform.
 				// "Already installed" is the whole truth about it.
 				installed = append(installed, ref)
-			case ref.Version != "" && im.Version != ref.Version:
-				// #138 convergence, mirroring PlanProfileSwitch's #96 drift
+			case (ref.Version != "" && im.Version != ref.Version) || fomodDrift(ref, &im) || fileSetDrift(ref, &im):
+				// #138 convergence (and #614's FOMOD choices drift), mirroring PlanProfileSwitch's #96 drift
 				// case: the imported profile names a different version than
 				// the installed row - reinstall at the profile's version
 				// (downgrades included). ref is passed as-is: its own
@@ -286,7 +416,14 @@ func (s *Service) PlanImport(ctx context.Context, game *domain.Game, data []byte
 					priorVersions = make(map[string]domain.InstalledMod)
 				}
 				priorVersions[key] = im
-			case gameCache.Exists(game.ID, ref.SourceID, ref.ModID, im.Version):
+				// #639: a file-set drift at the same version says why.
+				if why := reinstallReason(ref, &im); why != "" {
+					if reinstallReasons == nil {
+						reinstallReasons = make(map[string]string)
+					}
+					reinstallReasons[key] = why
+				}
+			case gameCache.Exists(cache.Key{GameID: game.ID, SourceID: ref.SourceID, ModID: ref.ModID, Version: im.Version, Variant: im.Variant}):
 				// Bare Exists, deliberately, where the cross-profile branch
 				// below reads HasFileIDs (P1a re-review N5): the two ask
 				// different questions of the cache. There, the answer
@@ -301,6 +438,10 @@ func (s *Service) PlanImport(ctx context.Context, game *domain.Game, data []byte
 			default:
 				needsRedownload = append(needsRedownload, ref)
 				storedFileIDs[key] = im.FileIDs
+				if isArchiveVariant(im.Variant) {
+					// #644: an imported archive's tree; no download is it.
+					archiveGone[key] = true
+				}
 			}
 			continue
 		}
@@ -314,7 +455,7 @@ func (s *Service) PlanImport(ctx context.Context, game *domain.Game, data []byte
 		// reached importCachedMod, which deployed whatever was on disk and
 		// wrote a row claiming the whole FileIDs set and deployed = true.
 		cached := func(row domain.InstalledMod) bool {
-			return gameCache.HasFileIDs(game.ID, ref.SourceID, ref.ModID, row.Version, row.FileIDs)
+			return gameCache.HasFileIDs(cache.Key{GameID: game.ID, SourceID: ref.SourceID, ModID: ref.ModID, Version: row.Version, Variant: row.Variant}, row.FileIDs)
 		}
 		im := pickImportRow(candidates, ref, cached)
 		if len(candidates) > 0 {
@@ -357,6 +498,16 @@ func (s *Service) PlanImport(ctx context.Context, game *domain.Game, data []byte
 			// was recorded above, by the candidate scan rather than by this
 			// row: the pick is about bytes, not about what is on disk.
 			needsRedownload = append(needsRedownload, ref)
+		case fileSetDrift(ref, &im):
+			// #639: the other profile holds this version from another set
+			// of its files, so this profile's own set is fetched, as
+			// another version would be.
+			needsRedownload = append(needsRedownload, ref)
+		case isArchiveVariant(im.Variant):
+			// #644: the other profile's row is an archive it imported -
+			// its own custom build, never this profile's: fetched from
+			// the source, as a mod no profile caches would be.
+			needsRedownload = append(needsRedownload, ref)
 		case cached(im):
 			// #371: the bytes are here - install this profile's own row
 			// from the cache entry rather than calling it "installed" and
@@ -384,20 +535,42 @@ func (s *Service) PlanImport(ctx context.Context, game *domain.Game, data []byte
 	s.stampRefDisplay(missing, displayRows)
 	s.stampRefDisplay(profile.Mods, displayRows)
 
+	// #662: the user's own references this import replays, with the ids
+	// it replays - a collection's are the curator's, never healed.
+	var replayed []domain.ModReference
+	for _, ref := range slices.Concat(needsRedownload, missing) {
+		if ref.FromCollection {
+			continue
+		}
+		if ids, ok := storedFileIDs[domain.ModKey(ref.SourceID, ref.ModID)]; ok {
+			ref.FileIDs = ids
+		}
+		replayed = append(replayed, ref)
+	}
+	heals, unchecked := s.previewStoredFiles(ctx, game, replayed)
+
 	return &ImportPlan{
-		Profile:         profile,
-		Installed:       installed,
-		AlreadyCached:   alreadyCached,
-		NeedsRedownload: needsRedownload,
-		Missing:         missing,
-		Exists:          exists,
-		RecordedOnly:    recordedOnly,
-		ActiveProfile:   live,
-		data:            data,
-		storedFileIDs:   storedFileIDs,
-		cachedRows:      cachedRows,
-		priorVersions:   priorVersions,
-		snapshot:        snapshot,
+		Heals:               heals,
+		HealsUnchecked:      unchecked,
+		Hooks:               listHooks(profile.Hooks, profile.HooksExplicit),
+		RestrictedOverrides: restrictedOverrides(profile),
+		TreeInputs:          s.importTreeInputs(game, profile.Mods, nil),
+		Overrides:           overridePaths(profile),
+		Profile:             profile,
+		Installed:           installed,
+		AlreadyCached:       alreadyCached,
+		NeedsRedownload:     needsRedownload,
+		Missing:             missing,
+		ReinstallReasons:    reinstallReasons,
+		Exists:              exists,
+		RecordedOnly:        recordedOnly,
+		ActiveProfile:       live,
+		data:                data,
+		storedFileIDs:       storedFileIDs,
+		archiveGone:         archiveGone,
+		cachedRows:          cachedRows,
+		priorVersions:       priorVersions,
+		snapshot:            snapshot,
 	}, nil
 }
 
@@ -454,7 +627,12 @@ func pickImportRow(rows []domain.InstalledMod, ref domain.ModReference, cached f
 	best := domain.InstalledMod{}
 	bestScore := -1
 	for _, row := range rows {
-		versionMatches := ref.Version == "" || row.Version == ref.Version
+		// #614: a row of another tree (other FOMOD choices) is not the
+		// one the reference names.
+		// #639: nor is a row of another set of the version's files.
+		// #644: nor is another profile's imported archive, which is never
+		// borrowed (cachedRowElsewhere, PlanImport).
+		versionMatches := (ref.Version == "" || row.Version == ref.Version) && rowFitsRef(&row, &ref) && !fileSetDrift(ref, &row) && !isArchiveVariant(row.Variant)
 		score := 0
 		switch {
 		case row.External:
@@ -505,7 +683,7 @@ func liveOtherVersion(rows []domain.InstalledMod, ref domain.ModReference) (doma
 		return domain.InstalledMod{}, false
 	}
 	for _, row := range rows {
-		if row.Deployed && !row.External && row.Version != ref.Version {
+		if row.Deployed && !row.External && (row.Version != ref.Version || fileSetDrift(ref, &row)) {
 			return row, true
 		}
 	}
@@ -515,7 +693,7 @@ func liveOtherVersion(rows []domain.InstalledMod, ref domain.ModReference) (doma
 // ProfileImportOptions configures ApplyImport.
 type ProfileImportOptions struct {
 	// Force mirrors doProfileImport's --force: passed straight through to
-	// ProfileManager.ImportWithOptions, allowing the save to overwrite an
+	// ProfileManager.importDocument, allowing the save to overwrite an
 	// already-saved profile of the same name instead of failing.
 	Force bool
 	// NoInstall mirrors --no-install: a hard override that skips the install
@@ -534,6 +712,74 @@ type ProfileImportOptions struct {
 	// Left false, the profile is still saved and every pending mod is
 	// counted in Skipped - the same outcome a declined prompt produced.
 	Install bool
+
+	// RecordTodos is a collection import's mode (#660, owner ruling
+	// 2026-11-15, replacing C2's all-or-nothing): no acquire failure
+	// blocks - an installer's question included - so every item that can
+	// be installed is, and each item that failed stays in the profile with
+	// a to-do record (domain.ModReference.Todo) saying why and what
+	// resolves it. The result lists them (Todos). An ordinary import
+	// leaves it false: a question still refuses the import with nothing
+	// written, and a failed mod is only counted.
+	RecordTodos bool
+	// heldTodos are the to-dos of the items a collection flow held back
+	// from the apply, saved with the profile (importAdjust.todos).
+	heldTodos map[string]*domain.CollectionTodo
+
+	// Fomod answers FOMOD installer questions (#614), keyed by
+	// domain.ModKey, as InstallOptions.Fomod does. A mod with no entry
+	// installs with the choices its imported reference records. An import
+	// with an unanswered installer refuses with *FomodChoicesRequiredError
+	// (the result's FomodChoicesRequired), nothing written.
+	Fomod map[string]domain.FomodChoices
+
+	// WithHooks saves the imported document's hooks (#621): `--with-hooks`.
+	// Without it the profile is saved without them, and the result says so
+	// (HooksWithheld). Every document import, version 0 included: a hook is
+	// a script lmm runs, and the older format must not be a way around
+	// the choice (owner ruling, 2026-11-12).
+	WithHooks bool
+
+	// AllowAnyOverrides saves every override the imported document carries
+	// (#621): `--allow-any-overrides`. Without it, an override that does not
+	// target a text config file (ImportPlan.RestrictedOverrides) is
+	// skipped, and the result lists it (OverridesSkipped).
+	AllowAnyOverrides bool
+
+	// Switch makes the imported profile the game's active one once the
+	// import finishes (#666): `--switch`, and the web UI's "Switch to this
+	// profile when the import finishes". It matters only for an import that
+	// is recorded-only (ImportPlan.RecordedOnly): the switch is `lmm
+	// profile switch`'s own Plan/Apply, run after the import, so the active
+	// profile's deployed files come down and the imported profile deploys.
+	// A switch that fails never undoes the import: the result's Switch
+	// reports it beside the import's own outcome, and the import's error is
+	// the import's alone. An import that refused, or stopped on an error
+	// other than *ProfileImportIncompleteError, does not switch; one that
+	// left mods failed or a collection's items to do does (#660).
+	Switch bool
+}
+
+// ImportSwitch is what ProfileImportOptions.Switch did (#666): the switch
+// to the imported profile, run once the import finished.
+//
+// Switched says the imported profile is now the active one: true for a
+// switch that ran to the end, and for one that made the profile active
+// with some mods it could not install or deploy (Result.Failed, Error).
+// Error is the switch's own failure, as text, when it had one; the
+// import's result stands either way. From is the profile switched away
+// from. Unresolved is the imported collection's items left to do, which the
+// switch leaves out with the warning `lmm profile switch` gives (#660);
+// Warnings are the switch plan's own. Result is the switch's result, absent
+// when the switch never ran (its plan failed).
+type ImportSwitch struct {
+	From       string                `json:"from,omitempty"`
+	To         string                `json:"to"`
+	Switched   bool                  `json:"switched"`
+	Error      string                `json:"error,omitempty"`
+	Unresolved *CollectionIncomplete `json:"unresolved,omitempty"`
+	Warnings   []string              `json:"warnings,omitempty"`
+	Result     *SwitchResult         `json:"result,omitempty"`
 }
 
 // ProfileImportResult reports the outcome of ApplyImport. As with every other
@@ -585,29 +831,186 @@ type ProfileImportResult struct {
 	RecordedOnly  bool   `json:"recorded_only,omitzero"`
 	ActiveProfile string `json:"active_profile,omitempty"`
 	Recorded      int    `json:"recorded,omitzero"`
+
+	// Refused is true when the Apply refused before writing anything
+	// (#602): an item needed an answer - today, a mod loader the game does
+	// not declare - discovered only after its download, so no item was
+	// written. Every item is then in the failure list, each with its
+	// Refusal code. omitzero, so an ordinary document is unchanged.
+	Refused bool `json:"refused,omitzero"`
+	// LoaderRequired is the loader refusal behind Refused, when that is
+	// what it was: the same document `lmm install --json` carries in its
+	// error envelope for a single mod, naming every mod that needs the
+	// loader, with the setup steps both frontends render.
+	LoaderRequired *LoaderRequiredError `json:"loader_required,omitempty"`
+	// FomodChoicesRequired is the FOMOD question behind Refused, when the
+	// refusal includes one (#614): the question document for every mod
+	// whose installer needs answers, which the frontend answers and sends
+	// back in the Apply's Options.Fomod.
+	FomodChoicesRequired *FomodChoicesRequiredError `json:"fomod_choices_required,omitempty"`
+
+	// HooksWithheld counts the hooks the imported document carried that
+	// the import did not save (#621): no --with-hooks, or a collection
+	// from a URL. OverridesSkipped lists the overrides it skipped because
+	// they do not target a text config file and --allow-any-overrides was
+	// not given. Both are absent when nothing was held back, so every
+	// other result is unchanged.
+	HooksWithheld    int                  `json:"hooks_withheld,omitzero"`
+	OverridesSkipped []RestrictedOverride `json:"overrides_skipped,omitempty"`
+	// BundledSkipped names the collection's bundled items (#623) the
+	// import left out because they hold code - native code, a system
+	// script or a loader configuration - and --allow-any-overrides was not
+	// given. Absent when none was, so every other result is unchanged.
+	BundledSkipped []string `json:"bundled_skipped,omitempty"`
+
+	// Todos are a collection import's items left to do (#660): every item
+	// the profile lists that is not installed, each with why and the one
+	// action that resolves it - "Finish collection". Total counts the
+	// items the profile lists, so "imported Total-len(Todos) of Total".
+	// Both are absent for an ordinary import, and Todos for a collection
+	// import that installed everything.
+	Todos []CollectionTodoItem `json:"todos,omitempty"`
+	Total int                  `json:"total,omitzero"`
+	// ReusedDownloads counts the archives an earlier attempt downloaded
+	// and kept that this run installed from rather than downloading again
+	// (#660; retained_download.go). Absent when none.
+	ReusedDownloads int `json:"reused_downloads,omitzero"`
+
+	// Switch is the switch to the imported profile that
+	// ProfileImportOptions.Switch asked for (#666), once the import
+	// finished. Absent when none was asked for, and when there was nothing
+	// to switch: the import went into the active profile, or did not finish.
+	Switch *ImportSwitch `json:"switch,omitempty"`
+
+	// todoRecords are the to-dos this run's failures record, by
+	// domain.ModKey, for the collection flow to write with its own
+	// (recordCollectionTodos).
+	todoRecords map[string]*domain.CollectionTodo
 }
 
-// ApplyImport executes a plan produced by PlanImport: saves the profile
-// (ProfileManager.ImportWithOptions), then - unless there is nothing to
-// download, NoInstall is set, or opts.Install is false - downloads and
-// installs every NeedsRedownload/Missing mod, in that order, matching
-// doProfileImport exactly (:481-633). Since #138 the install loop also
-// carries ApplyProfileSwitch's convergence machinery: a fully-cached target
-// version (by per-file completion marker) deploys from cache without
+// ApplyImport executes a plan produced by PlanImport. With nothing to
+// download (or NoInstall set, or opts.Install false) it saves the profile
+// (ProfileManager.importDocument) and stops. Otherwise it runs the
+// acquire/decide/commit engine (acquire_engine.go, #602): every
+// AlreadyCached/NeedsRedownload/Missing mod, in that order, is resolved and
+// downloaded first, with nothing written; then the profile is saved and each
+// mod is committed - cache, deployment, DB row, profile ref. A fully-cached
+// target version (by per-file completion marker) deploys from cache without
 // redownloading, and a version-drift entry with a live prior deployment is
-// Replaced rather than installed over. sink may be nil.
+// Replaced rather than installed over (#138). sink may be nil.
+//
+// A mod that fails on its own (a download error) is counted and the rest
+// continue, as before; the result is then a *ProfileImportIncompleteError.
+// A refusal the user answers before re-running (a mod loader the game does
+// not declare) stops the whole import with NOTHING written, the profile
+// included: the same error, its Result marked Refused, every mod listed with
+// its refusal code, and the downloads kept so the re-run fetches nothing
+// again. opts.AllOrNothing makes every acquire failure refuse that way, and
+// returns the bare *AcquireRefusedError.
 //
 // plan is executed EXACTLY as given - like PlanProfileSwitch/ApplyProfileSwitch,
 // this method never re-plans or re-validates it against current state (see
 // that pair's own doc comments for why a speculative plan is cheap enough to
 // simply discard and recompute instead, for a caller that wants to guard
 // against drift).
+//
+// opts.Switch then switches to the imported profile (#666;
+// switchToImported), after the import's own mutation has ended.
 func (s *Service) ApplyImport(ctx context.Context, game *domain.Game, plan *ImportPlan, opts ProfileImportOptions, sink EventSink) (*ProfileImportResult, error) {
+	result, err := s.applyImportOp(ctx, game, plan, opts, sink)
+	if opts.Switch {
+		s.switchToImported(ctx, game, result, err, importInstalls(plan, opts), sink)
+	}
+	return result, err
+}
+
+// importInstalls reports whether an import of plan with opts installs what
+// it records: nothing is pending, or Install is set and NoInstall is not.
+// A switch to the imported profile (#666) runs only then - switching
+// installs every mod the profile lists, which an import told to install
+// none of them must not do behind the user's back.
+func importInstalls(plan *ImportPlan, opts ProfileImportOptions) bool {
+	pending := len(plan.AlreadyCached) + len(plan.NeedsRedownload) + len(plan.Missing)
+	return !opts.NoInstall && (opts.Install || pending == 0)
+}
+
+// applyImportOp is ApplyImport without its switch: the import, under its
+// own mutation slot. ApplyCollectionImport runs it, and switches once its
+// collection's to-dos are recorded.
+func (s *Service) applyImportOp(ctx context.Context, game *domain.Game, plan *ImportPlan, opts ProfileImportOptions, sink EventSink) (*ProfileImportResult, error) {
 	release, err := s.beginOp(ctx)
 	if err != nil {
 		return &ProfileImportResult{}, err
 	}
 	defer release()
+	return s.applyImportHeld(ctx, game, plan, opts, sink)
+}
+
+// switchToImported is ProfileImportOptions.Switch (#666): once an import
+// that ended with result and err has finished, it switches the game to the
+// imported profile through PlanProfileSwitch/ApplyProfileSwitch - exactly
+// `lmm profile switch`, under its own mutation slot - and records what
+// happened on result.Switch. Nothing it does changes result's import
+// fields or err: a failed switch leaves the import as it was.
+//
+// It switches only an import that saved its profile recorded-only (one
+// into the active profile, or a game's first, deployed already), and that
+// finished: cleanly, or with mods failed or a collection's items left to
+// do (*ProfileImportIncompleteError, #660). Not a refused import, one that
+// stopped on another error, or a cancelled one. An import that left its
+// mods pending (installed false: importInstalls) is not switched either -
+// the switch would install them - and result.Switch says so.
+func (s *Service) switchToImported(ctx context.Context, game *domain.Game, result *ProfileImportResult, err error, installed bool, sink EventSink) {
+	if result == nil || result.ProfileName == "" || result.Refused || !result.RecordedOnly || ctx.Err() != nil {
+		return
+	}
+	if err != nil && !errors.As(err, new(*ProfileImportIncompleteError)) {
+		return
+	}
+	sw := &ImportSwitch{To: result.ProfileName}
+	result.Switch = sw
+	if !installed {
+		sw.Error = ErrImportSwitchUninstalled.Error()
+		return
+	}
+	if sink != nil {
+		sink(StepEvent{Scope: Scope{Op: OpImport, ModName: result.ProfileName}, Phase: ImportSwitching})
+	}
+	// #666 review: planned and applied under one mutation slot. A job
+	// queued behind the import may run before this slot is taken, and the
+	// plan sees what it did; nothing runs between the plan and its apply,
+	// so the apply is never refused as stale.
+	release, oerr := s.beginOp(ctx)
+	if oerr != nil {
+		sw.Error = oerr.Error()
+		return
+	}
+	defer release()
+	plan, perr := s.planProfileSwitchHeld(ctx, game, result.ProfileName)
+	if perr != nil {
+		sw.Error = perr.Error()
+		return
+	}
+	sw.From, sw.Unresolved, sw.Warnings = plan.From, plan.Unresolved, plan.Warnings
+	if plan.AlreadyActive {
+		sw.Switched = true
+		return
+	}
+	if s.importSwitchPlanned != nil {
+		s.importSwitchPlanned()
+	}
+	res, aerr := s.applyProfileSwitchHeld(ctx, game, plan, sink)
+	sw.Result = res
+	if aerr != nil {
+		sw.Error = aerr.Error()
+	}
+	sw.Switched = aerr == nil || errors.As(aerr, new(*ProfileSwitchIncompleteError))
+}
+
+// applyImportHeld is ApplyImport for a caller already holding the
+// mutation slot (#613: a collection update, which imports and then
+// removes, under one op).
+func (s *Service) applyImportHeld(ctx context.Context, game *domain.Game, plan *ImportPlan, opts ProfileImportOptions, sink EventSink) (*ProfileImportResult, error) {
 	result, err := s.applyImport(ctx, game, plan, opts, sink)
 	// #466 review D7: what the installs left in place is this import's to
 	// report (the CLI prints Warnings, not events, for this flow).
@@ -620,6 +1023,11 @@ func (s *Service) ApplyImport(ctx context.Context, game *domain.Game, plan *Impo
 
 func (s *Service) applyImport(ctx context.Context, game *domain.Game, plan *ImportPlan, opts ProfileImportOptions, sink EventSink) (*ProfileImportResult, error) {
 	result := &ProfileImportResult{}
+	if opts.RecordTodos && !plan.todoMode {
+		todo := *plan
+		todo.todoMode = true
+		plan = &todo
+	}
 	emit := func(e Event) {
 		if sink != nil {
 			sink(e)
@@ -644,13 +1052,27 @@ func (s *Service) applyImport(ctx context.Context, game *domain.Game, plan *Impo
 	result.RecordedOnly, result.ActiveProfile = recordedOnly, live
 	deploy := !recordedOnly
 
-	pm := s.NewProfileManager()
-	profile, err := pm.ImportWithOptions(ctx, plan.data, opts.Force)
-	if err != nil {
-		return result, fmt.Errorf("importing profile: %w", err)
+	// #610 review B1: every import's patches are gated before anything is
+	// written - recomputed here, never trusted from the plan - and
+	// admitted for their targets only once nothing else can refuse the
+	// import (admit, below); a refusal after that takes them back, so a
+	// refused import changes nothing.
+	if err := s.checkPatchGate(game, plan.Profile.Mods, plan.patchSources, opts.AllowAnyOverrides); err != nil {
+		return result, err
 	}
-	result.ProfileName = profile.Name
-	emit(StepEvent{Scope: Scope{Op: OpImport, ModName: profile.Name}, Phase: ImportSaved})
+	undoAdmit, profileSaved := func() {}, false
+	defer func() {
+		if !profileSaved {
+			undoAdmit()
+		}
+	}()
+	admit := func() error {
+		undo, err := s.admitImportPatches(game, plan.Profile.Mods, plan.patchSources, plan.patchListed, opts.AllowAnyOverrides)
+		undoAdmit = undo
+		return err
+	}
+
+	pm := s.NewProfileManager()
 
 	// #371: AlreadyCached leads, since those install straight from the cache
 	// entry another profile already has - no fetch, no download.
@@ -659,183 +1081,149 @@ func (s *Service) applyImport(ctx context.Context, game *domain.Game, plan *Impo
 	toInstall = append(toInstall, plan.NeedsRedownload...)
 	toInstall = append(toInstall, plan.Missing...)
 
-	if len(toInstall) == 0 {
-		return result, nil
+	var profile *domain.Profile
+	saveProfile := func(ctx context.Context) error {
+		adj := importAdjust{collection: plan.collectionState, withholdHooks: !opts.WithHooks, todos: opts.heldTodos}
+		// #687: what the import has not installed yet is meant to be in
+		// the profile with no install - `profile apply` installs it - and
+		// each install clears its mark. A collection's items have their
+		// own record (#660's to-dos), so they are not marked.
+		if plan.collectionState == nil && len(toInstall) > 0 {
+			adj.pending = make(map[string]bool, len(toInstall))
+			for _, ref := range toInstall {
+				adj.pending[domain.ModKey(ref.SourceID, ref.ModID)] = true
+			}
+		}
+		if !opts.AllowAnyOverrides {
+			adj.dropOverrides = plan.RestrictedOverrides
+		}
+		saved, err := pm.importDocument(ctx, plan.data, opts.Force, adj)
+		if err != nil {
+			return fmt.Errorf("importing profile: %w", err)
+		}
+		// #621: what the gates held back is the result's to say.
+		if adj.withholdHooks {
+			result.HooksWithheld = len(plan.Hooks)
+		}
+		result.OverridesSkipped = adj.dropOverrides
+		profile = saved
+		profileSaved = true
+		result.ProfileName = profile.Name
+		emit(StepEvent{Scope: Scope{Op: OpImport, ModName: profile.Name}, Phase: ImportSaved})
+		return nil
 	}
-	if opts.NoInstall || !opts.Install {
-		result.Skipped = len(toInstall)
+
+	if len(toInstall) == 0 || opts.NoInstall || !opts.Install {
+		if err := admit(); err != nil {
+			return result, err
+		}
+		if err := saveProfile(ctx); err != nil {
+			return result, err
+		}
+		if len(toInstall) > 0 {
+			result.Skipped = len(toInstall)
+		}
 		return result, nil
 	}
 
-	installer, err := s.getInstallerForProfile(ctx, game, profile.Name)
-	if err != nil {
+	// #602: the profile is saved only once every mod has been acquired, so
+	// a document that cannot be saved (it would replace a profile without
+	// --force) must fail now, before anything is downloaded - not after.
+	if err := pm.checkImportable(plan.data, opts.Force); err != nil {
+		return result, fmt.Errorf("importing profile: %w", err)
+	}
+	// The acquire reads the admissions; the loader and installer refusals
+	// it collects come after, and take them back (the deferred undo).
+	if err := admit(); err != nil {
 		return result, err
 	}
+
+	if len(plan.phases) > 0 {
+		// #609: a source collection installs phase by phase, as Vortex
+		// does, so an item's installer can see the earlier phases' files.
+		slices.SortStableFunc(toInstall, func(a, b domain.ModReference) int {
+			return cmp.Compare(plan.phases[domain.ModKey(a.SourceID, a.ModID)], plan.phases[domain.ModKey(b.SourceID, b.ModID)])
+		})
+	}
+
 	total := len(toInstall)
 	emit(StepEvent{Scope: Scope{Op: OpImport, Total: total}, Phase: ImportInstalling})
 
-	for idx, ref := range toInstall {
-		// Task 6 item d (cancel-then-drain): checked between mods, never
-		// mid-file-operation - see DeployProfile/ApplyProfileSwitch's
-		// identical check.
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-
-		scope := Scope{Op: OpImport, Index: idx + 1, Total: total, Mod: &domain.ModReference{SourceID: ref.SourceID, ModID: ref.ModID}}
-		emit(ModEvent{Scope: scope, Phase: ImportModInstalling})
-
-		fail := func(reason string) {
-			result.Failed++
-			result.Warnings = append(result.Warnings, fmt.Sprintf("%s:%s: %s", ref.SourceID, ref.ModID, reason))
-			result.Failures = append(result.Failures, ItemFailure{
-				SourceID: ref.SourceID, ModID: ref.ModID, Name: scope.ModName, Reason: reason,
-			})
-			emit(ModEvent{Scope: scope, Phase: ImportModFailed, Detail: reason})
-		}
-
-		key := domain.ModKey(ref.SourceID, ref.ModID)
-
-		// #371: a mod another profile already has needs this profile's own
-		// row, built from that row and its cache entry. Deliberately ahead
-		// of every source call below: an already-downloaded mod must not be
-		// re-fetched, and an EXTERNAL one (Steam's own item) has no source
-		// call that would even succeed.
-		if row, ok := plan.cachedRows[key]; ok {
-			scope.ModName = row.Name
-			modRef, msgs, err := s.importCachedMod(ctx, game, profile.Name, installer, row, plan.priorVersions[key], deploy)
-			if err != nil {
-				fail(err.Error())
-				continue
+	// names and failed remember, per mod key, what acquire learned - for
+	// the refused document, which lists every item (refusedImport).
+	names := make(map[string]string, total)
+	failed := make(map[string]string)
+	failedErrs := make(map[string]error)
+	var installer *Installer
+	// refs holds the install loop's profile refs (#661), made once the
+	// document is saved; a commit that panics still has the refs of the
+	// items before it written.
+	var refs *profileRefBatch
+	defer func() { _ = refs.flush() }()
+	// staged are the items acquired so far, for a later phase's file
+	// states (importFileStates).
+	var staged []*importStaged
+	inRun := make(map[string]bool, len(toInstall))
+	for _, ref := range toInstall {
+		inRun[domain.ModKey(ref.SourceID, ref.ModID)] = true
+	}
+	run := acquireRun[*importStaged]{
+		policy: acquirePolicy{mode: acquirePhased, blockNone: opts.RecordTodos},
+		n:      total,
+		key:    func(i int) string { return domain.ModKey(toInstall[i].SourceID, toInstall[i].ModID) },
+		acquire: func(ctx context.Context, i int) (*importStaged, *acquireFailure) {
+			key := domain.ModKey(toInstall[i].SourceID, toInstall[i].ModID)
+			states := s.importFileStates(game, plan, key, staged, inRun)
+			st, failure := s.acquireImportItem(ctx, game, plan, toInstall[i], Scope{Op: OpImport, Index: i + 1, Total: total}, opts.Fomod, states, result, emit, failed, failedErrs)
+			if st != nil {
+				staged = append(staged, st)
 			}
-			for _, msg := range msgs {
-				result.Warnings = append(result.Warnings, msg)
-				emit(StepEvent{Scope: scope, Phase: ImportNote, Detail: msg})
+			switch {
+			case st != nil:
+				names[key] = st.scope.ModName
+			case failure != nil:
+				names[key] = failure.refusal.Name
 			}
-			if cerr := s.recordImportedRef(ctx, pm, game.ID, profile.Name, modRef, scope, result, emit); cerr != nil {
-				return result, cerr
+			return st, failure
+		},
+		begin: func(ctx context.Context) error {
+			if err := saveProfile(ctx); err != nil {
+				return err
 			}
-			result.countImported(deploy)
-			emit(ModEvent{Scope: scope, Phase: ImportModInstalled})
-			continue
-		}
-
-		mod, err := s.GetMod(ctx, ref.SourceID, game.ID, ref.ModID)
-		if err != nil {
-			fail(fmt.Sprintf("failed to fetch mod: %v", err))
-			continue
-		}
-		scope.ModName = mod.Name
-
-		files, err := s.GetModFiles(ctx, game, ref.SourceID, mod)
-		if err != nil {
-			fail(fmt.Sprintf("failed to get files: %v", err))
-			continue
-		}
-		if len(files) == 0 {
-			fail("no downloadable files")
-			continue
-		}
-
-		// Select files to download - use the DB-stored FileIDs for a
-		// redownload, or the imported profile's own FileIDs for a fresh
-		// install (:541-552's rule; see ImportPlan.storedFileIDs' doc
-		// comment for why this can't just be ref.FileIDs uniformly).
-		var fileIDsToUse []string
-		if stored, ok := plan.storedFileIDs[key]; ok {
-			fileIDsToUse = stored
-		} else if len(ref.FileIDs) > 0 {
-			fileIDsToUse = ref.FileIDs
-		}
-		filesToDownload, err := selectFilesForVersion(files, fileIDsToUse, ref.Version)
-		if err != nil {
-			fail(err.Error())
-			continue
-		}
-
-		mod.Version = domain.EffectiveInstalledVersion(mod.Version, filesToDownload) // #94
-
-		downloadedFileIDs := make([]string, 0, len(filesToDownload))
-		for _, f := range filesToDownload {
-			downloadedFileIDs = append(downloadedFileIDs, f.ID)
-		}
-		// #138: cache-first, by per-file completion marker - the same guard
-		// (and the same two review findings) as ApplyProfileSwitch's install
-		// loop: HasFileIDs, not bare Exists (a version directory can exist
-		// yet be only PARTIALLY populated by a broken-off download run), and
-		// by FILE ID, never FileName (an extracted archive's cache entry
-		// holds member names that match no DownloadableFile). Deploying from
-		// cache matters most for exactly this flow's drift convergence: a
-		// downgrade's archived file may have vanished upstream.
-		var checksums []fileChecksum // #372 - saved after the DB row below
-		if !s.GetGameCache(game).HasFileIDs(game.ID, mod.SourceID, mod.ID, mod.Version, downloadedFileIDs) {
-			downloadFailed := false
-			for _, file := range filesToDownload {
-				if err := ctx.Err(); err != nil {
-					return result, err
-				}
-				progressFn := func(e Event) {
-					if forwardFetchStep(e, scope, emit) {
-						return
-					}
-					d, ok := e.(DownloadEvent)
-					if !ok || d.TotalBytes <= 0 {
-						return
-					}
-					emit(DownloadEvent{Scope: scope, Phase: ImportDownloading, Percent: d.Percent})
-				}
-				downloadResult, err := s.downloadMod(ctx, ref.SourceID, game, mod, file, progressFn)
-				if err != nil {
-					fail(fmt.Sprintf("download failed: %v", err))
-					downloadFailed = true
-					break
-				}
-				checksums = appendChecksum(checksums, file.ID, downloadResult)
+			refs = s.newRefBatch(pm, game.ID, profile.Name)
+			var err error
+			installer, err = s.getInstallerForProfile(ctx, game, profile.Name)
+			if err == nil {
+				installer.readOverridesOnce()
 			}
-			emit(StepEvent{Scope: scope, Phase: ImportDownloadDone})
-
-			if downloadFailed {
-				continue
-			}
+			return err
+		},
+		commit: func(ctx context.Context, _ int, st *importStaged) error {
+			return s.commitImportItem(ctx, game, plan, profile.Name, refs, installer, st, deploy, result, emit)
+		},
+		release: func(st *importStaged, blocked bool) { s.releaseAcquired(st.files, blocked) },
+	}
+	runErr := runAcquire(ctx, run)
+	// #661: what the loop committed is on disk before anything reads the
+	// profile again (the merged-pak sync below, a collection's to-dos).
+	flushImportedRefs(refs, Scope{Op: OpImport}, result, emit)
+	if opts.RecordTodos {
+		// #660: each failed item's to-do, for the collection flow to
+		// write: a failure at acquire carries its error, one at commit (a
+		// deploy, a save) only its text. A run stopped part-way (a
+		// cancellation) records the failures that settled before it.
+		result.todoRecords = make(map[string]*domain.CollectionTodo, len(result.Failures))
+		for _, f := range result.Failures {
+			key := domain.ModKey(f.SourceID, f.ModID)
+			result.todoRecords[key] = carryTodo(todoFor(f.Name, f.Reason, failedErrs[key]), nil, plan.archiveMD5[key])
 		}
-
-		if deploy {
-			if err := s.deployImportedMod(ctx, game, installer, plan.priorVersions[key], mod, profile.Name); err != nil {
-				fail(err.Error())
-				continue
-			}
+	}
+	if err := runErr; err != nil {
+		var refused *AcquireRefusedError
+		if errors.As(err, &refused) {
+			return result, refusedImport(plan, toInstall, refused, names, failed, result)
 		}
-
-		// Save to DB. Normalize GameID to the lmm game (see the comment on
-		// ApplyProfileSwitch's own identical save site for why).
-		installedMod := &domain.InstalledMod{
-			Mod:          *mod,
-			ProfileName:  profile.Name,
-			UpdatePolicy: domain.UpdateNotify,
-			Enabled:      true,
-			FileIDs:      downloadedFileIDs,
-			Deployed:     deploy, // installer.Install above just succeeded
-		}
-		installedMod.GameID = game.ID
-		if err := s.saveInstalledMod(ctx, installedMod); err != nil {
-			fail(fmt.Sprintf("save failed: %v", err))
-			continue
-		}
-
-		// #372: the row exists now, so what was downloaded above finally has
-		// somewhere to record its checksum.
-		for _, msg := range s.recordFileChecksums(ctx, mod.SourceID, mod.ID, game.ID, profile.Name, checksums) {
-			result.Warnings = append(result.Warnings, msg)
-			emit(StepEvent{Scope: scope, Phase: ImportNote, Detail: msg})
-		}
-
-		modRef := domain.ModReference{SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, FileIDs: downloadedFileIDs}
-		if cerr := s.recordImportedRef(ctx, pm, game.ID, profile.Name, modRef, scope, result, emit); cerr != nil {
-			return result, cerr
-		}
-
-		result.countImported(deploy)
-		emit(ModEvent{Scope: scope, Phase: ImportModInstalled})
+		return result, err
 	}
 
 	// #197 I3 fix: profile import deploys mods (installer.Install above) the
@@ -898,7 +1286,7 @@ func (r *ProfileImportResult) countImported(deployed bool) {
 // the way either way.
 func (s *Service) deployImportedMod(ctx context.Context, game *domain.Game, installer *Installer, prior domain.InstalledMod, mod *domain.Mod, profileName string) error {
 	if prior.Deployed && !prior.External &&
-		s.GetGameCache(game).Exists(game.ID, prior.SourceID, prior.ID, prior.Version) {
+		s.GetGameCache(game).Exists(cache.Key{GameID: game.ID, SourceID: prior.SourceID, ModID: prior.ID, Version: prior.Version, Variant: prior.Variant}) {
 		if err := installer.Replace(ctx, game, &prior.Mod, mod, profileName); err != nil {
 			return fmt.Errorf("deploy failed: %v", err)
 		}
@@ -934,7 +1322,10 @@ func (s *Service) deployImportedMod(ctx context.Context, game *domain.Game, inst
 //
 // deploy is false for a recorded-only import (#462): the row is written
 // not deployed, and nothing reaches the game directory.
-func (s *Service) importCachedMod(ctx context.Context, game *domain.Game, profileName string, installer *Installer, row, prior domain.InstalledMod, deploy bool) (domain.ModReference, []string, error) {
+//
+// policy is the new row's update policy: notify, unless the import names the
+// mod for auto (ImportPlan.autoUpdate).
+func (s *Service) importCachedMod(ctx context.Context, game *domain.Game, profileName string, installer *Installer, row, prior domain.InstalledMod, deploy bool, policy domain.UpdatePolicy) (domain.ModReference, []string, error) {
 	mod := row.Mod
 	// Normalize GameID to the lmm game (see ApplyProfileSwitch's own
 	// identical save site for why).
@@ -952,8 +1343,9 @@ func (s *Service) importCachedMod(ctx context.Context, game *domain.Game, profil
 
 	// The shared per-profile mint (#437/#438): a fresh row - this profile's
 	// own update policy and history, not row's - deployed when
-	// installer.Install just succeeded, or when Steam has it.
-	msgs, err := s.copyRowToProfile(ctx, game, row, profileName, rowCopy{enabled: true, deployed: deploy || row.External})
+	// installer.Install just succeeded, or when Steam or another program
+	// (#684, whose state the copy keeps: it is per game) has it.
+	msgs, err := s.copyRowToProfile(ctx, game, row, profileName, rowCopy{enabled: true, deployed: deploy || row.External, policy: policy})
 	if err != nil {
 		return domain.ModReference{}, nil, fmt.Errorf("save failed: %v", err)
 	}
@@ -998,7 +1390,9 @@ func (s *Service) rowChecksums(ctx context.Context, game *domain.Game, row domai
 
 // recordImportedRef writes the profile ref completing an installed row the
 // import loop just saved, turning a refusal into the flow's --verbose-gated
-// note (ProfileImportResult.Notes + ImportNote).
+// note (ProfileImportResult.Notes + ImportNote). The ref goes into the
+// flow's batch (#661), which saves it with the batch's others; the flow
+// flushes the batch when its loop ends (flushImportedRefs).
 //
 // Ruling 16 (A): the DB row and the deployment are already in place, so the
 // profile ref that completes them is written even under a cancelled ctx
@@ -1007,9 +1401,9 @@ func (s *Service) rowChecksums(ctx context.Context, game *domain.Game, row domai
 // than swallowed into a note; anything else is the note. A write that
 // SUCCEEDED returns nil whatever the ctx says, so the caller counts the mod
 // it genuinely finished and stops at its next top-of-loop check.
-func (s *Service) recordImportedRef(ctx context.Context, pm *ProfileManager, gameID, profileName string, ref domain.ModReference, scope Scope, result *ProfileImportResult, emit func(Event)) error {
+func (s *Service) recordImportedRef(ctx context.Context, refs *profileRefBatch, ref domain.ModReference, fomodRec fomodRecord, scope Scope, result *ProfileImportResult, emit func(Event)) error {
 	err := completeProfileWrite(ctx, func(ctx context.Context) error {
-		return pm.UpsertMod(ctx, gameID, profileName, ref)
+		return refs.upsert(ctx, ref, fomodRec)
 	})
 	if err == nil {
 		return nil
@@ -1017,8 +1411,24 @@ func (s *Service) recordImportedRef(ctx context.Context, pm *ProfileManager, gam
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr
 	}
+	noteProfileWriteFailure(err, scope, result, emit)
+	return nil
+}
+
+// flushImportedRefs saves what the flow's batch still holds once its
+// install loop has ended - done, failed or cancelled (#661) - so every row
+// the loop wrote has its ref on disk (Ruling 16). A save that fails is the
+// note a failed per-item write was.
+func flushImportedRefs(refs *profileRefBatch, scope Scope, result *ProfileImportResult, emit func(Event)) {
+	if err := refs.close(); err != nil {
+		noteProfileWriteFailure(err, scope, result, emit)
+	}
+}
+
+// noteProfileWriteFailure is an import's note for a profile ref it could
+// not write.
+func noteProfileWriteFailure(err error, scope Scope, result *ProfileImportResult, emit func(Event)) {
 	msg := fmt.Sprintf("Warning: could not update profile: %v", err)
 	result.Notes = append(result.Notes, msg)
 	emit(StepEvent{Scope: scope, Phase: ImportNote, Detail: msg})
-	return nil
 }

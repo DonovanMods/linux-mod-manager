@@ -33,7 +33,7 @@ var ErrCancelled = errors.New("cancelled")
 var ErrReported = errors.New("already reported")
 
 var (
-	version = "2.3.0"
+	version = "2.4.0"
 
 	// buildDescribe is injected at build time via -ldflags -X (see the
 	// Makefile's `build` target) with `git describe --tags --dirty`.
@@ -425,12 +425,13 @@ func reportError(err error) {
 		return
 	}
 	if jsonOutput {
-		_ = emitJSON(jsonErrorEnvelope{Error: err.Error(), Details: errorDetails(err)})
+		_ = emitJSON(jsonErrorEnvelope{Error: err.Error(), Details: errorDetails(err), Items: errorItems(err)})
 	} else {
 		fmt.Fprintf(os.Stderr, "%s %v\n", colorRed("Error:"), err)
 		reportExternalToolOutput(err)
 		reportDownloadPage(err)
 		reportLoaderSetup(err)
+		reportFomodQuestion(err)
 	}
 }
 

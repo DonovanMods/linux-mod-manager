@@ -1,0 +1,34 @@
+{
+  "games": [
+    {
+      "game_id": "1",
+      "mods": [
+        {
+          "source_id": "curseforge",
+          "mod_id": "26886",
+          "name": "TradeSkillMaster",
+          "profile": "EllesmereUI+",
+          "version": "2.14.3"
+        }
+      ],
+      "deploy_records": 3,
+      "held_records": 756,
+      "removable": true
+    },
+    {
+      "game_id": "old-game",
+      "mods": [
+        {
+          "source_id": "nexusmods",
+          "mod_id": "12",
+          "profile": "default"
+        }
+      ],
+      "deploy_records": 1,
+      "held_records": 0,
+      "removable": false,
+      "kept_reason": "1 file lmm deployed is still in /games/old/Data (a.esp), and no game in games.yaml records it: add the game back to games.yaml and run `lmm purge`, or delete that file, then prune again"
+    }
+  ],
+  "mods": 1
+}

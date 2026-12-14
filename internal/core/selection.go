@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -130,7 +131,7 @@ func selectFilesForVersion(files []domain.DownloadableFile, storedFileIDs []stri
 			found = append(found, &files[i])
 		}
 	}
-	if len(found) > 0 && domain.EffectiveInstalledVersion(version, found) == version {
+	if len(found) > 0 && storedSetHolds(found, version) {
 		return found, nil
 	}
 	var matches []*domain.DownloadableFile
@@ -150,11 +151,49 @@ func selectFilesForVersion(files []domain.DownloadableFile, storedFileIDs []stri
 				// instead of reinstall.
 				return nil, fmt.Errorf("%w: installed file(s) (ID(s): %s) do not match recorded version %q, which is not available upstream - run 'lmm verify --fix' to correct the version record, or 'lmm update' to adopt the current version", ErrVersionNotFound, strings.Join(storedFileIDs, ", "), version)
 			}
-			return nil, fmt.Errorf("%w (file ID(s): %s; version %q not available) - reinstall the mod or run 'lmm update' to adopt the current version", ErrStoredFilesUnavailable, strings.Join(storedFileIDs, ", "), version)
+			return nil, &StoredFilesUnavailableError{FileIDs: storedFileIDs, Version: version, versioned: true}
 		}
 		return nil, fmt.Errorf("%w: version %q is not available upstream (available: %s) - edit the profile's version or reinstall", ErrVersionNotFound, version, strings.Join(availableVersions(files), ", "))
 	}
 	return pickVersionMatch(matches, idSet), nil
+}
+
+// storedSetHolds reports whether stored files found upstream still agree
+// with the recorded version. They do when a main file among them carries
+// it and no two are copies of one file at different versions (#662: a
+// separate component, or an optional patch, may carry another version).
+// Otherwise the rule that stamped records before #662 decides - the
+// primary file's version, else the first versioned file's - so a record
+// stamped that way keeps its files. Stored files of no version at all
+// agree with any.
+//
+// A main file with no name at all, at another version, cannot be told
+// apart from the one at version, so it leaves the answer to the older rule
+// too. No source lists such a file, so this is not reported to the user.
+// Copies at different versions never reach here from a user's reference:
+// selectStoredFiles heals them first.
+func storedSetHolds(found []*domain.DownloadableFile, version string) bool {
+	nameless := slices.ContainsFunc(found, func(f *domain.DownloadableFile) bool {
+		return isVersionedMain(f) && f.Version != version &&
+			strings.TrimSpace(f.FileName) == "" && strings.TrimSpace(f.Name) == ""
+	})
+	carried := slices.ContainsFunc(found, func(f *domain.DownloadableFile) bool {
+		return isVersionedMain(f) && f.Version == version
+	})
+	if !nameless && carried && len(copyConflicts(found)) == 0 {
+		return true
+	}
+	for _, f := range found {
+		if f.IsPrimary && f.Version != "" {
+			return f.Version == version
+		}
+	}
+	for _, f := range found {
+		if f.Version != "" {
+			return f.Version == version
+		}
+	}
+	return true // no stored file names a version: nothing disagrees
 }
 
 // pickVersionMatch narrows matches - every file carrying the version being
@@ -233,7 +272,7 @@ func selectDeployFiles(files []domain.DownloadableFile, storedFileIDs []string, 
 			return found, false, nil
 		}
 		if !allowFallback {
-			return nil, false, fmt.Errorf("%w (file ID(s): %s) - reinstall the mod or run 'lmm update' to adopt the current version", ErrStoredFilesUnavailable, strings.Join(storedFileIDs, ", "))
+			return nil, false, &StoredFilesUnavailableError{FileIDs: storedFileIDs}
 		}
 		return []*domain.DownloadableFile{primaryFile(files)}, true, nil
 	}
@@ -260,3 +299,31 @@ func sameFileIDSet(selected []*domain.DownloadableFile, currentFileIDs []string)
 	}
 	return len(seen) == len(current)
 }
+
+// StoredFilesUnavailableError is ErrStoredFilesUnavailable with the files
+// it names (#660): the file ids a mod's record (or a collection's pin)
+// asks for that its source no longer offers, and the version, when one was
+// asked for. Its Error is the installed mod's sentence, remedy included;
+// Bare is the fact alone, for a caller whose remedy is another - a
+// collection item, whose to-do carries its own action.
+type StoredFilesUnavailableError struct {
+	FileIDs   []string
+	Version   string
+	versioned bool
+}
+
+// Bare is the failure without the installed mod's remedy.
+func (e *StoredFilesUnavailableError) Bare() string {
+	if e.versioned {
+		return fmt.Sprintf("%s (file ID(s): %s; version %q not available)", ErrStoredFilesUnavailable, strings.Join(e.FileIDs, ", "), e.Version)
+	}
+	return fmt.Sprintf("%s (file ID(s): %s)", ErrStoredFilesUnavailable, strings.Join(e.FileIDs, ", "))
+}
+
+// Error is Bare with the remedy for an installed mod.
+func (e *StoredFilesUnavailableError) Error() string {
+	return e.Bare() + " - reinstall the mod or run 'lmm update' to adopt the current version"
+}
+
+// Unwrap makes errors.Is(err, ErrStoredFilesUnavailable) true.
+func (e *StoredFilesUnavailableError) Unwrap() error { return ErrStoredFilesUnavailable }

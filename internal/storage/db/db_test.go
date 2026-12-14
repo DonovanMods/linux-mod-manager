@@ -272,7 +272,7 @@ func TestUpdateModVersion(t *testing.T) {
 	require.NoError(t, err)
 
 	// Update version
-	err = database.UpdateModVersion(context.Background(), "nexusmods", "12345", "skyrim-se", "default", "2.0.0")
+	err = database.UpdateModVersion(context.Background(), "nexusmods", "12345", "skyrim-se", "default", "2.0.0", "")
 	require.NoError(t, err)
 
 	// Retrieve and verify
@@ -303,7 +303,7 @@ func TestSwapModVersions(t *testing.T) {
 	require.NoError(t, err)
 
 	// Swap versions (rollback)
-	err = database.SwapModVersions(context.Background(), "nexusmods", "12345", "skyrim-se", "default")
+	_, err = database.SwapModVersions(context.Background(), "nexusmods", "12345", "skyrim-se", "default", domain.FomodRecord{})
 	require.NoError(t, err)
 
 	// Verify swap
@@ -331,7 +331,7 @@ func TestApplyModUpdateAndRollbackRestoresFileIDs(t *testing.T) {
 	}
 	require.NoError(t, database.SaveInstalledMod(context.Background(), mod))
 
-	require.NoError(t, database.ApplyModUpdate(context.Background(), "nexusmods", "12345", "skyrim-se", "default", "2.0.0", []string{"new-main"}))
+	require.NoError(t, database.ApplyModUpdate(context.Background(), "nexusmods", "12345", "skyrim-se", "default", "2.0.0", "", domain.FomodRecord{}, []string{"new-main"}))
 
 	updated, err := database.GetInstalledMod(context.Background(), "nexusmods", "12345", "skyrim-se", "default")
 	require.NoError(t, err)
@@ -340,7 +340,7 @@ func TestApplyModUpdateAndRollbackRestoresFileIDs(t *testing.T) {
 	assert.Equal(t, []string{"new-main"}, updated.FileIDs)
 	assert.Equal(t, []string{"old-main", "old-patch"}, updated.PreviousFileIDs)
 
-	require.NoError(t, database.SwapModVersions(context.Background(), "nexusmods", "12345", "skyrim-se", "default"))
+	require.NoError(t, swapNoFomod(database.SwapModVersions(context.Background(), "nexusmods", "12345", "skyrim-se", "default", domain.FomodRecord{})))
 
 	rolledBack, err := database.GetInstalledMod(context.Background(), "nexusmods", "12345", "skyrim-se", "default")
 	require.NoError(t, err)
@@ -370,7 +370,7 @@ func TestSwapModVersions_NoPreviousVersion(t *testing.T) {
 	require.NoError(t, err)
 
 	// Swap should fail - no previous version
-	err = database.SwapModVersions(context.Background(), "nexusmods", "12345", "skyrim-se", "default")
+	_, err = database.SwapModVersions(context.Background(), "nexusmods", "12345", "skyrim-se", "default", domain.FomodRecord{})
 	assert.Error(t, err)
 }
 
@@ -776,7 +776,7 @@ func TestOpen_ConcurrentFirstOpensMigrateExactlyOnce(t *testing.T) {
 			require.NoError(t, err)
 			var recorded int
 			require.NoError(t, check.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&recorded))
-			assert.Equal(t, 23, recorded)
+			assert.Equal(t, 32, recorded)
 			require.NoError(t, check.Close())
 		}
 	})

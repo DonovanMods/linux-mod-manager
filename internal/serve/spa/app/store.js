@@ -57,6 +57,10 @@ export function initialState() {
     games: null,
     mods: null,
     updates: null,
+    // noticeAnnouncement is the sentence Mission Control's live region says
+    // after a Dismiss on the Updates card (issue 679): {text, game,
+    // profile}, the route it was said on, or null.
+    noticeAnnouncement: null,
     health: null,
     conflicts: null,
     profiles: null,
@@ -65,6 +69,15 @@ export function initialState() {
     // snapshot belongs to a game, and hiding the ones taken under another
     // profile would hide exactly the one a user switched away from.
     snapshots: null,
+    // todos is the route profile's core.CollectionTodoReport (issue 660):
+    // its collection items left to finish - what the Profile card's
+    // "Finish collection" counts. An empty list for a profile with none.
+    todos: null,
+    // liveTodos is how many items each collection profile has left to
+    // finish, as last read - "game:profile" -> count (issue 660,
+    // main.js#noteTodos): a finished import's tray entry stops asking for
+    // attention once its collection is finished.
+    liveTodos: {},
     // omnibarSearch is the omnibar's fan-out (issue 331, design doc §Search:
     // "Enter fans out to the game's sources and appends 'From sources (n)'
     // rows in place"): {status: "loading"|"ready"|"error", query, report,
@@ -83,9 +96,10 @@ export function initialState() {
     // versionsError}. filesReport (core.ModFilesReport) is the PRIMARY
     // read - error is fatal, and only ever set from IT, never from detail/
     // versions, which are optional (main.js's hydrateModPage doc comment
-    // explains why). key is "source/id" - the same fencing modalSeq gives
-    // a slow plan, applied to a fetch that resolves after the user has
-    // already arrowed or linked away to a different mod. null until that
+    // explains why). key is router.js#modPageKey (game, profile, source,
+    // id) - the same fencing modalSeq gives a slow plan, applied to a fetch
+    // that resolves after the user has already arrowed or linked away to a
+    // different mod, or to the same mod in another profile. null until that
     // route is visited at least once.
     modPage: null,
     // jobsIndex is the activity tray's rows: every job the registry still
@@ -107,6 +121,10 @@ export function initialState() {
     // say how far along a job is. Only the newest frame is kept: it is a
     // POSITION, not a log (the log is the per-job stream, one click away).
     jobProgress: {},
+    // jobPositions is the newest frame per job id that carries an item
+    // count (frame.total > 0) - "12 of 40" - which jobProgress loses to
+    // each download tick (issue 655). activity.js is its only writer.
+    jobPositions: {},
     // origins maps a control's origin key ("deploy", later
     // "install:fake/123") to the job id it started, which is what lets the
     // control that was clicked morph into that job's progress and no other.
@@ -166,6 +184,7 @@ export function initialState() {
       health: null,
       conflicts: null,
       snapshots: null,
+      todos: null,
       status: null,
     },
   };

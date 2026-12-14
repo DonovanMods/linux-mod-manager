@@ -3,8 +3,10 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
@@ -36,6 +38,99 @@ type ProfileConfig struct {
 	IsDefault  bool                 `yaml:"is_default,omitempty"`
 	Hooks      ProfileHooksYAML     `yaml:"hooks,omitempty"`
 	Overrides  map[string]string    `yaml:"overrides,omitempty"` // path (relative to game install) -> file content (INI tweaks, etc.)
+	// Collection and External are #621's: the collection identity of a
+	// profile imported from (or exported as) a collection document, and
+	// the items lmm cannot fetch. Both omitempty, so a file without them
+	// is unchanged.
+	Collection *domain.CollectionInfo          `yaml:"collection,omitempty"`
+	External   []domain.CollectionExternalItem `yaml:"external,omitempty"`
+	// Plugins is #616's plugin list; omitempty, so a file without one is
+	// unchanged.
+	Plugins *ProfilePluginsConfig `yaml:"plugins,omitempty"`
+	// LoadOrders is #620's file load orders; omitempty, so a file without
+	// one is unchanged.
+	LoadOrders domain.FileLoadOrders `yaml:"load_orders,omitempty"`
+	// KnownConflicts is #668's list of mod pairs whose file conflict is
+	// intended; omitempty, so a file without one is unchanged.
+	KnownConflicts domain.KnownConflicts `yaml:"known_conflicts,omitempty"`
+	// CollectionBaseline is #613's record of what the profile's collection
+	// last applied (domain.Profile.CollectionBaseline); omitempty, so a file
+	// without one is unchanged.
+	CollectionBaseline *CollectionBaselineConfig `yaml:"collection_baseline,omitempty"`
+}
+
+// CollectionBaselineConfig is the profile file's `collection_baseline:`
+// block.
+type CollectionBaselineConfig struct {
+	Plugins    *ProfilePluginsConfig `yaml:"plugins,omitempty"`
+	Overrides  map[string]string     `yaml:"overrides,omitempty"`
+	LoadOrders domain.FileLoadOrders `yaml:"load_orders,omitempty"`
+	// Skipped is #657's: the collection's mods the user skipped because
+	// their pinned file was gone. Omitted when none, so a file without it
+	// is unchanged.
+	Skipped []domain.CollectionSkip `yaml:"skipped,omitempty"`
+	// KnownConflicts is #668's: the pairs the collection last marked
+	// known. Omitted when none.
+	KnownConflicts domain.KnownConflicts `yaml:"known_conflicts,omitempty"`
+}
+
+// baselineFromConfig is the domain baseline c records; nil records none.
+// A present but empty block (`collection_baseline: {}`) is an empty
+// baseline, not none: the collection applied nothing beyond its entries.
+func baselineFromConfig(c *CollectionBaselineConfig) *domain.CollectionBaseline {
+	if c == nil {
+		return nil
+	}
+	b := &domain.CollectionBaseline{Plugins: pluginsFromConfig(c.Plugins), LoadOrders: c.LoadOrders.Clone()}
+	if len(c.Overrides) > 0 {
+		b.Overrides = maps.Clone(c.Overrides)
+	}
+	b.Skipped = cloneSkips(c.Skipped)
+	b.KnownConflicts = c.KnownConflicts.Clone()
+	return b
+}
+
+// cloneSkips is a deep copy of skips, nil when there are none.
+func cloneSkips(skips []domain.CollectionSkip) []domain.CollectionSkip {
+	if len(skips) == 0 {
+		return nil
+	}
+	out := make([]domain.CollectionSkip, len(skips))
+	for i, s := range skips {
+		out[i] = domain.CollectionSkip{SourceID: s.SourceID, ModID: s.ModID, Pin: *s.Pin.Clone(), Declined: s.Declined}
+	}
+	return out
+}
+
+// baselineConfigOf is b as the profile file writes it: nil for none, and
+// an empty block for an empty baseline.
+func baselineConfigOf(b *domain.CollectionBaseline) *CollectionBaselineConfig {
+	if b == nil {
+		return nil
+	}
+	out := &CollectionBaselineConfig{Plugins: pluginsConfigOf(b.Plugins)}
+	if !b.LoadOrders.IsZero() {
+		out.LoadOrders = b.LoadOrders.Clone()
+	}
+	if len(b.Overrides) > 0 {
+		out.Overrides = maps.Clone(b.Overrides)
+	}
+	out.Skipped = cloneSkips(b.Skipped)
+	out.KnownConflicts = b.KnownConflicts.Clone()
+	return out
+}
+
+// sameBaseline reports whether a and b record the same baseline. None
+// (nil) and an empty one differ: the file says which.
+func sameBaseline(a, b *domain.CollectionBaseline) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Plugins.Equal(b.Plugins) && maps.Equal(a.Overrides, b.Overrides) && a.LoadOrders.Equal(b.LoadOrders) &&
+		slices.EqualFunc(a.Skipped, b.Skipped, func(x, y domain.CollectionSkip) bool {
+			return x.SourceID == y.SourceID && x.ModID == y.ModID && x.Pin.Version == y.Pin.Version && slices.Equal(x.Pin.FileIDs, y.Pin.FileIDs) &&
+				x.Declined == y.Declined
+		}) && a.KnownConflicts.Equal(b.KnownConflicts)
 }
 
 // ModReferenceConfig is the YAML representation of a mod reference.
@@ -55,6 +150,40 @@ type ModReferenceConfig struct {
 	// Category is the #592 user category; `omitempty` for the same reason
 	// as Disabled - a file with no user category is unchanged.
 	Category string `yaml:"category,omitempty"`
+	// ModType is the #607 stated mod type; omitted when empty, so a file
+	// without one is unchanged.
+	ModType string `yaml:"mod_type,omitempty"`
+	// Fomod is the #614 recorded FOMOD choices, a nested block; omitted
+	// when none are recorded (domain.FomodChoices.IsZero), so a file with
+	// none is unchanged.
+	Fomod domain.FomodChoices `yaml:"fomod,omitempty"`
+	// FomodFiles is #634's per-file recorded choices, keyed by file id;
+	// omitted when none are recorded, so a file without them is unchanged.
+	FomodFiles domain.FomodFiles `yaml:"fomod_files,omitempty"`
+	// FomodOrder is #634's layer-order hint for FomodFiles; omitted when
+	// empty.
+	FomodOrder []string `yaml:"fomod_order,omitempty"`
+	// FromCollection is #613's marker for an entry the profile's
+	// collection brought in (domain.ModReference.FromCollection); omitted
+	// when false, so a file without it is unchanged.
+	FromCollection bool `yaml:"from_collection,omitempty"`
+	// SubstitutedFor is #657's record of the gone pin a collection entry's
+	// current file stands in for (domain.ModReference.SubstitutedFor);
+	// omitted when nil, so a file without it is unchanged.
+	SubstitutedFor *domain.CollectionPin `yaml:"substituted_for,omitempty"`
+	// Todo is #660's record of why a collection item is not installed
+	// (domain.ModReference.Todo); omitted when nil, so a file without it
+	// is unchanged.
+	Todo *domain.CollectionTodo `yaml:"todo,omitempty"`
+	// PendingInstall is #687's record of an entry a profile import saved
+	// without installing (domain.ModReference.PendingInstall); omitted when
+	// false, so a file without it is unchanged.
+	PendingInstall bool `yaml:"pending_install,omitempty"`
+	// FileList and Patches are #610's exact file lists and binary patches,
+	// keyed by file id; omitted when empty, so a file without them is
+	// unchanged.
+	FileList domain.FileLists   `yaml:"file_list,omitempty"`
+	Patches  domain.FilePatches `yaml:"patches,omitempty"`
 }
 
 // parseProfileHooks converts YAML hooks to domain types, tracking which were explicitly set
@@ -241,10 +370,32 @@ func profileFromConfig(cfg ProfileConfig, gameID, profileName string) (*domain.P
 			Locked:   m.Locked,
 			Disabled: m.Disabled,
 			Category: m.Category,
+			ModType:  m.ModType,
+			Fomod:    m.Fomod,
+			// #634: copied, so the profile's map is its own.
+			FomodFiles:     m.FomodFiles.Clone(),
+			FomodOrder:     slices.Clone(m.FomodOrder),
+			FromCollection: m.FromCollection,
+			SubstitutedFor: m.SubstitutedFor.Clone(),
+			Todo:           m.Todo.Clone(),
+			PendingInstall: m.PendingInstall,
+			// #610: copied, so the profile's maps are its own.
+			FileList: m.FileList.Clone(),
+			Patches:  m.Patches.Clone(),
 		}
 	}
 
 	profile.Hooks, profile.HooksExplicit = parseProfileHooks(cfg.Hooks)
+	if !cfg.Collection.IsZero() {
+		profile.Collection = cfg.Collection
+	}
+	if len(cfg.External) > 0 {
+		profile.External = cfg.External
+	}
+	profile.Plugins = pluginsFromConfig(cfg.Plugins)
+	profile.LoadOrders = cfg.LoadOrders.Clone()
+	profile.KnownConflicts = cfg.KnownConflicts.Clone()
+	profile.CollectionBaseline = baselineFromConfig(cfg.CollectionBaseline)
 
 	if len(cfg.Overrides) > 0 {
 		profile.Overrides = make(map[string][]byte)
@@ -316,7 +467,7 @@ type exportedProfileYAML struct {
 	Mods       []domain.ModReference `yaml:"mods"`
 	LinkMethod string                `yaml:"link_method,omitempty"`
 	Hooks      ProfileHooksYAML      `yaml:"hooks,omitempty"`
-	Overrides  map[string]string     `yaml:"overrides,omitempty"`
+	Overrides  overridesYAML         `yaml:"overrides,omitempty"`
 }
 
 // ExportProfileValue builds profile's portable domain.ExportedProfile
@@ -330,6 +481,22 @@ type exportedProfileYAML struct {
 // --json`, #309) so the two document formats cannot drift apart on what
 // counts as "the exported profile".
 func ExportProfileValue(profile *domain.Profile) *domain.ExportedProfile {
+	exported := SnapshotProfileValue(profile)
+	// #660 review: this machine's records are never exported - not in the
+	// YAML (their yaml "-" tags), and not in this value either, which
+	// `profile export --json` emits.
+	for i := range exported.Mods {
+		exported.Mods[i].Todo, exported.Mods[i].SubstitutedFor = nil, nil
+		exported.Mods[i].PendingInstall = false // #687
+	}
+	return exported
+}
+
+// SnapshotProfileValue is ExportProfileValue keeping this machine's records
+// - each mod's to-do (#660) and the gone pin a substitute stands in for
+// (#657): a snapshot is this machine's own state, and a restore must put
+// them back. Its Mods are a copy, never profile's own slice.
+func SnapshotProfileValue(profile *domain.Profile) *domain.ExportedProfile {
 	var linkMethod string
 	if profile.LinkMethodExplicit {
 		linkMethod = profile.LinkMethod.String()
@@ -341,15 +508,32 @@ func ExportProfileValue(profile *domain.Profile) *domain.ExportedProfile {
 			overrides[path] = string(content)
 		}
 	}
+	mods := slices.Clone(profile.Mods)
 	return &domain.ExportedProfile{
 		Name:          profile.Name,
 		GameID:        profile.GameID,
-		Mods:          profile.Mods,
+		Mods:          mods,
 		LinkMethod:    linkMethod,
 		Overrides:     overrides,
 		Hooks:         profile.Hooks,
 		HooksExplicit: profile.HooksExplicit,
+		Collection:    collectionOrNil(profile.Collection),
+		External:      profile.External,
+		Plugins:       profile.Plugins.Clone(),
+		LoadOrders:    profile.LoadOrders.Clone(),
+		// #668: the known conflicts travel with the profile's mods - a
+		// snapshot restores them, and `profile export --json` shows them.
+		KnownConflicts: profile.KnownConflicts.Clone(),
 	}
+}
+
+// collectionOrNil is c, or nil when it records nothing - so an empty
+// collection block is never written or emitted.
+func collectionOrNil(c *domain.CollectionInfo) *domain.CollectionInfo {
+	if c.IsZero() {
+		return nil
+	}
+	return c
 }
 
 // ExportProfile exports a profile to a portable format
@@ -388,6 +572,11 @@ func ImportProfile(data []byte) (*domain.Profile, error) {
 		LinkMethod: wire.LinkMethod,
 		Overrides:  wire.Overrides,
 	}
+	// A profile's collection: and external: blocks (#621) are neither
+	// written nor read by this pair (review S4): a version-0 document never
+	// carried them legitimately, and a stranger's copy would be unsanitised
+	// and uncapped. The collection import sets them itself, from a document
+	// it has checked (core's PlanCollectionImport).
 	// An export with no hooks: key (every export made before #296 included)
 	// decodes to all-nil pointers, so nothing is marked explicit and the
 	// profile keeps inheriting the game's hooks - the pre-#296 behaviour.
@@ -436,11 +625,16 @@ func ProfileFromExported(exported *domain.ExportedProfile) *domain.Profile {
 		return nil
 	}
 	profile := &domain.Profile{
-		Name:          exported.Name,
-		GameID:        exported.GameID,
-		Mods:          exported.Mods,
-		Hooks:         exported.Hooks,
-		HooksExplicit: exported.HooksExplicit,
+		Name:           exported.Name,
+		GameID:         exported.GameID,
+		Mods:           exported.Mods,
+		Hooks:          exported.Hooks,
+		HooksExplicit:  exported.HooksExplicit,
+		Collection:     collectionOrNil(exported.Collection),
+		External:       exported.External,
+		Plugins:        exported.Plugins.Clone(),
+		LoadOrders:     exported.LoadOrders.Clone(),
+		KnownConflicts: exported.KnownConflicts.Clone(),
 	}
 	// LinkMethod is only carried when it was EXPLICIT: ExportProfileValue
 	// writes it as "" otherwise, and turning "" into a phantom symlink

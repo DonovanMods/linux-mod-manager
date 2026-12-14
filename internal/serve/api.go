@@ -31,9 +31,31 @@ const apiContentType = "application/json"
 // option governs map/key ordering, not struct field order) - matching
 // cmd/lmm's jsonErrorEnvelope byte-for-byte. Unit 4's job-failure envelope
 // reuses this same type.
+//
+// Items (#655) is the per-mod failure list a failure that names several
+// mods carries (core.ItemFailuresOf), after details and only when there is
+// one: a collection import that refused joins every mod's error into Error,
+// and Items is the same facts one entry per mod, for a frontend that shows
+// a line each.
 type apiErrorEnvelope struct {
-	Error   string `json:"error"`
-	Details any    `json:"details,omitempty"`
+	Error   string             `json:"error"`
+	Details any                `json:"details,omitempty"`
+	Items   []core.ItemFailure `json:"items,omitempty"`
+}
+
+// newAPIErrorEnvelope is err's envelope: its text, its typed details and
+// its per-mod failures.
+func newAPIErrorEnvelope(err error) *apiErrorEnvelope {
+	return &apiErrorEnvelope{Error: err.Error(), Details: errorDetails(err), Items: itemFailures(err)}
+}
+
+// itemFailures is core.ItemFailuresOf under errorDetails' guard: a stale
+// plan carries nothing of its own.
+func itemFailures(err error) []core.ItemFailure {
+	if errors.Is(err, core.ErrStalePlan) {
+		return nil
+	}
+	return core.ItemFailuresOf(err)
 }
 
 // errorDetails returns the data err carries for the /api/v1 error
@@ -92,7 +114,7 @@ func (s *Server) writeAPIError(w http.ResponseWriter, status int, err error) {
 		status = http.StatusConflict
 	}
 	s.log.Debug("api error", "status", status, "err", err)
-	s.writeJSON(w, status, apiErrorEnvelope{Error: err.Error(), Details: errorDetails(err)})
+	s.writeJSON(w, status, newAPIErrorEnvelope(err))
 }
 
 // selectionErrorDetails is the "details" payload for a game/profile
@@ -422,8 +444,9 @@ func (s *Server) handleAPIUpdates(w http.ResponseWriter, r *http.Request) {
 	// mods (read_progress.go). The check also applies the auto-policy
 	// updates it finds (#587, auto_updates.go) - only for a request
 	// carrying the SPA's CSRF token, so no other site can start that.
-	report, err := s.checkModUpdates(r.Context(), sel.Game, sel.Profile,
-		s.readProgressSink(token, readUpdates, sel), opts, s.csrf.valid(r.Header.Get(csrfHeaderName)))
+	progress := s.newReadReporter(token, readUpdates, sel)
+	report, err := s.checkModUpdates(progress.watch(r.Context()), sel.Game, sel.Profile,
+		progress.sink(), opts, s.csrf.valid(r.Header.Get(csrfHeaderName)))
 	if err != nil {
 		s.writeAPIError(w, http.StatusInternalServerError, err)
 		return
@@ -511,14 +534,19 @@ func (s *Server) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 	// that exact value counts, so a hydrate cannot accidentally spell the
 	// expensive request.
 	force := r.URL.Query().Get("force") == "1"
+	// ?refresh=1 (#672) asks every mod's source about its version again,
+	// including a mod verify already confirmed that has not changed since:
+	// Re-verify sends it. It implies force.
+	refresh := r.URL.Query().Get("refresh") == "1"
 	// ?progress= (#583) watches the run if there is one; it never opts out
 	// of the memo (core.VerifyReportWithProgress).
 	token, ok := s.progressToken(w, r)
 	if !ok {
 		return
 	}
-	report, err := s.svc.VerifyReportWithProgress(r.Context(), sel.Game, sel.Profile,
-		core.VerifyOptions{Tier: core.VerifyFull, Force: force}, s.readProgressSink(token, readHealth, sel))
+	progress := s.newReadReporter(token, readHealth, sel)
+	report, err := s.svc.VerifyReportWithProgress(progress.watch(r.Context()), sel.Game, sel.Profile,
+		core.VerifyOptions{Tier: core.VerifyFull, Force: force, Refresh: refresh}, progress.sink())
 	if err != nil {
 		s.writeAPIError(w, http.StatusInternalServerError, err)
 		return

@@ -10,6 +10,7 @@ import (
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 )
 
 // redownloadModFile re-downloads a single mod file and extracts it to the
@@ -24,7 +25,7 @@ import (
 // callers now pass ctx directly, and game/profile come from the run itself
 // rather than being threaded in.
 func (r *verifyRun) redownloadModFile(ctx context.Context, mod *domain.InstalledMod, fileID string, ref *domain.ModReference) (persisted bool, err error) {
-	files, err := r.svc.GetModFiles(ctx, r.game, mod.SourceID, SourceMappedMod(r.game, &mod.Mod))
+	files, err := r.svc.modFilesWanting(ctx, r.game, mod.SourceID, SourceMappedMod(r.game, &mod.Mod), []string{fileID}) // #676
 	if err != nil {
 		return false, fmt.Errorf("getting mod files: %w", err)
 	}
@@ -57,7 +58,22 @@ func (r *verifyRun) redownloadModFile(ctx context.Context, mod *domain.Installed
 	// source with a non-identity SourceIDs mapping, while the GetModFiles
 	// lookup directly above was already mapped. The cache side is unaffected
 	// either way: every cache path is keyed off game.ID, not mod.GameID.
-	result, err := r.svc.downloadMod(ctx, mod.SourceID, r.game, SourceMappedMod(r.game, &mod.Mod), downloadFile, r.downloadWarningSink())
+	//
+	// #614: a FOMOD mod's file lands in the row's own variant entry, rebuilt
+	// from the profile's recorded choices - which must still name that
+	// variant, or the repair would fill a tree the row does not use.
+	mapped := SourceMappedMod(r.game, &mod.Mod)
+	fx := asRebuild(r.svc.fomodInputFor(ctx, r.game, r.profile, ref, mod.SourceID, mod.ID, nil), mod)
+	var result *DownloadModResult
+	if !fx.fileChoices.IsZero() {
+		// #634: the files of a mod with an installer in each layer in one
+		// order, so one file is never copied back on top of the entry: the
+		// whole entry is rebuilt, every file in that order, and only when
+		// it is the row's own tree again.
+		result, err = r.rebuildPerFileEntry(ctx, mod, mapped, files, fileID, fx)
+	} else {
+		result, err = r.svc.rebuildModFile(ctx, mod.SourceID, r.game, mapped, downloadFile, fx, mod.Variant, mod.FileIDs, r.downloadWarningSink())
+	}
 	if err != nil {
 		return false, err
 	}
@@ -75,8 +91,9 @@ func (r *verifyRun) redownloadModFile(ctx context.Context, mod *domain.Installed
 // cache rather than a download.
 //
 // A re-download is the usual way, but a file its source will not serve
-// (source.ErrManualDownload - a CurseForge author's third-party opt-out) can
-// never be re-downloaded, so the warning could never clear (#514). For such
+// (source.ErrManualDownload - a CurseForge author's third-party opt-out - or
+// source.ErrAccountRestricted, a free NexusMods account, #601) can never be
+// re-downloaded, so the warning could never clear (#514). For such
 // a file - a row already flagged (see cacheFirst), or one whose re-download
 // was just refused that way - the checksum is computed from the mod's own
 // cache entry instead (fillChecksumFromCache). verify only ever checks a
@@ -99,7 +116,11 @@ func (r *verifyRun) populateChecksum(mod *domain.InstalledMod, fileID string, re
 		}
 	}
 	persisted, err = r.redownloadModFile(r.ctx, mod, fileID, ref)
-	if cacheFirst || !errors.Is(err, source.ErrManualDownload) {
+	// #601: a file the ACCOUNT is refused (a free NexusMods key) can no more
+	// be re-downloaded than one the mod's author opted out of, so it falls
+	// back to the cache the same way - though nothing records it per mod.
+	refused := errors.Is(err, source.ErrManualDownload) || errors.Is(err, source.ErrAccountRestricted)
+	if cacheFirst || !refused {
 		return persisted, false, err
 	}
 	filled, ferr := r.fillChecksumFromCache(mod, fileID)
@@ -120,10 +141,10 @@ func (r *verifyRun) populateChecksum(mod *domain.InstalledMod, fileID string, re
 // failure to store what was computed.
 func (r *verifyRun) fillChecksumFromCache(mod *domain.InstalledMod, fileID string) (bool, error) {
 	gameCache := r.svc.GetGameCache(r.game)
-	if !gameCache.HasFileIDs(r.game.ID, mod.SourceID, mod.ID, mod.Version, []string{fileID}) {
+	if !gameCache.HasFileIDs(cache.Key{GameID: r.game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}, []string{fileID}) {
 		return false, nil
 	}
-	checksum, err := checksumFromCache(gameCache, r.game.ID, mod.SourceID, mod.ID, mod.Version, fileID)
+	checksum, err := checksumFromCache(gameCache, modCacheKey(r.game.ID, mod.Mod), fileID)
 	if err != nil {
 		// A recorded member that is gone or unreadable: the entry is not
 		// complete after all, so there is nothing honest to record.
@@ -330,13 +351,19 @@ func cacheDirExists(path string) (bool, error) {
 func (r *verifyRun) repairModVersion(ctx context.Context, mod *domain.InstalledMod, effective string) (note string, siblingFailures int, err error) {
 	recorded := mod.Version
 	gameCache := r.svc.GetGameCache(r.game)
-	oldPath := gameCache.ModPath(r.game.ID, mod.SourceID, mod.ID, recorded)
-	newPath := gameCache.ModPath(r.game.ID, mod.SourceID, mod.ID, effective)
+	// The rename keeps the row's tree (#614): only the version is wrong.
+	oldKey := modCacheKey(r.game.ID, mod.Mod)
+	newKey := oldKey
+	newKey.Version = effective
+	oldPath := gameCache.ModPath(oldKey)
+	newPath := gameCache.ModPath(newKey)
 
 	oldExists, statErr := cacheDirExists(oldPath)
 	if statErr != nil {
 		return "", 0, fmt.Errorf("checking cache entry for %s: %w", recorded, statErr)
 	}
+	// A directory a colliding key wrote is not this row's entry to move.
+	oldExists = oldExists && cache.CheckKey(oldPath, oldKey) == nil
 	newExists, statErr := cacheDirExists(newPath)
 	if statErr != nil {
 		return "", 0, fmt.Errorf("checking cache entry for %s: %w", effective, statErr)
@@ -348,6 +375,14 @@ func (r *verifyRun) repairModVersion(ctx context.Context, mod *domain.InstalledM
 			note = fmt.Sprintf("cache entry for %s already exists; left %s in place", effective, recorded)
 		} else if renameErr := os.Rename(oldPath, newPath); renameErr != nil {
 			return "", 0, fmt.Errorf("renaming cache entry: %w", renameErr)
+		} else if stampErr := cache.StampKey(newPath, newKey); stampErr != nil {
+			// The moved entry would carry its old key's marker and read as
+			// another key's: put it back, so the row, the profile and the
+			// cache still agree, and the next run retries the repair.
+			if undoErr := os.Rename(newPath, oldPath); undoErr != nil {
+				return "", 0, fmt.Errorf("renaming cache entry: %w (and moving it back failed: %v)", stampErr, undoErr)
+			}
+			return "", 0, fmt.Errorf("renaming cache entry: %w", stampErr)
 		} else {
 			renamed = true
 		}
@@ -612,7 +647,15 @@ func (r *verifyRun) repairSiblingProfiles(ctx context.Context, mod *domain.Insta
 			}
 			continue
 		}
-		if sibling.Version != recorded {
+		// #684 review B4: a sibling whose files lmm does not own - a Steam
+		// Workshop item, a mod another program manages - is not lmm's to
+		// re-version, nor to relink over that agent's files.
+		if sibling.External {
+			continue
+		}
+		// #614: a sibling with another tree of the version lives in a
+		// directory the rename did not move - it is not this entry's.
+		if sibling.Version != recorded || sibling.Variant != mod.Variant {
 			continue
 		}
 		if !fileIDsEqual(sibling.FileIDs, mod.FileIDs) {
@@ -854,4 +897,37 @@ func (r *verifyRun) relinkDeployedRow(ctx context.Context, profileName string, m
 		mod.LinkMethod = method
 	}
 	return nil, nil, undeployErr
+}
+
+// rebuildPerFileEntry rebuilds the whole cache entry of a mod recorded per
+// file (#634) - every file the row installed, layered in its canonical
+// order, refused before anything is committed unless it resolves to the
+// row's own variant - and returns fileID's result.
+func (r *verifyRun) rebuildPerFileEntry(ctx context.Context, mod *domain.InstalledMod, mapped *domain.Mod, pool []domain.DownloadableFile, fileID string, fx fomodInput) (*DownloadModResult, error) {
+	var all []*domain.DownloadableFile
+	for _, id := range mod.FileIDs {
+		for i := range pool {
+			if pool[i].ID == id {
+				all = append(all, &pool[i])
+				break
+			}
+		}
+	}
+	if len(all) != len(mod.FileIDs) {
+		return nil, fmt.Errorf("%s: not every installed file is still offered, so its entry cannot be rebuilt", mod.Name)
+	}
+	fx.fileIDs = mod.FileIDs
+	variant := mod.Variant
+	sink := r.downloadWarningSink()
+	results, _, err := r.svc.downloadModFiles(ctx, r.svc.GetGameCache(r.game), mod.SourceID, r.game, mapped, all, fx,
+		modFileHooks{requireVariant: &variant, sink: func(int, *domain.DownloadableFile) EventSink { return sink }})
+	if err != nil {
+		return nil, err
+	}
+	for i, f := range all {
+		if f.ID == fileID {
+			return results[i], nil
+		}
+	}
+	return nil, fmt.Errorf("file %s not found in mod", fileID)
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,6 +45,9 @@ type installSourceMod struct {
 	mod     domain.Mod
 	files   []domain.DownloadableFile
 	members map[string]string // file ID -> the single path inside its zip
+	// archives, when set for a file ID, is that file's whole zip, served
+	// as is (#615's FOMOD installers) instead of members' one-member zip.
+	archives map[string][]byte
 	// deps is what GetDependencies answers for this mod - empty for every
 	// entry but "m4", which exists so #326's no_deps option has a real
 	// dependency to drop.
@@ -74,6 +78,11 @@ func newInstallSource(t *testing.T) *installSource {
 		entry, ok := s.mods[modID]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if archive, ok := entry.archives[fileID]; ok {
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(archive)
 			return
 		}
 		member, ok := entry.members[fileID]
@@ -243,8 +252,8 @@ func newInstallFixtureServer(t *testing.T) (*Server, *core.Service, *domain.Game
 	require.NoError(t, svc.SetDefaultGame(ctx, game.ID))
 
 	mod := domain.Mod{ID: "m1", SourceID: fixtureSourceID, Name: "Mod One", Version: "1.0", GameID: game.ID}
-	require.NoError(t, svc.GetGameCache(game).Store(
-		game.ID, mod.SourceID, mod.ID, mod.Version, deployFixtureFile, []byte("pak bytes")))
+	require.NoError(t, svc.GetGameCache(game).Store(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version},
+		deployFixtureFile, []byte("pak bytes")))
 	require.NoError(t, svc.SaveInstalledMod(ctx, &domain.InstalledMod{
 		Mod:          mod,
 		ProfileName:  "default",

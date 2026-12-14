@@ -1,0 +1,4 @@
+{
+  "path": "Interface/AddOns/TradeSkillMaster/Locale",
+  "reason": "a directory is there now; lmm never removes a directory - move it aside, then restore again"
+}

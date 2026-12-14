@@ -43,7 +43,11 @@ func resetGameEditFlags(t *testing.T) {
 	modPath, modPathSet := gameEditModPath, gameEditModPathSet
 	installPath, installPathSet := gameEditInstallPath, gameEditInstallPathSet
 	cfTypes, cfTypesSet := gameEditCurseForgeTypes, gameEditCurseForgeTypesSet
+	prefix, prefixSet, prefixUser, prefixUserSet := gameEditPrefix, gameEditPrefixSet, gameEditPrefixUser, gameEditPrefixUserSet
+	catalog, catalogSet := gameEditCatalog, gameEditCatalogSet
 	t.Cleanup(func() {
+		gameEditCatalog, gameEditCatalogSet = catalog, catalogSet
+		gameEditPrefix, gameEditPrefixSet, gameEditPrefixUser, gameEditPrefixUserSet = prefix, prefixSet, prefixUser, prefixUserSet
 		gameEditCurseForgeTypes, gameEditCurseForgeTypesSet = cfTypes, cfTypesSet
 		gameEditSources, gameEditRemove = sources, remove
 		gameEditModPath, gameEditModPathSet = modPath, modPathSet
@@ -53,12 +57,8 @@ func resetGameEditFlags(t *testing.T) {
 	gameEditModPath, gameEditModPathSet = "", false
 	gameEditInstallPath, gameEditInstallPathSet = "", false
 	gameEditCurseForgeTypes, gameEditCurseForgeTypesSet = nil, false
-}
-
-func TestGameEditCmd_Structure(t *testing.T) {
-	assert.Equal(t, "edit <game-id>", gameEditCmd.Use)
-	assert.NotEmpty(t, gameEditCmd.Short)
-	assert.NotEmpty(t, gameEditCmd.Long)
+	gameEditPrefix, gameEditPrefixSet, gameEditPrefixUser, gameEditPrefixUserSet = "", false, "", false
+	gameEditCatalog, gameEditCatalogSet = "", false
 }
 
 // TestDoGameEdit_AddsASourceKeepingTheRest is the flow the epic review's

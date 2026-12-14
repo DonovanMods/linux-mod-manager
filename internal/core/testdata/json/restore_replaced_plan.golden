@@ -1,0 +1,42 @@
+{
+  "profile": "default",
+  "mod": {
+    "id": "26886",
+    "source_id": "curseforge",
+    "name": "TradeSkillMaster",
+    "version": "4.15.11",
+    "author": "",
+    "summary": "",
+    "description": "",
+    "game_id": "",
+    "category": "",
+    "downloads": 0,
+    "picture_url": "",
+    "source_url": "",
+    "files": [],
+    "dependencies": [],
+    "profile_name": "",
+    "update_policy": "notify",
+    "installed_at": "0001-01-01T00:00:00Z",
+    "enabled": true,
+    "deployed": true,
+    "link_method": "symlink",
+    "manual_download": false,
+    "convert_paks": false
+  },
+  "restore": [
+    {
+      "path": "Interface/AddOns/TradeSkillMaster/App/API.lua"
+    },
+    {
+      "path": "Interface/AddOns/TradeSkillMaster/TradeSkillMaster.toc"
+    }
+  ],
+  "skipped": [
+    {
+      "path": "Interface/AddOns/TradeSkillMaster/Locale",
+      "reason": "a directory is there now; lmm never removes a directory - move it aside, then restore again"
+    }
+  ],
+  "note": "Restore overwrites 2 files of TradeSkillMaster that were replaced outside lmm (by you or another program, such as an addon's own updater) with the mod's own v4.15.11. What is there now is lost."
+}

@@ -87,6 +87,21 @@ var markerFuzzSeeds = []string{
 	"name: p\ngame_id: g\nmods: []\n",
 	"name: p\ngame_id: g\nbase: &base {source_id: s, mod_id: a}\nmods:\n  - *base\n",
 	"name: default\ngame_id: g1\nmods:\n    - source_id: nexusmods\n      mod_id: \"1\"\n      version: \"1.0\"\n      file_ids:\n        - \"10\"\n        - \"11\"\n    - source_id: nexusmods\n      mod_id: \"2\"\n      version: \"2.0\"\n      locked: true\nis_default: true\n",
+	// #614: a nested fomod block, last in its reference and in the middle,
+	// in block and flow style, with comments inside it.
+	"name: p\ngame_id: g\nmods:\n  - source_id: s\n    mod_id: a\n    fomod:\n      config_sha256: ab # c\n      steps:\n        - name: Main\n          groups:\n            - name: G\n              choices:\n                - name: O\n                  idx: 0\n                  # deep\n  - source_id: s\n    mod_id: b\n",
+	"name: p\ngame_id: g\nmods:\n  - source_id: s\n    fomod:\n        config_sha256: ab\n        steps: []\n    mod_id: a\n    disabled: false\n",
+	"name: p\ngame_id: g\nmods:\n  - {source_id: s, mod_id: a, fomod: {config_sha256: ab, steps: [{name: \"\", groups: [{name: G, choices: []}]}]}}\n",
+	"name: p\ngame_id: g\nmods:\n  - source_id: s\n    mod_id: a\n    fomod: {config_sha256: ab, steps: []}\n",
+	"name: p\ngame_id: g\nmods:\n  - source_id: s\n    mod_id: a\n    fomod:\n",
+	// #634: the per-file block, keyed by file id, mid-reference and last.
+	"name: p\ngame_id: g\nmods:\n  - source_id: s\n    mod_id: a\n    fomod_files:\n      \"1\":   # main\n        config_sha256: ab\n        steps: []\n      \"2\":\n        steps:\n          - name: P\n            groups: []\n    file_ids: [\"1\", \"2\"]\n  - source_id: s\n    mod_id: b\n    fomod_files: {\"3\": {steps: []}}\n",
+	// #610: the file list and patches blocks, keyed by file id, with
+	// backslash paths, flow and block entries, mid-reference and last.
+	"name: p\ngame_id: g\nmods:\n  - source_id: s\n    mod_id: a\n    file_list:\n      \"1\":   # replicate\n        - path: a\\b.txt\n          md5: ab\n        - {path: 'c/[d].json', md5: cd}\n    patches:\n      \"1\": [{path: a\\b.txt, crc32: FF5EF52D, sha256: ab}]\n    file_ids: [\"1\"]\n  - source_id: s\n    mod_id: b\n    patches: {\"2\": []}\n",
+	// #613: the collection marker, block and flow, before and after the
+	// disabled marker.
+	"name: p\ngame_id: g\nmods:\n  - source_id: s\n    mod_id: a\n    from_collection: true\n  - {source_id: s, mod_id: b, from_collection: true}\n  - source_id: s\n    mod_id: c\n    disabled: true\n    from_collection: true\n",
 }
 
 // FuzzMarkModsDisabled is F1's property test over the in-place editor. For

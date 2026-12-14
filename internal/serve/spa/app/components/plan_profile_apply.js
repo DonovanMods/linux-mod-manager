@@ -12,7 +12,12 @@
 // row is rendered as a warning, in place, with the source's own words.
 
 import { html } from "../render.js";
-import { displayVersion } from "../version.js";
+import { displayVersion, reinstallReason } from "../version.js";
+import { PlanOverrides } from "./planoverrides.js";
+import { PlanHandOffs } from "./planhandoffs.js";
+import { PlanCachePrune } from "./planprune.js";
+import { PlanStoredFiles } from "./planstoredfiles.js";
+import { ReplacedFilesNotes, UnresolvedWarning } from "./planwarnings.js";
 
 /** ModList renders one bucket of installed mods (to_enable/to_disable),
  * which carry their own names. */
@@ -71,6 +76,8 @@ export function ProfileApplyPlanView({ plan }) {
       <p class="plan__summary">
         Making <span class="mono">${plan.profile}</span> match what it lists.
       </p>
+      <${UnresolvedWarning} unresolved=${plan.unresolved} />
+      <${ReplacedFilesNotes} groups=${plan.replaced_files} />
 
       ${
         plan.no_changes &&
@@ -110,10 +117,18 @@ export function ProfileApplyPlanView({ plan }) {
                       >`
                     }
                     ${
-                      entry.replaces &&
-                      html`<span class="plan__mod-detail"
-                        >replacing ${entry.replaces.version}</span
-                      >`
+                      // Issue 639: a reinstall at the same version says why,
+                      // where "replacing" would name the version it keeps.
+                      reinstallReason(entry.reason)
+                        ? html`<span
+                            class="plan__mod-detail"
+                            data-testid="reinstall-reason"
+                            >${reinstallReason(entry.reason)}</span
+                          >`
+                        : entry.replaces &&
+                          html`<span class="plan__mod-detail"
+                            >replacing ${entry.replaces.version}</span
+                          >`
                     }
                     ${
                       !entry.error &&
@@ -143,6 +158,23 @@ export function ProfileApplyPlanView({ plan }) {
         heading="Undeploy and disable"
         mods=${plan.to_disable ?? []}
         testID="profile-apply-to-disable"
+      />
+      <${PlanOverrides}
+        changes=${plan.overrides}
+        testID="profile-apply-overrides"
+      />
+      <${PlanHandOffs}
+        handoffs=${plan.handoffs}
+        testID="profile-apply-handoffs"
+      />
+      <${PlanCachePrune}
+        summary=${plan.cache_prune}
+        testID="profile-apply-cache-prune"
+      />
+      <${PlanStoredFiles}
+        heals=${plan.heals}
+        curator=${plan.curator_mixed}
+        testID="profile-apply"
       />
     </div>
   `;

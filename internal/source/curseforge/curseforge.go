@@ -454,9 +454,26 @@ func (c *CurseForge) GetModFiles(ctx context.Context, mod *domain.Mod) ([]domain
 			Description: "", // CurseForge doesn't have per-file descriptions
 			UploadedAt:  f.FileDate,
 		}
+		files[i].SHA1, files[i].MD5 = fileHashes(f.Hashes)
 	}
 
 	return files, nil
+}
+
+// fileHashes is a file's declared SHA-1 (algo 1) and MD5 (algo 2), in
+// lowercase hex, empty where CurseForge declares none (#680). Any other
+// algorithm is ignored.
+func fileHashes(hashes []FileHash) (sha1, md5 string) {
+	for _, h := range hashes {
+		v := strings.ToLower(strings.TrimSpace(h.Value))
+		switch h.Algo {
+		case 1:
+			sha1 = v
+		case 2:
+			md5 = v
+		}
+	}
+	return sha1, md5
 }
 
 // GetDownloadURL gets the download URL for a mod file
@@ -670,7 +687,20 @@ func modToDomain(data Mod, gameID string, types flavorSet) domain.Mod {
 		PictureURL:   pictureURL,
 		UpdatedAt:    data.DateModified,
 		ManualOnly:   distributionDisallowed(data),
+		// #627: the author's word either way, nil when CurseForge sent none,
+		// so core can clear a manual-only record once the author allows
+		// third-party downloads again.
+		Distributable: cloneBool(data.AllowModDistribution),
 	}
+}
+
+// cloneBool is a copy of p, so the domain mod never aliases the response.
+func cloneBool(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 // distributionDisallowed reports a mod whose author turned off third-party

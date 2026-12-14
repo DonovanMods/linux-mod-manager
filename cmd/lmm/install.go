@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,7 +66,7 @@ func confirmInstallConflicts(ctx context.Context, service *core.Service, game *d
 			index[key] = at
 			groups = append(groups, conflictGroup{key: key})
 		}
-		groups[at].paths = append(groups[at].paths, c.RelativePath)
+		groups[at].paths = append(groups[at].paths, domain.DisplayDeployPath(c.Root, c.RelativePath))
 	}
 
 	for _, g := range groups {
@@ -121,9 +122,13 @@ func installFileIDList() []string {
 }
 
 // selectInstallFiles applies the --file flag, single-file shortcut, --yes default,
-// or interactive prompt to choose which downloadable files to install.
-// validate, when non-nil, enforces variant-exclusivity rules (#211 -
-// Service.ValidateInstallFileSelection): the --file path returns its error
+// or interactive prompt to choose which downloadable files to install. When
+// the main files span more than one version, the interactive prompt asks
+// for the version first and then offers that version's files, followed by
+// every optional, update or miscellaneous file of another version (#647,
+// #662). validate, when non-nil, enforces
+// Service.ValidateInstallFileSelection's rules (#211's variant
+// exclusivity, #647/#662's one main version): the --file path returns its error
 // as-is (an explicit flag isn't retried), while the interactive path prints
 // it and re-prompts. nil skips validation entirely (no caller currently
 // needs that, but it keeps the signature honest for a future one).
@@ -174,41 +179,57 @@ func selectInstallFilesFrom(r io.Reader, files []domain.DownloadableFile, valida
 		return selected, nil
 	}
 
-	// Find primary file index for default
-	defaultChoice := 1
-	for i := range files {
-		if files[i].IsPrimary {
-			defaultChoice = i + 1
-			break
-		}
-	}
-
 	if installYes {
-		selected := []*domain.DownloadableFile{&files[defaultChoice-1]}
+		selected := []*domain.DownloadableFile{&files[defaultFileChoice(files)-1]}
 		if err := runValidate(selected); err != nil {
 			return nil, err
 		}
 		return selected, nil
 	}
 
-	// The listing exists for the prompt that follows it; under --json
-	// readMultiSelectionLine refuses to read stdin (Ruling 2), so printing
-	// it would only put console text beside the error envelope.
-	if !jsonOutput {
-		fmt.Println("\nAvailable files:")
-		for i, f := range files {
-			fmt.Println(installFileRow(i, f))
-		}
-	}
-
-	// reader is created ONCE and shared across every attempt below (both
-	// readMultiSelectionLine's own invalid-format retry and the
-	// validation retry here) - re-wrapping the same underlying r in a
-	// fresh bufio.Reader per attempt (as calling promptMultiSelectionFrom
+	// reader is created ONCE and shared across every attempt below (the
+	// version prompt, both readMultiSelectionLine's own invalid-format retry
+	// and the validation retry here) - re-wrapping the same underlying r in
+	// a fresh bufio.Reader per attempt (as calling promptMultiSelectionFrom
 	// per-iteration would) silently drops whatever that attempt's Reader
 	// had buffered past the line it returned, losing later input lines
 	// (e.g. this function's own re-prompt test's second line).
 	reader := bufio.NewReader(r)
+
+	// #647: files of several versions are one version's at a time, like
+	// the web picker (#637) - a version first, then that version's files.
+	// --version never gets here with more than one: its pool is one version.
+	// #662: only the versions of copies of one main file are a choice; an
+	// optional, update or miscellaneous file of any version, and a separate
+	// main component, is offered after the chosen version's files.
+	if versions := installMainVersions(files); len(versions) > 1 {
+		version, err := selectInstallVersion(reader, files, versions)
+		if err != nil {
+			return nil, err
+		}
+		files = installFilesFor(files, version)
+		if len(files) == 1 {
+			selected := []*domain.DownloadableFile{&files[0]}
+			if err := runValidate(selected); err != nil {
+				return nil, err
+			}
+			return selected, nil
+		}
+	}
+	defaultChoice := defaultFileChoice(files)
+
+	// The listing exists for the prompt that follows it; under --json
+	// readMultiSelectionLine refuses to read stdin (Ruling 2), so printing
+	// it would only put console text beside the error envelope. #662: when
+	// the files offered carry more than one version, each row names its own.
+	if !jsonOutput {
+		withVersion := len(installFileVersions(files)) > 1
+		fmt.Println("\nAvailable files:")
+		for i, f := range files {
+			fmt.Println(installFileRow(i, f, withVersion))
+		}
+	}
+
 	for {
 		selections, retry, err := readMultiSelectionLine(reader, "Select file(s) (e.g., 1 or 1,3 or 1-3)", defaultChoice, len(files))
 		if err != nil {
@@ -226,6 +247,173 @@ func selectInstallFilesFrom(r io.Reader, files []domain.DownloadableFile, valida
 			continue
 		}
 		return selected, nil
+	}
+}
+
+// defaultFileChoice is the 1-based row the file prompt defaults to: the
+// primary file, else the first.
+func defaultFileChoice(files []domain.DownloadableFile) int {
+	for i := range files {
+		if files[i].IsPrimary {
+			return i + 1
+		}
+	}
+	return 1
+}
+
+// installFileVersions is the distinct versions of files, in list order. A
+// file with no version is a version of its own (""), as in the web picker.
+func installFileVersions(files []domain.DownloadableFile) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, f := range files {
+		if !seen[f.Version] {
+			seen[f.Version] = true
+			out = append(out, f.Version)
+		}
+	}
+	return out
+}
+
+// installMainVersions is the versions the picker's version step offers
+// (#662), in list order: those of the main files that are copies of one
+// file at more than one version (domain.SameFile, mainCopyGroups). A main
+// file that is a separate component, at whatever version, is no version
+// choice - it goes with any. A file with no category is a main file; a main file with no
+// version is a version of its own (""), as in installFileVersions.
+func installMainVersions(files []domain.DownloadableFile) []string {
+	groups := mainCopyGroups(files)
+	versionsOf := make(map[int][]string)
+	for i, f := range files {
+		if !domain.IsSecondaryFileCategory(f.Category) && !slices.Contains(versionsOf[groups[i]], f.Version) {
+			versionsOf[groups[i]] = append(versionsOf[groups[i]], f.Version)
+		}
+	}
+	var mains []domain.DownloadableFile
+	for i, f := range files {
+		if !domain.IsSecondaryFileCategory(f.Category) && len(versionsOf[groups[i]]) > 1 {
+			mains = append(mains, f)
+		}
+	}
+	return installFileVersions(mains)
+}
+
+// installFilesFor is what the file prompt offers once version is chosen
+// (#662): the files at exactly version, then every other file that is not
+// a copy of one of them - each optional, update or miscellaneous file of
+// another version, and each main file of a component with no copy at
+// version - each in list order.
+func installFilesFor(files []domain.DownloadableFile, version string) []domain.DownloadableFile {
+	groups := mainCopyGroups(files)
+	atVersion := make(map[int]bool)
+	var out []domain.DownloadableFile
+	for i, f := range files {
+		if f.Version == version {
+			out = append(out, f)
+			if !domain.IsSecondaryFileCategory(f.Category) {
+				atVersion[groups[i]] = true
+			}
+		}
+	}
+	for i, f := range files {
+		if f.Version == version {
+			continue
+		}
+		if domain.IsSecondaryFileCategory(f.Category) || !atVersion[groups[i]] {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// mainCopyGroups is each file's copy group among files' main files
+// (domain.GroupCopies over the main files alone, so no secondary file links
+// two of them); -1 for a secondary file.
+func mainCopyGroups(files []domain.DownloadableFile) []int {
+	var mains []domain.DownloadableFile
+	var at []int
+	for i, f := range files {
+		if !domain.IsSecondaryFileCategory(f.Category) {
+			mains = append(mains, f)
+			at = append(at, i)
+		}
+	}
+	groups := make([]int, len(files))
+	for i := range groups {
+		groups[i] = -1
+	}
+	for j, g := range domain.GroupCopies(mains) {
+		groups[at[j]] = g
+	}
+	return groups
+}
+
+// installFilesAt is the files at exactly version.
+func installFilesAt(files []domain.DownloadableFile, version string) []domain.DownloadableFile {
+	var out []domain.DownloadableFile
+	for _, f := range files {
+		if f.Version == version {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// displayFileVersion is how the version prompt names version.
+func displayFileVersion(version string) string {
+	if version == "" {
+		return "(no version)"
+	}
+	return version
+}
+
+// selectInstallVersion lists versions and reads one choice from reader
+// (#647). The default is the version of the file the file prompt would
+// default to, so Enter twice installs what Enter once used to. Under --json
+// it refuses like every prompt (readMultiSelectionLine).
+func selectInstallVersion(reader *bufio.Reader, files []domain.DownloadableFile, versions []string) (string, error) {
+	defaultVersion := files[defaultFileChoice(files)-1].Version
+	defaultChoice := 1
+	if !jsonOutput {
+		fmt.Println("\nAvailable versions:")
+	}
+	for i, v := range versions {
+		if v == defaultVersion {
+			defaultChoice = i + 1
+		}
+		if jsonOutput {
+			continue
+		}
+		at := installFilesAt(files, v)
+		count := fmt.Sprintf("%d files", len(at))
+		if len(at) == 1 {
+			count = "1 file"
+		}
+		for _, f := range at {
+			if age := displayAge(f.UploadedAt, cliNow()); age != "" {
+				count += ", " + age // the version's date: its first dated file's, as on the web
+				break
+			}
+		}
+		row := fmt.Sprintf("  [%d] %s (%s)", i+1, displayFileVersion(v), count)
+		if v == defaultVersion {
+			row += " <- default"
+		}
+		fmt.Println(row)
+	}
+	for {
+		selections, retry, err := readMultiSelectionLine(reader, "Select version", defaultChoice, len(versions))
+		if err != nil {
+			return "", err
+		}
+		if retry {
+			continue
+		}
+		if len(selections) != 1 {
+			fmt.Println("Invalid selection: pick one version")
+			continue
+		}
+		return versions[selections[0]-1], nil
 	}
 }
 
@@ -434,6 +622,17 @@ main + optional patches) using comma-separated values or ranges: 1,3,5 or
 1-3 or 1,3-5. Archived/old-version files are hidden by default; pass
 --show-archived to list and select from them too.
 
+Copies of one main file you install together all come from one version
+of the mod. When a main file is on offer at more than one version, you
+pick the version first and then choose among that version's files;
+--version skips the version step. Optional, update and miscellaneous files
+(by the source's own category), and main files that are separate parts
+of the mod (another name, such as Core beside Textures), may carry their
+own version: they are offered beside any version's files, each labelled
+with its version. A --file list naming two copies of one main file at
+different versions is refused. A file the source gives no category counts
+as a main file, and a file it gives no version goes with any version.
+
 Examples:
   lmm install "ore stack" --game starrupture
   lmm install "skyui" --game skyrim-se --profile survival
@@ -453,6 +652,7 @@ func init() {
 	installCmd.Flags().StringVar(&installVersion, "version", "", "specific version to install (default: latest; archived files are searched automatically)")
 	installCmd.Flags().StringVar(&installModID, "id", "", "mod ID (skips search)")
 	installCmd.Flags().StringVar(&installFileID, "file", "", "file ID(s), comma-separated (skips file selection)")
+	addFomodFlags(installCmd)
 	installCmd.Flags().BoolVarP(&installYes, "yes", "y", false, "auto-confirm; of several search results, install the one named exactly like the query (refused if none is), else the first/primary option (no prompts)")
 	installCmd.Flags().BoolVar(&installShowArchived, "show-archived", false, "show archived/old files")
 	installCmd.Flags().BoolVar(&skipVerify, "skip-verify", false, "skip checksum storage and display")
@@ -468,13 +668,19 @@ func init() {
 // what tells the user WHY a variant is recommended - e.g. Icarus's
 // "mergeable EXMOD - recommended" vs "prebuilt PAK"; sources that leave it
 // empty render exactly as before.
-func installFileRow(index int, f domain.DownloadableFile) string {
+func installFileRow(index int, f domain.DownloadableFile, withVersion bool) string {
 	sizeStr := formatSize(f.Size)
 	defaultMark := ""
 	if f.IsPrimary {
 		defaultMark = " <- default"
 	}
-	facts := f.Category + ", " + sizeStr
+	facts := f.Category + ", "
+	if withVersion {
+		// #662: files of several versions are offered together, so each
+		// row says which it is.
+		facts += "version " + displayFileVersion(f.Version) + ", "
+	}
+	facts += sizeStr
 	if age := displayAge(f.UploadedAt, cliNow()); age != "" {
 		facts += ", " + age // #433: the file's own date, where the source reports one
 	}
@@ -705,10 +911,13 @@ func doInstallFromSource(ctx context.Context, service *core.Service, game *domai
 		return fmt.Errorf("no downloadable files available for this mod")
 	}
 
-	// validateFileSelection is the CLI-side enforcement of #211's
-	// variant-exclusivity rule (Service.ValidateInstallFileSelection):
-	// the interactive path re-prompts on a mixed pak+exmodz pick, --file
-	// hard-errors immediately - both friendlier/earlier than the identical
+	// validateFileSelection is the CLI-side enforcement of
+	// Service.ValidateInstallFileSelection (#211's variant exclusivity,
+	// #647/#662's one main version per selection): the interactive path
+	// re-prompts on a mixed pak+exmodz pick (a mixed-version pick cannot
+	// happen there: it offers one version's main files), --file
+	// hard-errors immediately -
+	// both friendlier/earlier than the identical
 	// backstop core.ApplyInstall applies to plan.Files right before this
 	// override (internal/core/install.go).
 	validateFileSelection := func(sel []domain.DownloadableFile) error {
@@ -812,7 +1021,17 @@ func doInstallFromSource(ctx context.Context, service *core.Service, game *domai
 		}
 	}
 
-	result, err := service.ApplyInstall(ctx, game, plan, opts, quietSink(progress))
+	// #615: a FOMOD installer's questions are answered (a walk, a file, the
+	// defaults) and the same Apply re-run with the answers.
+	fa, err := newFomodAnswerer(service)
+	if err != nil {
+		return err
+	}
+	applyWithAnswers := func(answers map[string]domain.FomodChoices) (*core.InstallResult, error) {
+		opts.Fomod = answers
+		return service.ApplyInstall(ctx, game, plan, opts, quietSink(progress))
+	}
+	result, err := applyAnsweringFomod(fa, applyWithAnswers, nil)
 
 	// Ruling 1: an unaccepted file conflict comes back as a typed error, not
 	// a callback into this prompt. ApplyInstall stopped before it deployed
@@ -840,7 +1059,7 @@ func doInstallFromSource(ctx context.Context, service *core.Service, game *domai
 			return ErrCancelled
 		}
 		opts.AcceptConflicts = true
-		result, err = service.ApplyInstall(ctx, game, plan, opts, quietSink(progress))
+		result, err = applyAnsweringFomod(fa, applyWithAnswers, nil)
 	}
 	if err != nil {
 		// Diagnostics accumulated before a fatal error (ApplyInstall's
@@ -947,6 +1166,7 @@ func doInstallBatch(ctx context.Context, service *core.Service, game *domain.Gam
 	// byte-for-byte. See each Install* constant's doc comment (in
 	// internal/core/phases.go, starting at InstallDepInstalling) for the
 	// exact text/semantics being restored here.
+	var section batchSection
 	progress := func(e core.Event) {
 		p, ok := lineOf(e)
 		if !ok {
@@ -957,7 +1177,9 @@ func doInstallBatch(ctx context.Context, service *core.Service, game *domain.Gam
 			fmt.Fprintf(os.Stderr, "Warning: %s\n", p.Detail)
 		case core.InstallDepInstalling:
 			fmt.Printf("\n[%d/%d] Installing: %s%s\n", p.Index, p.Total, p.ModName, labels.eventSuffix(p))
+			section.open(p)
 		case core.InstallDepReinstalling:
+			section.under(p)
 			fmt.Printf("  Removing previous installation...\n")
 		case core.InstallDepFileSelected:
 			fmt.Printf("  File: %s\n", displayFileLabel(*p.File))
@@ -971,15 +1193,18 @@ func doInstallBatch(ctx context.Context, service *core.Service, game *domain.Gam
 			// fully-prefixed text verbatim ("Skipped: ..." for a hook
 			// failure, "Error: ..." for everything else) - see
 			// InstallDepSkipped's doc comment.
+			section.under(p)
 			fmt.Printf("  %s\n", p.Detail)
 		case core.InstallLockRefusal:
 			// Detail is the refusal SENTENCE only (#288); this path has
 			// always printed the ErrModLocked-wrapped error, so it puts the
 			// sentinel back. The multi-select path prints the bare sentence.
+			section.under(p)
 			fmt.Printf("  Skipped: %v: %s\n", core.ErrModLocked, p.Detail)
 		case core.InstallChecksumComputed:
 			fmt.Printf("  Checksum: %s\n", truncateChecksum(p.Detail))
 		case core.InstallDepConflictWarning:
+			section.under(p)
 			fmt.Printf("  ⚠ %s\n", p.Detail)
 		case core.InstallDepInstalled:
 			// #197 postsmoke UX fix: see the single-mod path's identical
@@ -992,10 +1217,12 @@ func doInstallBatch(ctx context.Context, service *core.Service, game *domain.Gam
 			if game.DeployMode == domain.DeployCompile && p.FilesExtracted == 0 {
 				pendingCompileDeps = append(pendingCompileDeps, p.ModName)
 			} else {
+				section.under(p)
 				fmt.Printf("  ✓ Installed (%d files)\n", p.FilesExtracted)
 			}
 		case core.InstallNote:
 			if verbose {
+				section.under(p)
 				fmt.Printf("  %s\n", p.Detail)
 			}
 		case core.InstallChecksumSaveFailed:
@@ -1008,7 +1235,14 @@ func doInstallBatch(ctx context.Context, service *core.Service, game *domain.Gam
 		}
 	}
 
-	result, err := service.ApplyInstall(ctx, game, plan, opts, quietSink(progress))
+	fa, err := newFomodAnswerer(service)
+	if err != nil {
+		return err
+	}
+	result, err := applyAnsweringFomod(fa, func(answers map[string]domain.FomodChoices) (*core.InstallResult, error) {
+		opts.Fomod = answers
+		return service.ApplyInstall(ctx, game, plan, opts, quietSink(progress))
+	}, installResultQuestion)
 	if err != nil {
 		// Diagnostics accumulated before a fatal error (install.before_all,
 		// forced) were already printed above, live, via progress - nothing
@@ -1027,7 +1261,10 @@ func doInstallBatch(ctx context.Context, service *core.Service, game *domain.Gam
 	// Ruling 15: the InstallResult document - Installed/Failed/Skipped and
 	// MergedPakSyncFailed are the data behind every line below.
 	if jsonOutput {
-		return emitJSON(result)
+		if err := emitJSON(result); err != nil {
+			return err
+		}
+		return fomodUnanswered(result.FomodChoicesRequired)
 	}
 
 	// The batch's one merged-pak sync attempt (inside ApplyInstall) has
@@ -1042,6 +1279,10 @@ func doInstallBatch(ctx context.Context, service *core.Service, game *domain.Gam
 	}
 
 	fmt.Printf("\n--- Summary ---\n")
+	if result.Refused {
+		printRefusedInstall(result)
+		return fomodUnanswered(result.FomodChoicesRequired)
+	}
 	fmt.Printf("Installed: %d\n", len(result.Installed))
 	if len(result.Failed) > 0 {
 		fmt.Printf("Failed: %d (%s)\n", len(result.Failed), strings.Join(installedRefNames(result.Failed), ", "))
@@ -1195,6 +1436,7 @@ func installMultipleMods(ctx context.Context, service *core.Service, game *domai
 	// review fix, #200).
 	var pendingCompileMods []string
 
+	var section batchSection
 	progress := func(e core.Event) {
 		p, ok := lineOf(e)
 		if !ok {
@@ -1205,7 +1447,9 @@ func installMultipleMods(ctx context.Context, service *core.Service, game *domai
 			fmt.Fprintf(os.Stderr, "Warning: %s\n", p.Detail)
 		case core.InstallDepInstalling:
 			fmt.Printf("\n[%d/%d] Installing: %s%s\n", p.Index, p.Total, p.ModName, labels.eventSuffix(p))
+			section.open(p)
 		case core.InstallDepReinstalling:
+			section.under(p)
 			fmt.Printf("  Removing previous installation...\n")
 		case core.InstallDepFileSelected:
 			fmt.Printf("  File: %s\n", displayFileLabel(*p.File))
@@ -1218,12 +1462,15 @@ func installMultipleMods(ctx context.Context, service *core.Service, game *domai
 			// Detail already carries its failure-type-specific, fully
 			// prefixed text verbatim ("Skipped: ..." for a hook failure,
 			// "Error: ..." for everything else).
+			section.under(p)
 			fmt.Printf("  %s\n", p.Detail)
 		case core.InstallLockRefusal:
+			section.under(p)
 			fmt.Printf("  Skipped: %s\n", p.Detail)
 		case core.InstallChecksumComputed:
 			fmt.Printf("  Checksum: %s\n", truncateChecksum(p.Detail))
 		case core.InstallDepConflictWarning:
+			section.under(p)
 			fmt.Printf("  ⚠ %s\n", p.Detail)
 		case core.InstallDepInstalled:
 			// A DeployCompile ".exmodz" mod deploys zero files of its own by
@@ -1232,10 +1479,12 @@ func installMultipleMods(ctx context.Context, service *core.Service, game *domai
 			if game.DeployMode == domain.DeployCompile && p.FilesExtracted == 0 {
 				pendingCompileMods = append(pendingCompileMods, p.ModName)
 			} else {
+				section.under(p)
 				fmt.Printf("  ✓ Installed (%d files)\n", p.FilesExtracted)
 			}
 		case core.InstallNote:
 			if verbose {
+				section.under(p)
 				fmt.Printf("  %s\n", p.Detail)
 			}
 		case core.InstallChecksumSaveFailed:
@@ -1251,7 +1500,14 @@ func installMultipleMods(ctx context.Context, service *core.Service, game *domai
 		}
 	}
 
-	result, err := service.ApplyInstall(ctx, game, plan, opts, quietSink(progress))
+	fa, err := newFomodAnswerer(service)
+	if err != nil {
+		return err
+	}
+	result, err := applyAnsweringFomod(fa, func(answers map[string]domain.FomodChoices) (*core.InstallResult, error) {
+		opts.Fomod = answers
+		return service.ApplyInstall(ctx, game, plan, opts, quietSink(progress))
+	}, installResultQuestion)
 	if err != nil {
 		// Diagnostics accumulated before a fatal error were already printed
 		// above, live, via progress. No ordinary per-mod failure reaches
@@ -1264,7 +1520,10 @@ func installMultipleMods(ctx context.Context, service *core.Service, game *domai
 
 	// Ruling 15: the InstallResult document (see doInstallBatch's twin).
 	if jsonOutput {
-		return emitJSON(result)
+		if err := emitJSON(result); err != nil {
+			return err
+		}
+		return fomodUnanswered(result.FomodChoicesRequired)
 	}
 
 	// The batch's one merged-pak sync attempt (inside ApplyInstall) has now
@@ -1279,6 +1538,10 @@ func installMultipleMods(ctx context.Context, service *core.Service, game *domai
 	}
 
 	fmt.Printf("\n--- Summary ---\n")
+	if result.Refused {
+		printRefusedInstall(result)
+		return fomodUnanswered(result.FomodChoicesRequired)
+	}
 	fmt.Printf("Installed: %d\n", len(result.Installed))
 	if len(result.Failed) > 0 {
 		fmt.Printf("Failed: %d (%s)\n", len(result.Failed), strings.Join(installedRefNames(result.Failed), ", "))
@@ -1507,3 +1770,105 @@ func (e *installNoExactMatchError) Unwrap() error { return core.ErrConfirmationR
 
 // Details implements the --json error envelope's extension point.
 func (e *installNoExactMatchError) Details() any { return e }
+
+// installResultQuestion is the FOMOD question a batch install reports on
+// its result (#614), nil when there is none.
+func installResultQuestion(r *core.InstallResult) *core.FomodChoicesRequiredError {
+	if r == nil {
+		return nil
+	}
+	return r.FomodChoicesRequired
+}
+
+// printRefusedInstall renders an install that refused before writing
+// anything (#602): which mods refused and why, which were only held back
+// (told apart by their refusal code, not their sentence), and - for a
+// missing mod loader - the setup steps, as a single-mod install's error
+// prints them.
+func printRefusedInstall(result *core.InstallResult) {
+	fmt.Println("Nothing was installed: a mod needs something lmm cannot supply, so no mod was written.")
+	items := make([]refusedItem, 0, len(result.Failed))
+	for _, ref := range result.Failed {
+		items = append(items, refusedItem{Name: ref.Name, SourceID: ref.SourceID, ModID: ref.ModID, Reason: ref.Reason, Refusal: ref.Refusal})
+	}
+	printRefusedItems(items)
+	if result.LoaderRequired != nil {
+		reportLoaderSetup(result.LoaderRequired)
+	}
+}
+
+// refusedItem is one item of a refused install or import, as
+// printRefusedItems lists it.
+type refusedItem struct {
+	Name, SourceID, ModID, Reason, Refusal string
+}
+
+// heldBackNamedMax is how many held-back items printRefusedItems still
+// names one by one; past it they are counted on one line (#655).
+const heldBackNamedMax = 3
+
+// printRefusedItems lists a refused install's or import's items (#655
+// review S1): a line saying how many refused and how many were only held
+// back, then each refusal with its reason, then the held-back items - each
+// named while there are only a few, counted on one line past
+// heldBackNamedMax. A big collection holds back hundreds of mods behind one
+// refusal, and listing them all buried the one line that mattered.
+func printRefusedItems(items []refusedItem) {
+	var refused, held []refusedItem
+	for _, it := range items {
+		if it.Refusal == core.RefusalHeldBack {
+			held = append(held, it)
+		} else {
+			refused = append(refused, it)
+		}
+	}
+	summary := fmt.Sprintf("%d mod%s refused", len(refused), plural(len(refused)))
+	if len(held) > 0 {
+		summary += fmt.Sprintf(" · %d held back", len(held))
+	}
+	fmt.Println(summary)
+	for _, it := range refused {
+		printRefusedItem(it.Name, it.SourceID, it.ModID, it.Reason, it.Refusal)
+	}
+	if len(held) > heldBackNamedMax {
+		fmt.Printf("  - %d mods held back, not written because another mod refused\n", len(held))
+		return
+	}
+	for _, it := range held {
+		printRefusedItem(it.Name, it.SourceID, it.ModID, it.Reason, it.Refusal)
+	}
+}
+
+// printRefusedItem is one item of a refused install or import.
+func printRefusedItem(name, sourceID, modID, reason, refusal string) {
+	label := sourceID + ":" + modID
+	if name != "" {
+		label = fmt.Sprintf("%s (%s)", name, label)
+	}
+	if refusal == core.RefusalHeldBack {
+		fmt.Printf("  - %s: held back, not written because another mod refused\n", label)
+		return
+	}
+	fmt.Printf("  ✗ %s: %s\n", label, reason)
+}
+
+// batchSection keeps a multi-mod install's lines under the mod they belong
+// to (#602). Every mod is acquired before any is written, so a mod's
+// write-phase lines (its old installation's removal, a conflict warning,
+// its Installed or Skipped line) arrive after OTHER mods' download lines;
+// when a line's mod is not the one whose header was printed last, the mod
+// is named again first.
+type batchSection struct{ current int }
+
+// open records the mod whose "[i/n] Installing:" header was just printed.
+func (b *batchSection) open(p flowLine) { b.current = p.Index }
+
+// under prints a short "[i/n] <name>" header when p belongs to a different
+// mod than the last header named. Lines with no mod (Index 0) pass through.
+func (b *batchSection) under(p flowLine) {
+	if p.Index == 0 || p.Index == b.current {
+		return
+	}
+	b.current = p.Index
+	fmt.Printf("\n[%d/%d] %s\n", p.Index, p.Total, p.ModName)
+}

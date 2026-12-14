@@ -28,6 +28,10 @@ var (
 	updateAll     bool
 	updateDryRun  bool
 	updateForce   bool
+	// updateSkipAll and updateUnskipAll are --skip-all / --unskip-all
+	// (#667): #542's per-mod skip, for every offered update at once.
+	updateSkipAll   bool
+	updateUnskipAll bool
 )
 
 // planUpdateResult builds the one-document result `lmm update <mod-id>`
@@ -80,6 +84,25 @@ archive's name or --version. The lock and update policy are kept, the
 previous version is preserved for 'lmm update rollback', and hooks run as
 for any update.
 
+A mod the profile's collection locks (a collection import locks each mod
+it pins) is not checked at all: the collection decides its version, so the
+check prints one line counting those mods instead of a row apiece, and
+'lmm profile sync <profile> --collection' updates them. The collection
+itself is checked instead: for a NexusMods collection, one request asks
+for its latest revision; for one imported from an https address, a
+conditional request sends back the ETag and Last-Modified the address
+answered the import with, so an unchanged document costs no download. A
+line says whether a newer revision than the installed one is out. A
+collection imported from a file can't be checked; the line says so. The
+answer is kept for five minutes; --refresh asks again. Unlocking a mod
+('lmm mod unlock') makes it yours and returns it to the check. A lock you
+set yourself is still checked, and its update shown as locked.
+
+--skip-all skips every update the check offers now - 'lmm mod
+skip-update' for each, so nothing is pinned and a newer version is offered
+again - and --unskip-all clears every skipped update. Neither takes a mod
+ID, --all, --dry-run or --from-file.
+
 If the update check itself fails partway through (e.g. a source outage),
 whatever was learned before the failure is still printed and the command
 exits non-zero rather than silently claiming success.
@@ -91,9 +114,16 @@ recompile against the current base pak.
 
 --json prints exactly one JSON document to stdout, in one of two shapes:
   - Bulk check (no mod ID): {game_id, profile, updates: [...], skipped:
-    {pinned, local}, error?}. error is present when the check itself
-    failed partway through; updates/skipped still reflect whatever was
-    learned first. Each updates[] entry carries the whole installed mod
+    {pinned, local, locked?, collection?, collection_sync?, updates?},
+    error?}. skipped.locked counts the mods the collection locks (never
+    checked), skipped.collection names it, and collection_sync says it
+    has an origin 'lmm profile sync --collection' updates from.
+    collection_revision? is the collection checked as a whole: {name,
+    origin, source_id?, installed, latest?, available?, checked, reason?,
+    error?, sync?} - origin "source", "url" or "file"; reason "url",
+    "file" or "unsupported" when it was not asked. error is
+    present when the check itself failed partway through; updates/skipped
+    still reflect whatever was learned first. Each updates[] entry carries the whole installed mod
     under "installed_mod" plus "new_version"; "locked": true means the
     update is reported but will not be applied until the lock moves or
     clears, and "recompile_needed": true with a "recompile_reason" marks
@@ -111,6 +141,10 @@ recompile against the current base pak.
     matched_file?, match_normalized?, advertised?, locked, refusal?,
     files, hooks, warnings}. match is "advertised", "mismatch", "listed"
     or "none". Without --dry-run, the single-mod document above.
+  - With --skip-all or --unskip-all: {game_id, profile, mods: [{source_id,
+    mod_id, name, version}], applied, not_applied}, the mods whose skip was
+    set (version: the one skipped) or cleared (version: the one the skip
+    held); applied counts them.
   - 'update rollback' emits the rollback document: {mod, mod_name,
     from_version, to_version, status, reason, warnings, notes}, with
     status "rolled_back" or "skipped".
@@ -121,6 +155,8 @@ Examples:
   lmm update 12345 --game skyrim-se --source nexusmods  # Disambiguate by source
   lmm update --game skyrim-se --all              # Apply all available updates
   lmm update --game skyrim-se --dry-run          # Show what would update
+  lmm update --game skyrim-se --skip-all         # Skip every offered update
+  lmm update --game skyrim-se --unskip-all       # Offer every skipped update again
   lmm update 12345 --game wow --from-file ~/Downloads/Mod-2.0.zip  # Update from a downloaded archive`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runUpdate,
@@ -153,8 +189,11 @@ func init() {
 	updateCmd.Flags().StringVarP(&updateProfile, "profile", "p", "", "profile to check (default: active profile)")
 	updateCmd.Flags().BoolVar(&updateAll, "all", false, "apply all available updates")
 	updateCmd.Flags().BoolVar(&updateDryRun, "dry-run", false, "show what would update without applying")
-	updateCmd.Flags().BoolVar(&updateRefresh, "refresh", false, "bypass cached source metadata and locally cached source indexes (Steam Workshop caches for hours; the Thunderstore index for six)")
+	updateCmd.Flags().BoolVar(&updateRefresh, "refresh", false, "ask every mod's source again: bypass cached source metadata, locally cached source indexes (Steam Workshop caches for hours; the Thunderstore index for six) and the record of mods unchanged since the last check")
 	updateCmd.Flags().BoolVarP(&updateForce, "force", "f", false, "continue even if hooks fail")
+	updateCmd.Flags().BoolVar(&updateSkipAll, "skip-all", false, "skip every update the check offers now, without pinning (each mod's offer is hidden until a newer version appears)")
+	updateCmd.Flags().BoolVar(&updateUnskipAll, "unskip-all", false, "clear every skipped update, so the check offers each again")
+	addFomodFlags(updateCmd)
 
 	updateRollbackCmd.Flags().StringVarP(&updateSource, "source", "s", "", "mod source (default: the sole configured source; prompts when several are configured)")
 	updateRollbackCmd.Flags().StringVarP(&updateProfile, "profile", "p", "", "profile (default: active profile)")
@@ -173,6 +212,9 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 func doUpdate(ctx context.Context, service *core.Service, game *domain.Game, args []string) error {
 	if err := checkUpdateFromFileFlags(args); err != nil {
 		return err
+	}
+	if updateSkipAll || updateUnskipAll {
+		return doUpdateSkipAll(ctx, service, game, args)
 	}
 	// #375: the source is resolved inside the single-mod branch below, not
 	// here. The bulk check walks every installed mod against ITS OWN
@@ -312,7 +354,13 @@ func doUpdate(ctx context.Context, service *core.Service, game *domain.Game, arg
 
 	var sink core.EventSink
 	if verbose && !jsonOutput {
-		fmt.Printf("Checking %d mod(s) for updates in %s (profile: %s)...\n", len(installed), game.Name, profileName)
+		// #667 review: the mods actually asked - not the pinned, local or
+		// collection-locked ones the check leaves out.
+		asked := len(installed)
+		if skips, err := service.CountGameUpdateSkips(ctx, game.ID, profileName, installed); err == nil {
+			asked -= skips.Total()
+		}
+		fmt.Printf("Checking %d mod(s) for updates in %s (profile: %s)...\n", asked, game.Name, profileName)
 		sink = func(e core.Event) {
 			if uc, ok := e.(core.UpdateCheckEvent); ok {
 				// Global, not per-source: a two-source check prints 1/5..5/5
@@ -351,6 +399,10 @@ func doUpdate(ctx context.Context, service *core.Service, game *domain.Game, arg
 			fmt.Fprintf(os.Stderr, "Warning: %v\n", checkErr)
 		}
 	}
+	if !jsonOutput {
+		printManualOnlyCleared(report)
+		printCollectionRevision(report.CollectionRevision, profileName)
+	}
 
 	// finish is returned at every exit below rather than bailing out early: a
 	// partial check still has results worth printing and auto-updates worth
@@ -383,9 +435,9 @@ func doUpdate(ctx context.Context, service *core.Service, game *domain.Game, arg
 		// nothing to report is that every mod was skipped. An empty profile
 		// returned earlier, so len(installed) is non-zero here.
 		printExternalCheckWarnings(report)
-		skips := core.CountUpdateSkips(installed)
+		skips := report.Skipped
 		if skips.Total() == len(installed) {
-			printSkipped(skips)
+			printSkipped(skips, profileName)
 			printExternalMissing(report)
 			printCatalogMissing(service, report)
 			return finish()
@@ -402,9 +454,10 @@ func doUpdate(ctx context.Context, service *core.Service, game *domain.Game, arg
 		} else {
 			fmt.Println("All mods are up to date.")
 		}
+		printUnchanged(report.Unchanged, "lmm update --refresh") // #672
 		if skips.Total() > 0 {
 			fmt.Println()
-			printSkipped(skips)
+			printSkipped(skips, profileName)
 		}
 		printSkippedUpdates(service, report)
 		printExternalMissing(report)
@@ -462,9 +515,10 @@ func doUpdate(ctx context.Context, service *core.Service, game *domain.Game, arg
 		}
 
 		fmt.Printf("\n%s\n", colorYellow(fmt.Sprintf("%d update(s) available.", len(updates))))
-		if skips := core.CountUpdateSkips(installed); skips.Total() > 0 {
+		printUnchanged(report.Unchanged, "lmm update --refresh") // #672
+		if skips := report.Skipped; skips.Total() > 0 {
 			fmt.Println()
-			printSkipped(skips)
+			printSkipped(skips, profileName)
 		}
 		printSkippedUpdates(service, report)
 		printExternalMissing(report)
@@ -479,7 +533,7 @@ func doUpdate(ctx context.Context, service *core.Service, game *domain.Game, arg
 					// #428: the same Workshop-revision-date rule
 					// printUpdateTable applies to the CURRENT/AVAILABLE
 					// columns.
-					wv := workshopVersioned(service, &u.InstalledMod.Mod, u.InstalledMod.External)
+					wv := workshopVersioned(service, &u.InstalledMod.Mod, u.InstalledMod.SourceExternal())
 					fmt.Printf("  - %s %s → %s\n", u.InstalledMod.Name,
 						displayModVersion(wv, u.InstalledMod.Version, u.InstalledMod.UpdatedAt),
 						displayUpdateTarget(wv, u.NewVersion))
@@ -506,6 +560,9 @@ func doUpdate(ctx context.Context, service *core.Service, game *domain.Game, arg
 	if checkErr != nil {
 		result.ErrorMessage = checkErr.Error()
 	}
+	// #627: the same for what the check cleared - printed above under
+	// text, and the check document is not emitted under --json.
+	result.ManualOnlyCleared = report.ManualOnlyCleared
 
 	if jsonOutput {
 		if err := emitJSON(result); err != nil {
@@ -556,8 +613,12 @@ func printBatchDownloadPages(failed []core.UpdateBatchFailure) {
 // own sentence rather than "unlock to update", which would be nonsense.
 func printBatchSkips(skipped []core.UpdateApplyResult) {
 	var locked, external []string
-	var manual []core.UpdateApplyResult
+	var manual, reanswer []core.UpdateApplyResult
 	for _, sk := range skipped {
+		if sk.FomodReanswer {
+			reanswer = append(reanswer, sk)
+			continue
+		}
 		if sk.ManualOnly {
 			manual = append(manual, sk)
 			continue
@@ -576,6 +637,22 @@ func printBatchSkips(skipped []core.UpdateApplyResult) {
 		fmt.Println("the next time you launch the game.")
 	}
 	printManualOnlySkips(manual)
+	printFomodReanswerSkips(reanswer)
+}
+
+// printFomodReanswerSkips is #615's block: each mod the batch declined
+// because its new version's FOMOD installer no longer fits the recorded
+// choices, with the single-mod update that asks them again. Silent when
+// there are none.
+func printFomodReanswerSkips(reanswer []core.UpdateApplyResult) {
+	if len(reanswer) == 0 {
+		return
+	}
+	fmt.Printf("\n%d mod(s) not applied — their installer (FOMOD) needs answering:\n", len(reanswer))
+	for _, sk := range reanswer {
+		fmt.Printf("  %s\n", sk.Name)
+		fmt.Printf("    lmm update %s --source %s\n", sk.Mod.ModID, sk.Mod.SourceID)
+	}
 }
 
 // printManualOnlySkips is #543's block: each mod the batch declined because
@@ -660,7 +737,7 @@ func printUpdateTable(service *core.Service, updates, autoUpdates []domain.Updat
 		// date for at all (version_display.go).
 		// #428: an item lmm downloaded from the Workshop itself is not
 		// external, and both of its versions are content ids too.
-		contentID := workshopVersioned(service, &update.InstalledMod.Mod, update.InstalledMod.External)
+		contentID := workshopVersioned(service, &update.InstalledMod.Mod, update.InstalledMod.SourceExternal())
 		current := displayModVersion(contentID, update.InstalledMod.Version, update.InstalledMod.UpdatedAt)
 		available := displayUpdateTarget(contentID, update.NewVersion)
 		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",
@@ -705,7 +782,7 @@ func printExternalUpdateSummary(updates []domain.Update) {
 // by another lmm process is the common cause. Under --json the warning is
 // not printed (Ruling 15); the next run reconciles.
 func reconcileExternalRevisions(ctx context.Context, service *core.Service, game *domain.Game, profileName string, installed []domain.InstalledMod) ([]domain.InstalledMod, error) {
-	if !slices.ContainsFunc(installed, func(m domain.InstalledMod) bool { return m.External }) {
+	if !slices.ContainsFunc(installed, func(m domain.InstalledMod) bool { return m.SourceExternal() }) {
 		return installed, nil
 	}
 	result, err := service.ReconcileExternalMods(ctx, game, profileName)
@@ -742,6 +819,18 @@ func reconcileExternalRevisions(ctx context.Context, service *core.Service, game
 func printExternalCheckWarnings(report *core.UpdateCheckReport) {
 	for _, w := range report.Warnings {
 		fmt.Fprintf(os.Stderr, "Warning: %s\n", w)
+	}
+}
+
+// printManualOnlyCleared says, once, that each manual-only mod the check
+// cleared (#627) can be downloaded automatically again - in core's own
+// words, the sentence the web UI shows. Silent when there are none.
+func printManualOnlyCleared(report *core.UpdateCheckReport) {
+	for _, c := range report.ManualOnlyCleared {
+		fmt.Println(c.Message)
+	}
+	if len(report.ManualOnlyCleared) > 0 {
+		fmt.Println()
 	}
 }
 
@@ -800,8 +889,13 @@ func autoRelinkGone(ctx context.Context, service *core.Service, game *domain.Gam
 	}
 	// The first check already asked the sources afresh when --refresh said
 	// to; this one only re-reads the moved mods.
-	again, againErr := service.CheckGameUpdateReport(ctx, game, profileName, reread, sink, core.UpdateCheckOptions{})
+	again, againErr := service.CheckGameUpdateReport(ctx, game, profileName, reread, sink, core.UpdateCheckOptions{NoCollectionRevision: true})
 	again.AutoRelink = &core.CatalogAutoRelink{Relinked: result.Relinked}
+	// #673: the first check asked the collection; a re-link changes no
+	// collection revision.
+	again.CollectionRevision = report.CollectionRevision
+	// #627: the first check cleared these, so the re-run cannot report them.
+	again.ManualOnlyCleared = append(slices.Clone(report.ManualOnlyCleared), again.ManualOnlyCleared...)
 	return again, reread, againErr
 }
 
@@ -876,7 +970,7 @@ func printUpdateChangelogs(service *core.Service, updates []domain.Update) {
 		}
 		// #428: same Workshop-revision-date rule as printUpdateTable's
 		// CURRENT/AVAILABLE columns.
-		wv := workshopVersioned(service, &u.InstalledMod.Mod, u.InstalledMod.External)
+		wv := workshopVersioned(service, &u.InstalledMod.Mod, u.InstalledMod.SourceExternal())
 		fmt.Printf("\n  %s (%s → %s):\n", u.InstalledMod.Name,
 			displayModVersion(wv, u.InstalledMod.Version, u.InstalledMod.UpdatedAt),
 			displayUpdateTarget(wv, u.NewVersion))
@@ -908,10 +1002,81 @@ func applyUpdateBatch(ctx context.Context, service *core.Service, game *domain.G
 
 	if !jsonOutput && attempting > 0 {
 		fmt.Printf("\nApplying %d update(s)...\n", attempting)
+		printReplacedFiles("  ", plan.ReplacedFiles) // #683
 	}
 
 	opts := core.UpdateBatchOptions{Force: updateForce, SkipHooks: noHooks}
-	return service.ApplyUpdateBatch(ctx, game, plan, opts, quietSink(batchProgress(service, updates)))
+	// #615: the batch never asks a FOMOD installer's questions - it skips
+	// the mod with the question on its result. The FOMOD flags (or a walk
+	// at a terminal) answer those, and the batch runs again over just the
+	// mods that asked, with the answers.
+	fa, err := newFomodAnswerer(service)
+	if err != nil {
+		return nil, err
+	}
+	result, err := service.ApplyUpdateBatch(ctx, game, plan, opts, quietSink(batchProgress(service, updates)))
+	for err == nil && result != nil {
+		q := batchFomodQuestion(result)
+		if q == nil {
+			break
+		}
+		answers, aerr := fa.answer(q)
+		if aerr != nil {
+			if aerr == error(q) {
+				break // nothing answers it: the skips stand, and say why
+			}
+			return result, aerr
+		}
+		keys := make([]string, 0, len(q.Mods))
+		for _, m := range q.Mods {
+			keys = append(keys, domain.ModKey(m.SourceID, m.ModID))
+		}
+		again, perr := service.PlanUpdateBatchFrom(ctx, game, profileName, updates, keys)
+		if perr != nil {
+			return result, perr
+		}
+		opts.Fomod = answers
+		var round *core.UpdateBatchResult
+		round, err = service.ApplyUpdateBatch(ctx, game, again, opts, quietSink(batchProgress(service, updates)))
+		result = mergeBatchRound(result, round, keys)
+	}
+	return result, err
+}
+
+// batchFomodQuestion merges the FOMOD questions an update batch's skips
+// carry (#615) into one, or nil when none asks.
+func batchFomodQuestion(r *core.UpdateBatchResult) *core.FomodChoicesRequiredError {
+	var q *core.FomodChoicesRequiredError
+	for _, sk := range r.Skipped {
+		if sk.FomodChoicesRequired == nil {
+			continue
+		}
+		if q == nil {
+			q = &core.FomodChoicesRequiredError{}
+		}
+		q.Mods = append(q.Mods, sk.FomodChoicesRequired.Mods...)
+	}
+	return q
+}
+
+// mergeBatchRound folds a re-run over keys (the mods whose installers
+// asked) into the batch's result: their skips give way to the re-run's
+// outcome.
+func mergeBatchRound(result, round *core.UpdateBatchResult, keys []string) *core.UpdateBatchResult {
+	if round == nil {
+		return result
+	}
+	merged := *result
+	merged.Skipped = slices.DeleteFunc(slices.Clone(result.Skipped), func(sk core.UpdateApplyResult) bool {
+		return slices.Contains(keys, domain.ModKey(sk.Mod.SourceID, sk.Mod.ModID))
+	})
+	merged.Applied = append(slices.Clone(result.Applied), round.Applied...)
+	merged.Failed = append(slices.Clone(result.Failed), round.Failed...)
+	merged.Skipped = append(merged.Skipped, round.Skipped...)
+	if round.ErrorMessage != "" {
+		merged.ErrorMessage = round.ErrorMessage
+	}
+	return &merged
 }
 
 // batchProgress renders a batch run's events: the per-item bracket #324
@@ -942,7 +1107,7 @@ func batchProgress(service *core.Service, updates []domain.Update) func(core.Eve
 			u := byKey[domain.ModKey(p.SourceID, p.ModID)]
 			// #428: same Workshop-revision-date rule as printUpdateTable's
 			// CURRENT/AVAILABLE columns.
-			wv := workshopVersioned(service, &u.InstalledMod.Mod, u.InstalledMod.External)
+			wv := workshopVersioned(service, &u.InstalledMod.Mod, u.InstalledMod.SourceExternal())
 			fmt.Printf("  %s %s %s → %s\n", colorGreen("✓"), p.ModName,
 				displayModVersion(wv, u.InstalledMod.Version, u.InstalledMod.UpdatedAt),
 				displayUpdateTarget(wv, u.NewVersion))
@@ -954,7 +1119,7 @@ func batchProgress(service *core.Service, updates []domain.Update) func(core.Eve
 			}
 		case core.UpdateDownloadDone:
 			if verbose && !jsonOutput {
-				fmt.Println()
+				endProgressLine()
 			}
 		case core.WorkshopFetchStarted, core.WorkshopFetchProgress, core.WorkshopFetchDone:
 			// Not verbose-gated, unlike the download percentage above: a
@@ -965,10 +1130,16 @@ func batchProgress(service *core.Service, updates []domain.Update) func(core.Eve
 			}
 		case core.UpdateBeforeEachForced, core.UpdateWarning:
 			fmt.Fprintf(os.Stderr, "Warning: %s\n", p.Detail)
+		case core.CachePruneWarning, core.CachePruneDone, core.CachePruneRemoved:
+			cachePruneLine(p) // #678
 		case core.UpdateNote:
 			if verbose && !jsonOutput {
 				fmt.Printf("  %s\n", p.Detail)
 			}
+		default:
+			// #664: a batch stays one line per mod; its steps are
+			// --verbose detail, as its download percentage is.
+			printUpdateStep(p, false)
 		}
 	}
 }
@@ -995,6 +1166,10 @@ func applySingleUpdateFromSource(ctx context.Context, service *core.Service, gam
 		}
 		return err
 	}
+	if !jsonOutput {
+		// #627: this check is the one that cleared it, so it says so.
+		printManualOnlyCleared(&core.UpdateCheckReport{ManualOnlyCleared: plan.ManualOnlyCleared})
+	}
 
 	switch {
 	case plan.Update == nil && plan.Pinned:
@@ -1011,7 +1186,7 @@ func applySingleUpdateFromSource(ctx context.Context, service *core.Service, gam
 		// #428: plan.Mod.Version is a Steam Workshop content id for a
 		// Tier-1 (External) or Tier-3 (lmm-downloaded) Workshop item -
 		// displayVersionAt substitutes its revision date instead.
-		wv := workshopVersioned(service, &plan.Mod.Mod, plan.Mod.External)
+		wv := workshopVersioned(service, &plan.Mod.Mod, plan.Mod.SourceExternal())
 		pinnedAt := ""
 		if at := displayVersionAt(wv, plan.Mod.Version, plan.Mod.UpdatedAt); at != "" {
 			pinnedAt = " at " + at
@@ -1030,7 +1205,7 @@ func applySingleUpdateFromSource(ctx context.Context, service *core.Service, gam
 		}
 		// #428: same content-id-vs-revision-date substitution as the
 		// pinned branch above.
-		if at := displayVersionAt(workshopVersioned(service, &plan.Mod.Mod, plan.Mod.External), plan.Mod.Version, plan.Mod.UpdatedAt); at != "" {
+		if at := displayVersionAt(workshopVersioned(service, &plan.Mod.Mod, plan.Mod.SourceExternal()), plan.Mod.Version, plan.Mod.UpdatedAt); at != "" {
 			fmt.Printf("%s is already up to date (%s).\n", plan.Mod.Name, at)
 		} else {
 			fmt.Printf("%s is already up to date.\n", plan.Mod.Name)
@@ -1093,7 +1268,7 @@ func applySingleUpdateFromSource(ctx context.Context, service *core.Service, gam
 		// #428: oldVersion/newVersion stay the raw content id for the
 		// --json documents below (planUpdateResult, applyUpdate's result) -
 		// oldDisplay/newDisplay are for the human-facing lines only.
-		wv := workshopVersioned(service, &plan.Mod.Mod, plan.Mod.External)
+		wv := workshopVersioned(service, &plan.Mod.Mod, plan.Mod.SourceExternal())
 		oldDisplay := displayModVersion(wv, oldVersion, plan.Mod.UpdatedAt)
 		newDisplay := displayUpdateTarget(wv, newVersion)
 
@@ -1123,6 +1298,8 @@ func applySingleUpdateFromSource(ctx context.Context, service *core.Service, gam
 
 		if !jsonOutput {
 			fmt.Printf("Updating %s %s → %s...\n", plan.Mod.Name, oldDisplay, newDisplay)
+			printReplacedFiles("  ", plan.ReplacedFiles)  // #683
+			printCachePrunePreview("  ", plan.CachePrune) // #678
 			if plan.Update.Changelog != "" {
 				cl := plan.Changelog
 				const maxChangelog = 500
@@ -1163,7 +1340,14 @@ func applySingleUpdateFromSource(ctx context.Context, service *core.Service, gam
 			return emitJSON(result)
 		}
 
-		fmt.Printf("\n%s Updated: %s %s → %s\n", colorGreen("✓"), plan.Mod.Name, oldDisplay, newDisplay)
+		if n := replacedCount(result.ReplacedFiles); n > 0 {
+			// #683: not a plain success - the game still has the files
+			// that were replaced outside lmm, not the new version's.
+			fmt.Printf("\n%s Updated: %s %s → %s, but %d file(s) replaced outside lmm were kept, so the game does not have the new version of them (%s)\n",
+				colorYellow("⚠"), plan.Mod.Name, oldDisplay, newDisplay, n, restoreHint(result.ReplacedFiles))
+		} else {
+			fmt.Printf("\n%s Updated: %s %s → %s\n", colorGreen("✓"), plan.Mod.Name, oldDisplay, newDisplay)
+		}
 		fmt.Println("  Previous version preserved for rollback")
 		return nil
 	}
@@ -1190,7 +1374,16 @@ func applyUpdate(ctx context.Context, service *core.Service, game *domain.Game, 
 		SkipHooks: noHooks,
 	}
 
-	return service.ApplyUpdate(ctx, game, plan, opts, quietSink(updateProgress))
+	// #615: a new version whose FOMOD installer no longer fits the
+	// recorded choices asks; the answers re-run the same update.
+	fa, err := newFomodAnswerer(service)
+	if err != nil {
+		return nil, err
+	}
+	return applyAnsweringFomod(fa, func(answers map[string]domain.FomodChoices) (*core.UpdateApplyResult, error) {
+		opts.Fomod = answers
+		return service.ApplyUpdate(ctx, game, plan, opts, quietSink(updateProgress))
+	}, nil)
 }
 
 // updateProgress prints an update apply's progress events - shared by
@@ -1207,7 +1400,7 @@ func updateProgress(e core.Event) {
 		}
 	case core.UpdateDownloadDone:
 		if verbose && !jsonOutput {
-			fmt.Println()
+			endProgressLine()
 		}
 	case core.WorkshopFetchStarted, core.WorkshopFetchProgress, core.WorkshopFetchDone:
 		// Not verbose-gated, unlike the download percentage above: a
@@ -1218,11 +1411,53 @@ func updateProgress(e core.Event) {
 		}
 	case core.UpdateBeforeEachForced, core.UpdateWarning:
 		fmt.Fprintf(os.Stderr, "Warning: %s\n", p.Detail)
+	case core.CachePruneWarning, core.CachePruneDone, core.CachePruneRemoved:
+		cachePruneLine(p) // #678
 	case core.UpdateNote:
 		if verbose && !jsonOutput {
 			fmt.Printf("  %s\n", p.Detail)
 		}
+	default:
+		printUpdateStep(p, true)
 	}
+}
+
+// printUpdateStep prints one of an update's steps after its download (#664)
+// - the archive's extraction, a hook, the Replace over the old version, the
+// recording - and reports whether p was one. A single update prints the
+// extraction and the deploy the way `lmm install` does (always true); a
+// batch prints them under --verbose only. The hooks and the recording are
+// --verbose detail either way. The download's carriage-returned progress
+// line is ended first, so a step never prints over it.
+func printUpdateStep(p flowLine, always bool) bool {
+	shown := always || verbose
+	switch p.Phase {
+	case core.ArchiveExtracting:
+		label := "to cache"
+		if p.File != nil {
+			label = displayFileLabel(*p.File)
+		}
+		printStepLine(shown, fmt.Sprintf("  Extracting %s...", label))
+	case core.UpdateRunningHook:
+		printStepLine(verbose, fmt.Sprintf("  Running %s hook...", p.Detail))
+	case core.UpdateInstalling:
+		printStepLine(shown, "  Deploying to game directory...")
+	case core.UpdateRecording:
+		printStepLine(verbose, "  Recording the update...")
+	default:
+		return false
+	}
+	return true
+}
+
+// printStepLine prints line when shown (and never under --json), ending an
+// open progress line first.
+func printStepLine(shown bool, line string) {
+	if !shown || jsonOutput {
+		return
+	}
+	endProgressLine()
+	fmt.Println(line)
 }
 
 // applyRecompile applies a #197 merged-pak staleness row via
@@ -1298,7 +1533,7 @@ func doUpdateRollback(ctx context.Context, service *core.Service, game *domain.G
 	// #428: plan.Mod.External/SourceID never change between here and the
 	// final report below - a rollback moves the SAME mod's version, never
 	// its source - so this is computed once and reused throughout.
-	wv := workshopVersioned(service, &plan.Mod.Mod, plan.Mod.External)
+	wv := workshopVersioned(service, &plan.Mod.Mod, plan.Mod.SourceExternal())
 
 	if plan.CacheMissing {
 		if wv {
@@ -1355,6 +1590,8 @@ func doUpdateRollback(ctx context.Context, service *core.Service, game *domain.G
 	if !jsonOutput {
 		fmt.Printf("Rolling back %s %s → %s...\n", plan.Mod.Name,
 			displayModVersion(wv, plan.FromVersion, plan.Mod.UpdatedAt), displayRollbackTarget(wv, plan.ToVersion))
+		printHandOffs("  ", plan.Handoffs)            // #638
+		printCachePrunePreview("  ", plan.CachePrune) // #678
 	}
 
 	opts := core.RollbackOptions{
@@ -1370,6 +1607,8 @@ func doUpdateRollback(ctx context.Context, service *core.Service, game *domain.G
 		switch p.Phase {
 		case core.UpdateBeforeEachForced, core.UpdateWarning:
 			fmt.Fprintf(os.Stderr, "Warning: %s\n", p.Detail)
+		case core.CachePruneWarning, core.CachePruneDone, core.CachePruneRemoved:
+			cachePruneLine(p) // #678
 		case core.UpdateNote:
 			if verbose && !jsonOutput {
 				fmt.Printf("  %s\n", p.Detail)
@@ -1391,6 +1630,43 @@ func doUpdateRollback(ctx context.Context, service *core.Service, game *domain.G
 	return nil
 }
 
+// printCollectionRevision is #673's one line for a collection profile's
+// collection, checked as the update unit: a newer revision with the
+// command that takes it, up to date, or why it could not be asked. Silent
+// for a profile that is not a collection's.
+func printCollectionRevision(c *core.CollectionRevisionStatus, profile string) {
+	if c == nil {
+		return
+	}
+	sync := fmt.Sprintf("'lmm profile sync %s --collection'", cliArg(profile))
+	switch {
+	case c.Available:
+		fmt.Printf("Collection %s: revision %d available (installed %d) — %s updates it.\n", c.Name, c.Latest, c.Installed, sync)
+	case c.Checked && c.LatestUnknown:
+		// #674 review: the collection the address serves has no version.
+		fmt.Printf("Collection %s: checked, but its document carries no version, so lmm can't tell whether it's newer — %s shows what changed.\n", c.Name, sync)
+	case c.Checked && c.InstalledUnknown:
+		// #673 review: no installed revision recorded, nothing to compare.
+		fmt.Printf("Collection %s: latest revision %d (the installed revision isn't recorded) — %s compares them.\n", c.Name, c.Latest, sync)
+	case c.Checked:
+		fmt.Printf("Collection %s: up to date (revision %d).\n", c.Name, c.Latest)
+	case !c.HeldUntil.IsZero():
+		// #673 review: #671's hold, said with when it ends.
+		fmt.Printf("Collection %s: %s is holding requests until %s; revision not checked.\n",
+			c.Name, cmp.Or(c.HeldBy, "its source"), c.HeldUntil.Local().Format("15:04"))
+	case c.Reason == core.CollectionUncheckedURL:
+		// #674: an address lmm does not fetch at all; Error says why.
+		fmt.Printf("Collection %s: lmm can't fetch its address (%s), so it can't check it for a new version.\n", c.Name,
+			cmp.Or(c.Error, "not an https address with a host"))
+	case c.Error != "":
+		fmt.Printf("Collection %s: couldn't check for a new revision (%s) — %s checks it.\n", c.Name, c.Error, sync)
+	case c.Reason == core.CollectionUncheckedFile:
+		fmt.Printf("Collection %s: imported from a file, so lmm can't check for a new version — import the new version with 'lmm profile import <file> --force'.\n", c.Name)
+	default:
+		fmt.Printf("Collection %s: its source can't be asked for a new revision — %s checks it.\n", c.Name, sync)
+	}
+}
+
 // printSkipped notes the mods CheckUpdates filtered out, if any. No-op at zero
 // so the common case stays quiet.
 //
@@ -1400,12 +1676,32 @@ func doUpdateRollback(ctx context.Context, service *core.Service, game *domain.G
 // Emits no leading blank line: when every mod is skipped this is the whole
 // output, and a leading newline would render as a stray blank first line.
 // Callers with preceding output add their own separator.
-func printSkipped(skips core.UpdateSkips) {
+func printSkipped(skips core.UpdateSkips, profile string) {
+	if skips.Locked > 0 {
+		// #667: one line for every mod the collection locks - never a row
+		// apiece. The remedy depends on whether the collection has an
+		// origin to update from.
+		them, it := "them", "their versions"
+		if skips.Locked == 1 {
+			them, it = "it", "its version"
+		}
+		if skips.CollectionSync {
+			fmt.Printf("%d mod%s locked by collection %s (not checked) — 'lmm profile sync %s --collection' updates %s.\n",
+				skips.Locked, plural(skips.Locked), skips.Collection, cliArg(profile), them)
+		} else {
+			fmt.Printf("%d mod%s locked by collection %s (not checked) — the collection sets %s; 'lmm mod unlock <mod-id>' checks one yourself.\n",
+				skips.Locked, plural(skips.Locked), skips.Collection, it)
+		}
+	}
 	if skips.Pinned > 0 {
 		fmt.Printf("%d pinned mod%s skipped — see `lmm list -v`.\n", skips.Pinned, plural(skips.Pinned))
 	}
 	if skips.Local > 0 {
 		fmt.Printf("%d local mod%s skipped (no remote source to check).\n", skips.Local, plural(skips.Local))
+	}
+	if skips.ManagedElsewhere > 0 {
+		fmt.Printf("%d mod%s managed by another program skipped (that program keeps %s up to date).\n",
+			skips.ManagedElsewhere, plural(skips.ManagedElsewhere), map[bool]string{true: "it", false: "them"}[skips.ManagedElsewhere == 1])
 	}
 }
 

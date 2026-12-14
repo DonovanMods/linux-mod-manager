@@ -29,8 +29,31 @@ few seconds. The rest of the page doesn't wait for it. While the check
 runs, a line above the cards says what it is doing and how far it has got,
 for example "Checking 42 mods for updates (17/42)…". The Updates card
 appears when the check finishes. The verify behind the **Health** card
-shows the same kind of line ("Verifying 42 mods…"). Switching game or
-profile shows these lines too, under the new profile's own library.
+shows the same kind of line ("Verifying 42 mods…"). After checking the mods
+against their sites, the verify checks the files it deployed, and the line
+names each step and its count, for example "Checking deployed files
+(1,200/23,236)…". In the terminal, `lmm verify -v` prints a line as each of
+those steps starts. Switching game or profile shows these lines too, under
+the new profile's own library.
+
+### Mods that haven't changed
+
+lmm remembers what it found the last time it checked each mod. When the
+mod's site can say which mods changed since then, lmm asks it once for the
+whole game and checks only those mods again. NexusMods can say this. The
+rest are answered from the last check: still up to date, or the same update
+still waiting. A big profile's check is then a few requests instead of
+hundreds.
+
+The check says how many it answered that way, for example "340 mods
+unchanged since the last check, not asked again". **Check for updates**,
+and `lmm update --refresh`, ask about every mod.
+
+The same goes for each mod's list of files. A deploy, a profile switch or
+apply, or an install uses the list lmm already has for a mod that hasn't
+changed, instead of downloading it again. If that list lacks a file lmm
+needs, lmm fetches it again before going on. **Re-verify** and
+`lmm verify --refresh` ask for every list again.
 
 In the terminal:
 
@@ -87,6 +110,11 @@ re-link as an automatic job:
 ```text
 Bear Mount moved to a new ID in Icarus (Project Daedalus); re-linked (dLs3nvmWj5uOPnXxezGe -> 8m1z04vNo2CCdKcD2C0H)
 ```
+
+In the browser the line stays on the Updates card until you click its
+**Dismiss** button or click **Check for updates**. The terminal keeps no
+such line: `lmm update` prints it only on the run that re-linked the mod,
+so there is nothing to dismiss there.
 
 The mod keeps its files and its version. If the new id has a newer
 version, it shows up as an ordinary update. lmm leaves a locked mod
@@ -259,6 +287,11 @@ install any earlier version. In the terminal:
 lmm update rollback <mod-id>
 ```
 
+lmm keeps the installed version of each mod and the 3 newest versions
+before it, plus any version a profile, a lock or a snapshot still needs.
+Older ones are removed after an update. See
+[Disk space and the mod cache](cache.md) to keep more, or fewer.
+
 ## Choosing how each mod updates
 
 Each mod has an update setting:
@@ -308,22 +341,42 @@ leave the card. A few things hold it back:
   tries it again when a newer version comes out, or when you click **Check
   for updates**.
 - **Locked, manual-download or Steam Workshop mods** are never updated
-  automatically, whatever their setting.
+  automatically, whatever their setting. A manual-download mod whose author
+  allows downloads through apps again is updated automatically once more
+  (see [When the author turns downloads back on](manual-mods.md#when-the-author-turns-downloads-back-on)).
 - **Only the active profile** is updated: the one whose mods are in the game
   folder. Looking at another profile's updates never installs them.
 
 `lmm update` in a terminal installs Auto mods' updates as it always has, with
 or without the game running.
 
-## Skipping one update
+## Skipping updates
 
 Not ready for a particular update? Skip it. lmm stops mentioning that version
-and tells you again when a newer one comes out.
+and tells you again when a newer one comes out. Skipping isn't pinning: the
+mod is still checked.
+
+On the Updates card, each mod has a **Skip** button, and **Skip all** skips
+every update the card lists, even when the card also says a site couldn't
+be checked. Skipped updates move to a quiet "N skipped
+updates" line under the cards. Open it to **Unskip** one, or **Unskip all**.
+
+In the terminal:
 
 ```bash
 lmm mod skip-update <mod-id>
 lmm mod unskip-update <mod-id>
+lmm update --skip-all
+lmm update --unskip-all
 ```
+
+`--skip-all` skips every update `lmm update` would list right now, and
+`--unskip-all` offers every skipped update again.
+
+A mod another program keeps up to date isn't checked at all: lmm leaves
+its updates to that program. `lmm update` counts it under "managed by
+another program". See
+[Mods another program keeps up to date](manual-mods.md#mods-another-program-keeps-up-to-date).
 
 ## Locking a mod to one version
 
@@ -347,6 +400,70 @@ lmm mod unlock <mod-id>
 With no version, the lock holds the version you have now. Locking to a
 different version changes the record straight away; the game folder catches
 up the next time you deploy or apply the profile.
+
+### Mods locked by a collection
+
+A collection decides which version of each of its mods you have, so
+importing one locks every mod it pins. lmm doesn't check those mods for
+updates at all. The collection updates them, all at once, when its curator
+publishes a new revision. Checking is quicker for it, too: a big collection
+can have hundreds of mods.
+
+Instead of a row per mod, the Updates card says how many mods the
+collection locks, for example "352 mods locked by collection Welcome to
+Night City (not checked)", with an **Update collection…** button. `lmm
+update` prints the same line with the command to run:
+
+```bash
+lmm profile sync <profile> --collection
+```
+
+Instead, lmm checks the collection itself. For a NexusMods collection, it
+asks NexusMods for the collection's latest revision, one quick request,
+and the line says either "Collection Welcome to Night City: revision 31
+available (installed 30)" or "up to date (revision 30)". A newer revision
+brings the Updates card up even when no mod has an update. **Update
+collection…** fetches that revision and shows what would change before
+anything does.
+
+lmm remembers the answer for five minutes, so opening pages doesn't ask
+again. **Check for updates** (or `lmm update --refresh`) asks right away,
+and updating the collection forgets the old answer. If NexusMods is
+holding requests after too many, the line says until when, for example
+"NexusMods is holding requests until 14:03; revision not checked".
+
+A collection you made yourself, by exporting your own profile, isn't
+checked: you're its author, so there's no newer revision to fetch.
+
+A collection **imported from an address** (an `.lmmc` link) is checked
+too. When you import it, lmm notes the tags the address's server sent
+with it (its ETag and Last-Modified). The check sends them back, and a
+server that sees nothing changed answers "not modified" without sending
+the collection again, so it costs almost nothing. If the collection did
+change, lmm reads its version and says whether it's newer than yours. A
+server that sends no such tags, or a collection imported before lmm kept
+them, is downloaded in full to check, at most once in five minutes.
+Updating the collection notes the new version's tags.
+
+The check waits at most 20 seconds for the address, so a slow server
+never holds up the update check, and a failed answer is remembered for
+the same five minutes. A collection that carries no version is reported
+as checked with its version unknown, and one older than yours as an
+error, since updating to it would be refused.
+
+Some collections can't be checked:
+
+- **Imported from a file**: there's nowhere to ask. Import the new
+  version of the file with `lmm profile import <file> --force`.
+- **A Steam Workshop collection**: Steam keeps those items up to date
+  itself, so there is no collection revision to check.
+
+To manage one of those mods yourself, unlock it. It is then yours: the
+collection no longer changes its version, and lmm checks it for updates
+like any other mod. The mod's side panel and its **⋯** menu say so before
+you unlock it, and `lmm mod unlock` says so afterwards. A mod you lock
+yourself is still checked: its update is listed with a 🔒, because you may
+want to know about it.
 
 {: .note }
 A lock needs a mod site that can find old versions of a mod: NexusMods,

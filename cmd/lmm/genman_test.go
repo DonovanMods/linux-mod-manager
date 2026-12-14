@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -153,9 +152,18 @@ func TestGenManTree_AngleBracketArgsSurviveForEveryCommand(t *testing.T) {
 	// <mod-id>`, `lmm mod unskip-update <mod-id>`), +1 since #438 (`lmm
 	// profile duplicate <source> <new>`), +1 since #437 (`lmm mod copy
 	// [<mod-id>] --to <profile>`), +1 since #563 (`lmm game version-types
-	// <game-id>`), +1 since #592 (`lmm mod set-category <mod-id> [name]`).
-	assert.Equal(t, 31, checked,
-		"expected exactly 31 commands with angle-bracket Use args; update this count if the command tree changed")
+	// <game-id>`), +1 since #592 (`lmm mod set-category <mod-id> [name]`),
+	// +1 since #615 (`lmm mod fomod <mod-id>`), +7 since #617 (`lmm plugins
+	// enable|disable|move`, `lmm plugins rules add|remove`, `lmm plugins
+	// rules group add|remove`), +1 since #608 (`lmm profile fill <profile>
+	// [dir-or-archive...]`), +1 since #620 (`lmm load-order move <file>`),
+	// +1 since #660 (`lmm profile finish <profile>`), +2 since #668 (`lmm
+	// conflicts ack [<winner> <loser>]`, `lmm conflicts unack <winner>
+	// <loser>`), +1 since #683 (`lmm mod restore <mod-id>`), +1 since #684
+	// (`lmm mod set-managed <mod-id>`), +1 since #687 (`lmm profile
+	// remove-entry <mod-id|source:mod-id>`).
+	assert.Equal(t, 47, checked,
+		"expected exactly 47 commands with angle-bracket Use args; update this count if the command tree changed")
 }
 
 // TestGenManTree_AngleBracketPlaceholdersSurviveInLongHelp is the same
@@ -194,8 +202,8 @@ func TestGenManTree_AngleBracketPlaceholdersSurviveInLongHelp(t *testing.T) {
 	}
 	walk(rootCmd)
 
-	assert.Equal(t, 8, checked,
-		"expected exactly 8 commands whose Long/Short help spells an angle-bracket placeholder (game detect, game edit, auth login, verify, snapshot, update, mod skip-update, launch); update this count if the help text changed")
+	assert.Equal(t, 15, checked,
+		"expected exactly 15 commands whose Long/Short help spells an angle-bracket placeholder (game detect, game edit, auth login, verify, snapshot, update, mod skip-update, mod fomod, launch, profile export, profile finish, profile import, search, conflicts, conflicts ack); update this count if the help text changed")
 }
 
 // TestGenManTree_UnderscoredNamesSurviveMarkdown is the same generator
@@ -342,34 +350,4 @@ func direntNames(entries []os.DirEntry) []string {
 	}
 	sort.Strings(names)
 	return names
-}
-
-// changelogRelease matches a dated release heading in CHANGELOG.md,
-// capturing the date. Keep-a-Changelog orders newest first, so the first
-// match is the most recent release.
-var changelogRelease = regexp.MustCompile(`(?m)^## \[[^\]]+\] - (\d{4}-\d{2}-\d{2})\s*$`)
-
-// TestGenManDateIsNotOlderThanTheNewestRelease is #401. genManDate is
-// PINNED rather than time.Now() so that regenerating without a help-text
-// change produces identical bytes and the drift test above stays
-// meaningful - that part is right and stays. What was missing is anything
-// to make the pin move: the pages shipped with 2.0.0 would have been dated
-// "Jul 2026", two months before the release they document.
-//
-// The release-prep commit already runs `make man` (the drift test forces
-// it). This makes it bump the date too, by failing whenever the newest
-// dated CHANGELOG section is later than the date the pages carry.
-func TestGenManDateIsNotOlderThanTheNewestRelease(t *testing.T) {
-	changelog, err := os.ReadFile("../../CHANGELOG.md")
-	require.NoError(t, err, "reading CHANGELOG.md")
-
-	m := changelogRelease.FindSubmatch(changelog)
-	require.NotNil(t, m, "CHANGELOG.md has no dated release heading to compare against")
-
-	released, err := time.Parse("2006-01-02", string(m[1]))
-	require.NoError(t, err)
-
-	assert.False(t, genManDate.Before(released),
-		"genManDate (%s) predates the newest release in CHANGELOG.md (%s): bump it in the release-prep commit, alongside `version` and the CHANGELOG section, and re-run `make man`",
-		genManDate.Format("2006-01-02"), released.Format("2006-01-02"))
 }

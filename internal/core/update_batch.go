@@ -54,6 +54,16 @@ type UpdateBatchPlan struct {
 	// ticked five boxes and sees four in the plan deserves to know which one
 	// went missing. Sorted, so a re-plan of the same selection is stable.
 	NotFound []string `json:"not_found,omitzero"`
+	// CachePrune is what the prunes that follow the updates free (#678):
+	// each updated mod's old cached versions beyond
+	// cache.keep_previous_versions. A prediction; absent when they free
+	// nothing.
+	CachePrune *CachePruneSummary `json:"cache_prune,omitempty"`
+	// ReplacedFiles is each selected mod whose deployed files were
+	// replaced or changed outside lmm (#683): its update keeps them, so the
+	// game will not get the new version of those files until they are
+	// restored. Additive; absent when there are none.
+	ReplacedFiles []ReplacedFiles `json:"replaced_files,omitempty"`
 	// snapshot is the installed-mod set this plan was computed against
 	// (Ruling 5): ApplyUpdateBatch re-derives it under beginOp and returns
 	// ErrStalePlan when it no longer matches. Unexported and outside the
@@ -82,6 +92,12 @@ type UpdateBatchOptions struct {
 	// would rather stop and be told than half-apply a set it thinks of as
 	// one change; nothing in lmm passes it today.
 	StopOnError bool
+	// Fomod answers FOMOD installer questions, keyed by domain.ModKey, as
+	// UpdateOptions.Fomod does (#615). The batch still never asks: an item
+	// whose installer needs answers this map does not give is skipped
+	// (ReasonFomodReanswer) with the question on its result, which a
+	// frontend answers and sends back here for that item.
+	Fomod map[string]domain.FomodChoices
 }
 
 // UpdateBatchFailure is one item the batch could not update, with the
@@ -114,6 +130,10 @@ type UpdateBatchFailure struct {
 	// hand from ModURL, and the web UI offers "Update from file..." for it
 	// (#530). Omitted otherwise.
 	ManualDownload bool `json:"manual_download,omitzero"`
+	// AccountRestricted reports that the refusal behind ManualDownload is
+	// the account's, not the mod's (DownloadError.AccountRestricted, #601:
+	// a free NexusMods key). Omitted otherwise.
+	AccountRestricted bool `json:"account_restricted,omitzero"`
 
 	// cause is the original error, kept for an in-process caller. It is
 	// deliberately unexported: it is not part of the wire contract, and a
@@ -159,6 +179,20 @@ type UpdateBatchResult struct {
 	// carry that failure onto the SAME document the apply produced, rather
 	// than losing it once the run moves past the check-only report.
 	ErrorMessage string `json:"error,omitempty"`
+	// ManualOnlyCleared is, like ErrorMessage, caller-populated: the
+	// manual-only mods the frontend's own check cleared (#627,
+	// UpdateCheckReport.ManualOnlyCleared), carried onto the document the
+	// apply produced - `lmm update --all --json` emits this one instead of
+	// the check's whenever an update remains, and the record the check
+	// cleared is gone, so nothing would say it otherwise. omitempty.
+	ManualOnlyCleared []ManualOnlyCleared `json:"manual_only_cleared,omitempty"`
+	// CachePruned is what the prune after the batch removed (#678): old
+	// cached versions of the mods it updated, pruned once at its end.
+	// Absent when it removed nothing.
+	CachePruned *CachePruneSummary `json:"cache_pruned,omitempty"`
+	// Warnings are the batch's own warnings, beside each item's: today,
+	// what that prune could not do.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // PlanUpdateBatch computes the batch plan for selection in profileName: it
@@ -188,7 +222,7 @@ func (s *Service) PlanUpdateBatch(ctx context.Context, game *domain.Game, profil
 	if err != nil {
 		return nil, err
 	}
-	res, err := s.checkGameUpdates(ctx, game, profileName, installed, nil, UpdateCheckOptions{})
+	res, err := s.checkGameUpdates(ctx, game, profileName, installed, nil, UpdateCheckOptions{}, false)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check updates: %w", err)
 	}
@@ -238,6 +272,10 @@ func (s *Service) PlanUpdateBatchFrom(ctx context.Context, game *domain.Game, pr
 				plan.Updates = append(plan.Updates, upd)
 			}
 		}
+		plan.CachePrune = s.predictBatchPrune(ctx, game, profileName, plan.Updates)
+		if plan.ReplacedFiles, err = s.updatesReplaced(ctx, game, profileName, plan.Updates); err != nil {
+			return nil, err
+		}
 		return plan, nil
 	}
 
@@ -260,7 +298,46 @@ func (s *Service) PlanUpdateBatchFrom(ctx context.Context, game *domain.Game, pr
 			delete(wanted, key)
 		}
 	}
+	plan.CachePrune = s.predictBatchPrune(ctx, game, profileName, plan.Updates)
+	if plan.ReplacedFiles, err = s.updatesReplaced(ctx, game, profileName, plan.Updates); err != nil {
+		return nil, err
+	}
 	return plan, nil
+}
+
+// updatesReplaced is ReplacedFiles for the mods updates move (#683): each
+// one's replaced files, worded with the version the game will not get. A
+// locked or external update is left out - its apply refuses it.
+func (s *Service) updatesReplaced(ctx context.Context, game *domain.Game, profileName string, updates []domain.Update) ([]ReplacedFiles, error) {
+	var mods []domain.InstalledMod
+	to := map[string]string{}
+	for _, upd := range updates {
+		if upd.Locked || upd.InstalledMod.External {
+			continue
+		}
+		mods = append(mods, upd.InstalledMod)
+		to[domain.ModKey(upd.InstalledMod.SourceID, upd.InstalledMod.ID)] = upd.NewVersion
+	}
+	return s.replacedFilesOf(ctx, game, profileName, mods, func(r ReplacedFiles) string {
+		return r.planNote(to[domain.ModKey(r.SourceID, r.ModID)])
+	}, true)
+}
+
+// predictBatchPrune is predictCachePrune over a batch's updates: each
+// moves its row to the new version, rolling back to the old one. A locked
+// or external one is left out: its apply refuses it.
+func (s *Service) predictBatchPrune(ctx context.Context, game *domain.Game, profileName string, updates []domain.Update) *CachePruneSummary {
+	var changes []pruneChange
+	for _, upd := range updates {
+		if upd.Locked || upd.InstalledMod.External {
+			continue
+		}
+		changes = append(changes, pruneChange{
+			GameID: game.ID, Profile: profileName, SourceID: upd.InstalledMod.SourceID, ModID: upd.InstalledMod.ID,
+			Version: upd.NewVersion, Previous: upd.InstalledMod.Version,
+		})
+	}
+	return s.predictCachePrune(ctx, game, changes)
 }
 
 // ApplyUpdateBatch applies plan's selection.
@@ -346,119 +423,182 @@ func (s *Service) applyUpdateBatch(ctx context.Context, game *domain.Game, plan 
 		return result, err
 	}
 
+	// #602: the batch runs on the acquire/decide/commit engine, and is the
+	// one flow that declares INTERLEAVED: each item is re-planned
+	// (PlanUpdateFrom, its acquire half) against the state the previous
+	// item's apply left, so acquiring every item first would plan item N
+	// against the world before the batch. See acquire_engine.go.
 	total := len(plan.Updates)
-	for i, upd := range plan.Updates {
-		if err := ctx.Err(); err != nil {
-			return result, err
+	run := acquireRun[*updateBatchStaged]{
+		policy: acquirePolicy{mode: acquireInterleaved},
+		n:      total,
+		acquire: func(ctx context.Context, i int) (*updateBatchStaged, *acquireFailure) {
+			return s.acquireUpdateBatchItem(ctx, game, plan, opts, i, result, emit)
+		},
+		commit: func(ctx context.Context, _ int, st *updateBatchStaged) error {
+			return s.commitUpdateBatchItem(ctx, game, plan, opts, st, result, emit, sink)
+		},
+		release: func(*updateBatchStaged, bool) {},
+	}
+	err := runAcquire(ctx, run)
+	// #678: one prune for every mod the batch updated, after the last of
+	// them - whatever stopped the batch, the ones applied are applied. A
+	// cancelled batch prunes nothing.
+	if ctx.Err() == nil {
+		var updated []domain.ModReference
+		for _, a := range result.Applied {
+			updated = append(updated, domain.ModReference{SourceID: a.Mod.SourceID, ModID: a.Mod.ModID})
 		}
+		pruned, warnings := s.pruneAfterFlow(ctx, game, updated, Scope{Op: OpUpdate}, sink)
+		result.CachePruned = pruned
+		result.Warnings = append(result.Warnings, warnings...)
+	}
+	return result, err
+}
 
-		mod := upd.InstalledMod
-		key := domain.ModKey(mod.SourceID, mod.ID)
-		scope := Scope{
-			Op:      OpUpdate,
-			Mod:     &domain.ModReference{SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version},
-			ModName: mod.Name,
-			Index:   i + 1,
-			Total:   total,
-		}
-		fail := func(err error) {
-			failure := UpdateBatchFailure{Mod: key, Name: mod.Name, FromVersion: mod.Version, ToVersion: upd.NewVersion, Error: err.Error(), cause: err}
-			var dl *DownloadError
-			if errors.As(err, &dl) {
-				failure.ModURL, failure.ManualDownload = dl.ModURL, dl.ManualDownload
-			}
-			result.Failed = append(result.Failed, failure)
-			emit(ModEvent{Scope: scope, Phase: UpdateBatchItemFailed, Detail: err.Error()})
-		}
+// updateBatchStaged is one batch item between its re-plan and its apply.
+type updateBatchStaged struct {
+	upd   domain.Update
+	scope Scope
+	fail  func(error)
+	// regen routes the item to the merged-pak rebuild (#589's synthetic
+	// row, or a RecompileNeeded row), itemPlan to applyUpdate.
+	regen    bool
+	itemPlan *UpdatePlan
+	// skip, when set, is the item's not-attempted outcome.
+	skip *UpdateApplyResult
+}
 
-		emit(ModEvent{Scope: scope, Phase: UpdateBatchItem, Version: upd.NewVersion})
-
-		// #589: the merged-pak row is synthetic - no installed row stands
-		// behind it, so PlanUpdateFrom's lookup would fail it as a bare
-		// "mod not found". It carries no lock, policy or version of its own
-		// to plan; the regen is the whole of applying it.
-		if isMergedPakRow(upd) {
-			applied, err := s.applyMergedPakRegen(ctx, game, plan.Profile, sink)
-			if err != nil {
-				fail(err)
-				if cerr := ctx.Err(); cerr != nil {
-					return result, cerr
-				}
-				if opts.StopOnError {
-					return result, err
-				}
-				continue
-			}
-			applied.Mod = domain.ModReference{SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version}
-			applied.Name, applied.FromVersion, applied.ToVersion = mod.Name, mod.Version, upd.NewVersion
-			result.Applied = append(result.Applied, *applied)
-			emit(ModEvent{Scope: scope, Phase: UpdateBatchItemApplied, Version: applied.ToVersion})
-			continue
+// acquireUpdateBatchItem is the batch item's acquire half: its header event
+// and its re-plan against the current state. A re-plan failure settles as
+// the item's failure, and stops the batch under StopOnError.
+func (s *Service) acquireUpdateBatchItem(ctx context.Context, game *domain.Game, plan *UpdateBatchPlan, opts UpdateBatchOptions, i int, result *UpdateBatchResult, emit func(Event)) (*updateBatchStaged, *acquireFailure) {
+	upd := plan.Updates[i]
+	mod := upd.InstalledMod
+	key := domain.ModKey(mod.SourceID, mod.ID)
+	st := &updateBatchStaged{upd: upd, scope: Scope{
+		Op:      OpUpdate,
+		Mod:     &domain.ModReference{SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version},
+		ModName: mod.Name,
+		Index:   i + 1,
+		Total:   len(plan.Updates),
+	}}
+	st.fail = func(err error) {
+		failure := UpdateBatchFailure{Mod: key, Name: mod.Name, FromVersion: mod.Version, ToVersion: upd.NewVersion, Error: err.Error(), cause: err}
+		var dl *DownloadError
+		if errors.As(err, &dl) {
+			failure.ModURL, failure.ManualDownload = dl.ModURL, dl.ManualDownload
+			failure.AccountRestricted = dl.AccountRestricted
 		}
-
-		itemPlan, err := s.PlanUpdateFrom(ctx, game, plan.Profile, upd)
-		if err != nil {
-			fail(err)
-			if opts.StopOnError {
-				return result, err
-			}
-			continue
-		}
-
-		// #269: an EXTERNAL item's update is a normal, expected, reportable
-		// state - Steam applies it itself - so the batch declines to attempt
-		// it exactly as it declines a locked one, rather than letting
-		// applyUpdate's refusal land in Failed and paint the run red.
-		// The two share one branch because they share one outcome. Note
-		// that the || order buys nothing about WORDING: when a row is both
-		// external and locked, planUpdateBase gives the LOCKED reason
-		// precedence (update.go), deliberately - a lock is the user's own
-		// choice and lifting it is the action available to them.
-		if itemPlan.External || itemPlan.Locked {
-			skip := planUpdateSkip(itemPlan, upd.NewVersion)
-			result.Skipped = append(result.Skipped, skip)
-			emit(ModEvent{Scope: scope, Phase: UpdateBatchItemSkipped, Detail: skip.Reason})
-			continue
-		}
-		// #543: a mod its source will not serve through the API is never
-		// downloaded automatically - the update is reported, and installed
-		// from a hand-downloaded file. The row's own flag is read here, at
-		// apply time, so a refusal recorded after the check still counts.
-		if !itemPlan.RecompileNeeded && (itemPlan.Mod.ManualOnly || upd.InstalledMod.ManualOnly) {
-			skip := manualOnlySkip(itemPlan, upd)
-			result.Skipped = append(result.Skipped, skip)
-			emit(ModEvent{Scope: scope, Phase: UpdateBatchItemSkipped, Detail: skip.Reason})
-			continue
-		}
-
-		var applied *UpdateApplyResult
-		if itemPlan.RecompileNeeded {
-			// #196/#197: no version change to apply, only the compiled
-			// artifact to rebuild - the same routing applyUpdate (cmd/lmm)
-			// does for a single row.
-			applied, err = s.applyMergedPakRegen(ctx, game, plan.Profile, sink)
-		} else {
-			applied, err = s.applyUpdate(ctx, game, itemPlan,
-				UpdateOptions{Force: opts.Force, SkipHooks: opts.SkipHooks}, sink)
-		}
-		if err != nil {
-			fail(err)
-			// Ruling 16: a cancelled item has already completed its own
-			// paired writes; stop the run here rather than carrying on into
-			// the next item with a dead context.
-			if cerr := ctx.Err(); cerr != nil {
-				return result, cerr
-			}
-			if opts.StopOnError {
-				return result, err
-			}
-			continue
-		}
-		result.Applied = append(result.Applied, *applied)
-		emit(ModEvent{Scope: scope, Phase: UpdateBatchItemApplied, Version: applied.ToVersion})
+		result.Failed = append(result.Failed, failure)
+		emit(ModEvent{Scope: st.scope, Phase: UpdateBatchItemFailed, Detail: err.Error()})
 	}
 
-	return result, nil
+	emit(ModEvent{Scope: st.scope, Phase: UpdateBatchItem, Version: upd.NewVersion})
+
+	// #589: the merged-pak row is synthetic - no installed row stands
+	// behind it, so PlanUpdateFrom's lookup would fail it as a bare "mod
+	// not found". It carries no lock, policy or version of its own to
+	// plan; the regen is the whole of applying it.
+	if isMergedPakRow(upd) {
+		st.regen = true
+		return st, nil
+	}
+
+	itemPlan, err := s.PlanUpdateFrom(ctx, game, plan.Profile, upd)
+	if err != nil {
+		failure := &acquireFailure{
+			refusal: AcquireRefusal{SourceID: mod.SourceID, ModID: mod.ID, Name: mod.Name, Err: err},
+			settle:  func() { st.fail(err) },
+		}
+		if opts.StopOnError {
+			failure.abort = err
+		}
+		return nil, failure
+	}
+
+	// #269: an EXTERNAL item's update is a normal, expected, reportable
+	// state - Steam applies it itself - so the batch declines to attempt
+	// it exactly as it declines a locked one, rather than letting
+	// applyUpdate's refusal land in Failed and paint the run red. The two
+	// share one branch because they share one outcome. Note that the ||
+	// order buys nothing about WORDING: when a row is both external and
+	// locked, planUpdateBase gives the LOCKED reason precedence (update.go),
+	// deliberately - a lock is the user's own choice and lifting it is the
+	// action available to them.
+	if itemPlan.External || itemPlan.Locked {
+		skip := planUpdateSkip(itemPlan, upd.NewVersion)
+		st.skip = &skip
+		return st, nil
+	}
+	// #543: a mod its source will not serve through the API is never
+	// downloaded automatically - the update is reported, and installed from
+	// a hand-downloaded file. The row's own flag is read here, at apply
+	// time, so a refusal recorded after the check still counts.
+	if !itemPlan.RecompileNeeded && (itemPlan.Mod.ManualOnly || upd.InstalledMod.ManualOnly) {
+		skip := manualOnlySkip(itemPlan, upd)
+		st.skip = &skip
+		return st, nil
+	}
+	// #196/#197: no version change to apply, only the compiled artifact to
+	// rebuild - the same routing applyUpdate (cmd/lmm) does for a single
+	// row.
+	st.regen = itemPlan.RecompileNeeded
+	st.itemPlan = itemPlan
+	return st, nil
+}
+
+// commitUpdateBatchItem is the batch item's commit half: its skip, or its
+// apply. A failure is recorded and the batch continues, unless the run was
+// cancelled (Ruling 16: the item's own paired writes are complete; stop
+// here rather than carry a dead context into the next item) or
+// StopOnError is set.
+func (s *Service) commitUpdateBatchItem(ctx context.Context, game *domain.Game, plan *UpdateBatchPlan, opts UpdateBatchOptions, st *updateBatchStaged, result *UpdateBatchResult, emit func(Event), sink EventSink) error {
+	if st.skip != nil {
+		result.Skipped = append(result.Skipped, *st.skip)
+		emit(ModEvent{Scope: st.scope, Phase: UpdateBatchItemSkipped, Detail: st.skip.Reason})
+		return nil
+	}
+
+	var applied *UpdateApplyResult
+	var err error
+	if st.regen {
+		applied, err = s.applyMergedPakRegen(ctx, game, plan.Profile, sink)
+	} else {
+		applied, err = s.applyUpdate(ctx, game, st.itemPlan,
+			UpdateOptions{Force: opts.Force, SkipHooks: opts.SkipHooks, Fomod: opts.Fomod, deferPrune: true}, sink)
+	}
+	var question *FomodChoicesRequiredError
+	if err != nil && st.itemPlan != nil && ctx.Err() == nil && errors.As(err, &question) {
+		// #614: a batch never asks. The mod's recorded choices no longer
+		// fit its new installer, so it is skipped - its download kept -
+		// for the user to answer on its own.
+		skip := fomodReanswerSkip(st.itemPlan, st.upd, question)
+		skip.FomodChoicesRequired = question
+		result.Skipped = append(result.Skipped, skip)
+		emit(ModEvent{Scope: st.scope, Phase: UpdateBatchItemSkipped, Detail: skip.Reason})
+		return nil
+	}
+	if err != nil {
+		st.fail(err)
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if opts.StopOnError {
+			return err
+		}
+		return nil
+	}
+	if st.itemPlan == nil {
+		// The synthetic merged-pak row names itself: no plan stands
+		// behind it.
+		mod := st.upd.InstalledMod
+		applied.Mod = domain.ModReference{SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version}
+		applied.Name, applied.FromVersion, applied.ToVersion = mod.Name, mod.Version, st.upd.NewVersion
+	}
+	result.Applied = append(result.Applied, *applied)
+	emit(ModEvent{Scope: st.scope, Phase: UpdateBatchItemApplied, Version: applied.ToVersion})
+	return nil
 }
 
 // isMergedPakRow reports whether upd is the synthetic merged-pak recompile
@@ -493,5 +633,28 @@ func planUpdateSkip(plan *UpdatePlan, toVersion string) UpdateApplyResult {
 		ToVersion:   toVersion,
 		Status:      UpdateSkipped,
 		Reason:      plan.Refusal,
+	}
+}
+
+// fomodReanswerSkip renders a batch item whose FOMOD installer needs
+// answers (#614) as the UpdateApplyResult a batch records for it: the
+// manual-only skip's shape, with ReasonFomodReanswer when recorded choices
+// no longer fit, or ReasonFomodChoicesNeeded when the new version is an
+// installer with none recorded. Nothing was written.
+func fomodReanswerSkip(plan *UpdatePlan, upd domain.Update, q *FomodChoicesRequiredError) UpdateApplyResult {
+	reason := ReasonFomodChoicesNeeded
+	for _, m := range q.Mods {
+		if m.Reason == FomodReasonStale {
+			reason = ReasonFomodReanswer
+		}
+	}
+	return UpdateApplyResult{
+		Mod:           domain.ModReference{SourceID: plan.Mod.SourceID, ModID: plan.Mod.ID, Version: plan.Mod.Version},
+		Name:          plan.Mod.Name,
+		FromVersion:   plan.Mod.Version,
+		ToVersion:     upd.NewVersion,
+		Status:        UpdateSkipped,
+		Reason:        reason,
+		FomodReanswer: true,
 	}
 }

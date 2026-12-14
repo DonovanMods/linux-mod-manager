@@ -173,6 +173,21 @@ func TestServeJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #655: a running collection import names its game and the
+			// collection, so a reloaded page can still call it one.
+			"job_summary_collection",
+			jobSummary{
+				ID:         "0123456789abcdef0123456789abcdef",
+				Kind:       "profile_import",
+				State:      jobRunning,
+				StartedAt:  goldenTime,
+				Game:       "skyrim-se",
+				Profile:    "default",
+				Collection: "Long Collection",
+				EventCount: 0,
+			},
+		},
+		{
 			// The updates shape: applied/failed/skipped and the skipped
 			// items' own sentences.
 			"job_tally",
@@ -205,6 +220,30 @@ func TestServeJSONGoldens(t *testing.T) {
 				Skipped:   2,
 				Warnings:  1,
 			},
+		},
+		{
+			// #685 review: the adopt modal's picks, sent when the adopt is
+			// confirmed instead of re-planning on every tick.
+			"adopt_apply_request",
+			adoptApplyRequest{Only: []string{}, ManagedElsewhere: []string{"TradeSkillMaster"}, ManagedBy: "TSM app"},
+		},
+		{
+			// #685: an adopt - what it adopted, and each entry it skipped
+			// or could not adopt, in words.
+			"job_tally_adopt",
+			jobTally{
+				Kind:         "adopt",
+				Applied:      2,
+				Failed:       1,
+				Skipped:      1,
+				SkippedNotes: []string{`TradeSkillMaster — duplicate of "TradeSkillMaster"`},
+				Notes:        []string{"BrokenAddon — failed: listing its files: permission denied"},
+			},
+		},
+		{
+			// #608: a fill - installed, failed, and the pins still pending.
+			"job_tally_profile_fill",
+			jobTally{Kind: "profile_fill", Installed: 2, Failed: 1, Skipped: 5, Warnings: 1},
 		},
 		{
 			// GET /api/v1/jobs, newest first: one running job above one
@@ -254,6 +293,37 @@ func TestServeJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #664: a frame that says which of one mod's files it is about
+			// - an update's download tick for its second file of two. Its
+			// own golden, so the frame above stays as it was.
+			"job_progress_frame_file",
+			jobProgressFrame{
+				JobID:     "0123456789abcdef0123456789abcdef",
+				Kind:      "updates",
+				Type:      "download",
+				Op:        "update",
+				Phase:     core.UpdateDownloading.String(),
+				ModName:   "Mod One",
+				Percent:   40,
+				FileIndex: 2,
+				FileTotal: 2,
+			},
+		},
+		{
+			// #677: a verify --fix job's progress tick names its pass
+			// (verify_ + core.VerifyPhase) and counts what that pass walks.
+			"job_progress_frame_verify",
+			jobProgressFrame{
+				JobID: "0123456789abcdef0123456789abcdef",
+				Kind:  "verify_fix",
+				Type:  "verify",
+				Op:    "verify",
+				Phase: verifyFramePhase(core.VerifyPhaseDeployed),
+				Index: 1200,
+				Total: 23236,
+			},
+		},
+		{
 			// One read_progress frame (#583): how far a GET that named a
 			// ?progress= token has got - the update check here, the Health
 			// card's verify the other Read value.
@@ -266,6 +336,35 @@ func TestServeJSONGoldens(t *testing.T) {
 				ModName: "Mod One",
 				Index:   17,
 				Total:   42,
+			},
+		},
+		{
+			// #671: a frame saying what the read is waiting on - a source
+			// waiting out a rate limit - at the position the read reached.
+			"read_progress_frame_notice",
+			readProgressFrame{
+				Token:   "r1a2b3",
+				Read:    readHealth,
+				GameID:  "g1",
+				Profile: "default",
+				ModName: "Mod One",
+				Index:   17,
+				Total:   42,
+				Notice:  "Rate limited by NexusMods; retrying in 30s (attempt 2 of 3).",
+			},
+		},
+		{
+			// #677: a verify's frame names the pass it is in; the
+			// deployed-content pass counts files, not mods.
+			"read_progress_frame_phase",
+			readProgressFrame{
+				Token:   "r1a2b3",
+				Read:    readHealth,
+				GameID:  "g1",
+				Profile: "default",
+				Phase:   string(core.VerifyPhaseDeployed),
+				Index:   1200,
+				Total:   23236,
 			},
 		},
 		{
@@ -314,6 +413,27 @@ func TestServeJSONGoldens(t *testing.T) {
 			// Updates' switch.
 			"auto_update_request",
 			autoUpdateRequest{Enabled: new(false)},
+		},
+		{
+			// PUT /api/v1/settings/cache's body (#678): Setup > Storage's
+			// setting; -1 is unlimited.
+			"cache_setting_request",
+			cacheSettingRequest{KeepPreviousVersions: new(3)},
+		},
+		{
+			// POST /api/v1/plans/cache_prune's body (#678).
+			"cache_prune_plan_request",
+			cachePrunePlanRequest{AllGames: true, IncludeUninstalled: true},
+		},
+		{
+			// POST /api/v1/plans/game_prune's body (#687).
+			"game_prune_plan_request",
+			gamePrunePlanRequest{GameIDs: []string{"1"}},
+		},
+		{
+			// POST /api/v1/plans/profile_remove_entry's body (#687 review).
+			"profile_remove_entry_plan_request",
+			profileRemoveEntryPlanRequest{SourceID: "curseforge", ModID: "26886"},
 		},
 		{
 			"job_start_response",
@@ -393,6 +513,23 @@ func TestServeJSONGoldens(t *testing.T) {
 			"updates_apply_request",
 			updatesApplyRequest{Force: true, SkipHooks: true},
 		},
+		// #615: the FOMOD answers every install-shaped job accepts, keyed
+		// by "<source-id>:<mod-id>" - the installer wizard's re-post. One
+		// golden per request, each with only the new member set, so the
+		// existing goldens above stay byte-identical.
+		{"install_apply_request_fomod", installApplyRequest{Fomod: sampleServeFomodAnswers()}},
+		{"profile_import_apply_request_fomod", profileImportApplyRequest{Install: true, Fomod: sampleServeFomodAnswers()}},
+		{"import_archive_apply_request_fomod", importArchiveApplyRequest{Fomod: sampleServeFomodAnswers()}},
+		{"update_from_archive_apply_request_fomod", updateFromArchiveApplyRequest{Fomod: sampleServeFomodAnswers()}},
+		{"updates_apply_request_fomod", updatesApplyRequest{Fomod: sampleServeFomodAnswers()}},
+		// #615: "Reconfigure installer…" (kind_mod_fomod.go), both halves.
+		{"mod_fomod_plan_request", modFomodPlanRequest{SourceID: "nexusmods", ModID: "12604"}},
+		// #683: "Restore lmm's files…" names the mod; its apply takes nothing.
+		{"mod_restore_plan_request", modRestorePlanRequest{SourceID: "nexusmods", ModID: "12604"}},
+		{
+			"mod_fomod_apply_request",
+			modFomodApplyRequest{Fomod: sampleServeFomodAnswers(), AcceptConflicts: true, Force: true, SkipHooks: true, SkipVerify: true},
+		},
 		{
 			// api_mod_settings.go's two request bodies: an explicit version
 			// (the full mod page's versions-table "lock this version"
@@ -400,6 +537,16 @@ func TestServeJSONGoldens(t *testing.T) {
 			// empty one, which carries no json key and pins nothing new).
 			"mod_lock_request",
 			modLockRequest{Version: "1.2.0"},
+		},
+		{
+			// #668: the Conflicts card's "Mark as intended" / "Unmark".
+			"known_conflicts_request",
+			knownConflictsRequest{Pairs: []core.ConflictPair{{Winner: "nexusmods:7", Loser: "nexusmods:42"}}},
+		},
+		{
+			// #668: accept every present conflict as it stands.
+			"known_conflicts_request_all_current",
+			knownConflictsRequest{AllCurrent: true},
 		},
 		{
 			// #592: the mod panel's category Save; "" clears.
@@ -415,6 +562,30 @@ func TestServeJSONGoldens(t *testing.T) {
 			// #542: the Updates card's Skip sends the row's own new_version.
 			"mod_skip_update_request",
 			modSkipUpdateRequest{Version: "2.0"},
+		},
+		{
+			// #684: "Managed by another program…" names the program.
+			"mod_managed_elsewhere_request",
+			modManagedElsewhereRequest{By: "TradeSkillMaster app"},
+		},
+		{
+			// #667: Skip all sends the rows the Updates card shows.
+			"updates_skip_all_request",
+			updatesSkipAllRequest{Updates: []core.UpdateSkipItem{{SourceID: "nexusmods", ModID: "42", NewVersion: "2.0"}}},
+		},
+		{
+			// #679: the Updates card's Dismiss on one notice...
+			"notices_dismiss_request",
+			noticesDismissRequest{Kind: noticeManualOnlyCleared, SourceID: "curseforge", ModID: "42"},
+		},
+		{
+			// ...and its Dismiss all.
+			"notices_dismiss_request_all",
+			noticesDismissRequest{All: true},
+		},
+		{
+			"notices_dismiss_result",
+			noticesDismissResult{Dismissed: 1},
 		},
 		{
 			"mod_update_policy_request",
@@ -486,6 +657,23 @@ func TestServeJSONGoldens(t *testing.T) {
 			profileSyncPlanRequest{Profile: "survival"},
 		},
 		{
+			// #613: collection_update names its profile in the body, and
+			// --with-optional is plan-time, as on the import.
+			"collection_update_plan_request",
+			collectionUpdatePlanRequest{Profile: "survival", WithOptional: true, Optional: []string{"12:120"}},
+		},
+		{
+			// #613: every `lmm profile sync --collection` choice is an
+			// apply-time option, so the plan view's checkboxes never
+			// re-fetch the collection.
+			"collection_update_apply_request",
+			collectionUpdateApplyRequest{
+				Remove: []string{"nexusmods:2"}, RemoveObsolete: true,
+				Override: []string{"nexusmods:4"}, OverrideConflicts: true,
+				AllowAnyOverrides: true, Fomod: sampleServeFomodAnswers(),
+			},
+		},
+		{
 			// issue 269's workshop adopt: refresh is the ONE choice it
 			// offers, and it is a plan-time one - the decision itself is
 			// expressed by starting the job or not. Its apply struct has
@@ -551,6 +739,52 @@ func TestServeJSONGoldens(t *testing.T) {
 			profileImportApplyRequest{Install: true, Force: true, NoInstall: true},
 		},
 		{
+			// #621: a .lmmc is binary, so the SPA posts it base64-encoded,
+			// optionally naming the profile; the apply half's with_hooks is
+			// `--with-hooks`.
+			"profile_import_plan_request_lmmc",
+			profileImportPlanRequest{DataBase64: "UEsDBA==", ProfileName: "coop"},
+		},
+		{
+			// #621 web parity: a document staged by POST /api/v1/uploads,
+			// so the web UI imports what the CLI does.
+			"profile_import_plan_request_upload",
+			profileImportPlanRequest{UploadID: "a1b2c3", ProfileName: "coop"},
+		},
+		{
+			// #607: a NexusMods collection, with one optional item opted in.
+			"profile_import_plan_request_nexus_collection",
+			profileImportPlanRequest{NexusCollection: "xk05aw@325", Optional: []string{"3863:1"}, ProfileName: "essentials"},
+		},
+		{
+			// #622: an lmm collection (or profile export) at an https
+			// address, which core fetches.
+			"profile_import_plan_request_url",
+			profileImportPlanRequest{URL: "https://example.invalid/shared/coop.lmmc", ProfileName: "coop"},
+		},
+		{
+			// #623: the mods an export about to be downloaded bundles,
+			// checked when its collection identity is recorded.
+			"profile_collection_request",
+			profileCollectionRequest{Bundle: []string{"local:6f1d…"}},
+		},
+		{
+			"profile_import_apply_request_with_hooks",
+			profileImportApplyRequest{Install: true, WithHooks: true},
+		},
+		{
+			// #621's override gate: allow_any_overrides is
+			// `--allow-any-overrides`.
+			"profile_import_apply_request_any_overrides",
+			profileImportApplyRequest{Install: true, AllowAnyOverrides: true},
+		},
+		{
+			// #666: switch is `--switch`, the import modal's "Switch to
+			// this profile when the import finishes".
+			"profile_import_apply_request_switch",
+			profileImportApplyRequest{Install: true, Switch: true},
+		},
+		{
 			// #332's one-member profile body, shared by POST
 			// /api/v1/profiles (the name to create) and POST
 			// /api/v1/profiles/{name}/rename (the name to rename TO).
@@ -565,6 +799,23 @@ func TestServeJSONGoldens(t *testing.T) {
 			profileReorderRequest{IDs: []string{"fake:m2", "fake:m1"}},
 		},
 		{
+			// #617's plugin edit request: the Plugins tab's move, as the
+			// core.PluginEdit `lmm plugins move` builds, run for real.
+			"plugin_edit_request",
+			pluginEditRequest{Edit: core.PluginEdit{Op: core.PluginOpMove, Plugin: "Patch.esp", Before: "SkyUI_SE.esp"}},
+		},
+		{
+			// #617's sort preview: dry_run stops at the plan.
+			"plugin_edit_request_dry_run",
+			pluginEditRequest{Edit: core.PluginEdit{Op: core.PluginOpSort}, DryRun: true},
+		},
+		{
+			// #620's load-order edit request: the load-order tab's move, as
+			// the core.FileLoadOrderEdit `lmm load-order move` builds.
+			"load_order_edit_request",
+			loadOrderEditRequest{Edit: core.FileLoadOrderEdit{ID: "cyberpunk2077-archive", Op: core.LoadOrderOpMove, File: "b.archive", To: core.LoadOrderMoveFirst}},
+		},
+		{
 			// #332's per-finding Repair: `lmm verify --mod <id>`'s own
 			// filter, set on both halves of the flow from this one request
 			// (kind_verify_fix.go).
@@ -572,12 +823,55 @@ func TestServeJSONGoldens(t *testing.T) {
 			verifyFixPlanRequest{ModFilter: "42"},
 		},
 		{
-			// #333's adopt plan request. Its apply half is an empty struct
-			// with no json tags - every choice the flow offers is made at
-			// plan time or IS the decision, which a frontend expresses by
-			// starting the job or not - so it pins nothing.
+			// #333's adopt plan request. Its apply half carries the
+			// modal's picks (#685 review, adopt_apply_request).
 			"adopt_plan_request",
 			adoptPlanRequest{SkipMatch: true},
+		},
+		{
+			// #684: the adopt modal's per-entry "Managed by another
+			// program" and the program's name.
+			"adopt_plan_request_managed",
+			adoptPlanRequest{ManagedElsewhere: []string{"TradeSkillMaster"}, ManagedBy: "TSM app"},
+		},
+		{
+			// #685: the adopt modal's per-entry "Adopt" boxes - the entries
+			// picked, beside the managed one.
+			"adopt_plan_request_only",
+			adoptPlanRequest{Only: []string{"Questie"}, ManagedElsewhere: []string{"TradeSkillMaster"}, ManagedBy: "TSM app"},
+		},
+		{
+			// #608: a fill over staged uploads; an empty list plans the
+			// pending pins alone.
+			"profile_fill_plan_request",
+			profileFillPlanRequest{UploadIDs: []uploadID{"0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"}},
+		},
+		{
+			// #608: where the fill's folder chooser opens.
+			"downloads_folder",
+			downloadsFolder{Path: "/home/user/Downloads"},
+		},
+		{
+			"profile_fill_plan_request_folder",
+			profileFillPlanRequest{Folder: "/home/user/Downloads"},
+		},
+		{
+			"profile_fill_apply_request",
+			profileFillApplyRequest{Fomod: sampleServeFomodAnswers()},
+		},
+		{
+			// #660: the Finish collection panel's actions.
+			"collection_finish_plan_request",
+			collectionFinishPlanRequest{Retry: []string{"nexusmods:4044"}, UseCurrent: []string{"nexusmods:266"},
+				SkipFile: []string{"nexusmods:105"}, Skip: []string{"nexusmods:999"}},
+		},
+		{
+			"collection_finish_plan_request_retry_all",
+			collectionFinishPlanRequest{RetryAll: true},
+		},
+		{
+			"collection_finish_apply_request",
+			collectionFinishApplyRequest{Fomod: sampleServeFomodAnswers()},
 		},
 		{
 			// #333's import_archive halves. The plan request names a STAGED
@@ -679,6 +973,18 @@ func TestServeJSONGoldens(t *testing.T) {
 			apiErrorEnvelope{
 				Error:   "profile switch finished with warnings",
 				Details: (&core.ProfileWarningsError{Warnings: []string{"1 mod could not be undeployed"}}).Details(),
+			},
+		},
+		{
+			// #655: a failure naming several mods lists them, one entry
+			// each, after details.
+			"api_error_envelope_items",
+			apiErrorEnvelope{
+				Error: "nexusmods:266: stored file no longer available upstream\nnexusmods:57339: zip: unsupported compression algorithm",
+				Items: []core.ItemFailure{
+					{SourceID: "nexusmods", ModID: "266", Name: "Skyrim Upscaled", Reason: "stored file no longer available upstream", Refusal: core.RefusalOther},
+					{SourceID: "nexusmods", ModID: "57339", Reason: "zip: unsupported compression algorithm", Refusal: core.RefusalOther},
+				},
 			},
 		},
 		{
@@ -789,6 +1095,18 @@ func TestServeJSONGoldens(t *testing.T) {
 			gameSourcesRequest{InstallPath: new("/mnt/library/valheim"), ModPath: new("BepInEx/plugins")},
 		},
 		{
+			// #605: the prefix members - the Wine/Proton prefix and the
+			// Windows user inside it; "" clears either.
+			"game_prefix_request",
+			gameSourcesRequest{Prefix: new("/home/user/Games/Heroic/Prefixes/skyrim"), PrefixUser: new("dyoung")},
+		},
+		{
+			// #606: the catalog member - which known-games catalog entry
+			// the game is; "" clears it.
+			"game_catalog_request",
+			gameSourcesRequest{Catalog: new("skyrim-se")},
+		},
+		{
 			// The detect apply's body: which listing rows to add, named by
 			// 1-based index or slug (core.SelectDetectedGames resolves
 			// both, so the golden carries one of each).
@@ -827,5 +1145,14 @@ func TestServeJSONGoldens(t *testing.T) {
 			require.NoError(t, err, "missing golden - re-record with -update-serve-json-goldens")
 			require.Equal(t, string(want), buf.String())
 		})
+	}
+}
+
+// sampleServeFomodAnswers is one mod's FOMOD answer, as the installer
+// wizard sends it (#615).
+func sampleServeFomodAnswers() map[string]domain.FomodChoices {
+	return map[string]domain.FomodChoices{
+		"nexusmods:12604": {ConfigSHA256: "9f2c4e1d", Steps: []domain.FomodStepChoice{{Name: "Main Files",
+			Groups: []domain.FomodGroupChoice{{Name: "Texture Resolution", Choices: []domain.FomodOptionChoice{{Name: "2K", Idx: 0}}}}}}},
 	}
 }

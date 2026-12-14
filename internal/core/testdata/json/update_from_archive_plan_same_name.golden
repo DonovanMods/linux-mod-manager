@@ -1,0 +1,70 @@
+{
+  "archive": "/downloads/TradeSkillMaster.zip",
+  "archive_name": "TradeSkillMaster.zip",
+  "mod": {
+    "id": "42",
+    "source_id": "curseforge",
+    "name": "TradeSkillMaster",
+    "version": "4.15.6",
+    "author": "",
+    "summary": "",
+    "description": "",
+    "game_id": "wow",
+    "category": "",
+    "downloads": 0,
+    "picture_url": "",
+    "source_url": "",
+    "files": [],
+    "dependencies": [],
+    "updated_at": "2026-08-27T12:00:00Z",
+    "profile_name": "default",
+    "update_policy": "notify",
+    "installed_at": "2026-08-27T12:00:00Z",
+    "enabled": false,
+    "deployed": false,
+    "link_method": "symlink",
+    "manual_download": false,
+    "convert_paks": false
+  },
+  "from_version": "4.15.6",
+  "to_version": "4.15.9",
+  "file_ids": [
+    "5001"
+  ],
+  "match": "advertised",
+  "matched_file": {
+    "id": "5001",
+    "file_name": "TradeSkillMaster.zip",
+    "version": "4.15.9"
+  },
+  "same_name": [
+    {
+      "id": "5001",
+      "file_name": "TradeSkillMaster.zip",
+      "version": "4.15.9"
+    },
+    {
+      "id": "5000",
+      "file_name": "TradeSkillMaster.zip",
+      "version": "4.15.8"
+    },
+    {
+      "id": "4999",
+      "file_name": "TradeSkillMaster.zip",
+      "version": "4.15.7"
+    }
+  ],
+  "matched_by": "checksum",
+  "match_note": "3 of the source's files are named TradeSkillMaster.zip, and this archive's checksum identifies it as v4.15.9 (file 5001), the update the source advertised",
+  "advertised": {
+    "id": "5001",
+    "file_name": "TradeSkillMaster.zip",
+    "version": "4.15.9"
+  },
+  "locked": false,
+  "files": [
+    "TradeSkillMaster/TradeSkillMaster.lua"
+  ],
+  "hooks": [],
+  "warnings": []
+}

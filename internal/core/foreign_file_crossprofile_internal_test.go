@@ -60,8 +60,8 @@ func newCrossProfileFixture(t *testing.T, lm domain.LinkMethod) crossProfileFixt
 
 	v1 := &domain.Mod{ID: "mod1", SourceID: "src", Version: "1.0", GameID: "g"}
 	v2 := &domain.Mod{ID: "mod1", SourceID: "src", Version: "2.0", GameID: "g"}
-	require.NoError(t, modCache.Store("g", v1.SourceID, v1.ID, v1.Version, "Data/shared.esp", []byte("v1 bytes")))
-	require.NoError(t, modCache.Store("g", v2.SourceID, v2.ID, v2.Version, "Data/only-new.esp", []byte("v2 bytes")))
+	require.NoError(t, modCache.Store(cache.Key{GameID: "g", SourceID: v1.SourceID, ModID: v1.ID, Version: v1.Version}, "Data/shared.esp", []byte("v1 bytes")))
+	require.NoError(t, modCache.Store(cache.Key{GameID: "g", SourceID: v2.SourceID, ModID: v2.ID, Version: v2.Version}, "Data/only-new.esp", []byte("v2 bytes")))
 
 	svc := &Service{dataDir: dataDir}
 	store := svc.originalsStoreFor("g")
@@ -94,10 +94,10 @@ func TestForeignFile_AnotherProfilesDeploymentIsNotForeign(t *testing.T) {
 			require.NoError(t, f.inst.Install(context.Background(), f.game, f.v1, "a"))
 
 			assert.False(t,
-				f.inst.foreignFile(context.Background(), f.game, "b", "Data/shared.esp", f.sharedDst),
+				f.inst.foreignFile(context.Background(), f.game, "b", domain.ModPathFile("Data/shared.esp"), f.sharedDst),
 				"a file another profile of this game deployed is lmm's own; the deployed tree is game-global")
 			assert.False(t,
-				f.inst.foreignFile(context.Background(), f.game, "a", "Data/shared.esp", f.sharedDst),
+				f.inst.foreignFile(context.Background(), f.game, "a", domain.ModPathFile("Data/shared.esp"), f.sharedDst),
 				"and the deploying profile's own answer is unchanged")
 		})
 	}
@@ -115,7 +115,7 @@ func TestForeignFile_TheGamesOwnFileStaysForeign(t *testing.T) {
 			require.NoError(t, os.WriteFile(f.sharedDst, []byte("as the game shipped"), 0755))
 
 			assert.True(t,
-				f.inst.foreignFile(context.Background(), f.game, "a", "Data/shared.esp", f.sharedDst),
+				f.inst.foreignFile(context.Background(), f.game, "a", domain.ModPathFile("Data/shared.esp"), f.sharedDst),
 				"nothing lmm deployed is here, under any profile: this is the game's own file")
 		})
 	}

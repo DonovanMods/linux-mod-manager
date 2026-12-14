@@ -42,7 +42,7 @@ func startE2EServerCountingUpdateRefreshes(t *testing.T, svc *core.Service) (bas
 
 	var count atomic.Int64
 	proxy := &httputil.ReverseProxy{
-		Transport: e2eProxyTransport(t),
+		Transport: e2eTransport(t),
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(backendURL)
 			r.Out.Host = backendURL.Host
@@ -95,7 +95,7 @@ func TestE2E_UpdateControlsAreVisibleWithoutASelection(t *testing.T) {
 		chromedp.Evaluate(`({
 			check: document.querySelector('.library__toolbar [data-action="check-updates"]').textContent.trim(),
 			all: document.querySelector('.library__toolbar [data-action="update-all"]').textContent.trim(),
-			disabled: document.querySelector('.library__toolbar [data-action="update-all"]').disabled,
+			disabled: ((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('.library__toolbar [data-action="update-all"]')),
 		})`, &header),
 	)
 

@@ -228,3 +228,13 @@ func TestRootDescription_NamesEveryBuiltInSourceAndBothFrontends(t *testing.T) {
 			"the description man lmm and every --help header carry must name %q", want)
 	}
 }
+
+// TestProfileCommands_ShortHelpSaysWhichWay (#686): `lmm profile apply` and
+// `lmm profile sync` go in opposite directions, and their one-line help -
+// what `lmm profile --help` lists - says which way each one goes.
+func TestProfileCommands_ShortHelpSaysWhichWay(t *testing.T) {
+	assert.Equal(t, "Make the game match the profile: install, reinstall, enable and disable mods", profileApplyCmd.Short)
+	assert.Equal(t, "Update the profile to match the installed mods (the opposite of apply)", profileSyncCmd.Short)
+	assert.Equal(t, "Make another profile the active one and deploy its mods", profileSwitchCmd.Short)
+	assert.Equal(t, "Import a profile or a collection as a new profile", profileImportCmd.Short)
+}

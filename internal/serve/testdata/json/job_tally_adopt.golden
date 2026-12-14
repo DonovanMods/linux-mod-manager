@@ -1,0 +1,12 @@
+{
+  "kind": "adopt",
+  "applied": 2,
+  "failed": 1,
+  "skipped": 1,
+  "skipped_notes": [
+    "TradeSkillMaster — duplicate of \"TradeSkillMaster\""
+  ],
+  "notes": [
+    "BrokenAddon — failed: listing its files: permission denied"
+  ]
+}

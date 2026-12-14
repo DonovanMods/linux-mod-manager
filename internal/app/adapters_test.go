@@ -24,7 +24,7 @@ func TestRegisterAdapters_RegistersEveryConcreteAdapterBesideTheIdentity(t *test
 	svc := newTestService(t)
 	RegisterAdapters(svc)
 
-	assert.ElementsMatch(t, []string{adapter.GenericID, "icarus", "bepinex", "d2r"}, svc.ListAdapters(),
+	assert.ElementsMatch(t, []string{adapter.GenericID, "icarus", "bepinex", "d2r", "bethesda", "cyberpunk2077", "witcher3", "baldurs-gate-3"}, svc.ListAdapters(),
 		"internal/app registers every concrete adapter; the identity is the registry's own built-in")
 }
 
@@ -137,4 +137,24 @@ func TestOpen_WarnsAboutALoaderBlockTheAdapterIgnores(t *testing.T) {
 	svc, err = Open(t.Context(), Options{ConfigDir: cfgDir, DataDir: t.TempDir(), WarnWriter: &warn, OmitAdapterWarnings: []string{"valheim"}})
 	require.NoError(t, err)
 	assert.Empty(t, warn.String())
+}
+
+// #635 review: exactly the adapters that lay out and route an untyped mod as
+// the identity does claim adapter.LayoutNeutral, which is what lets core
+// switch a game onto one without a reinstall warning. Each claim is proven
+// by its own package's tests (identity_test.go; modtypes TestNoPerFileRules).
+// baldurs-gate-3 makes no claim since #636: its .pak mods deploy into the
+// game's prefix, so switching a game onto it moves files.
+func TestRegisterAdapters_LayoutNeutralAdapters(t *testing.T) {
+	svc := newTestService(t)
+	RegisterAdapters(svc)
+	var neutral []string
+	for _, name := range svc.ListAdapters() {
+		a, err := svc.AdapterFor(&domain.Game{ID: "g", InstallPath: "/g", ModPath: "/g", Adapter: name})
+		require.NoError(t, err, name)
+		if adapter.IsLayoutNeutral(a) {
+			neutral = append(neutral, name)
+		}
+	}
+	assert.ElementsMatch(t, []string{adapter.GenericID, "cyberpunk2077", "witcher3"}, neutral)
 }

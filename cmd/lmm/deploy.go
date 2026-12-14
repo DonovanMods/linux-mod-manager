@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -249,6 +250,11 @@ func doDeploy(ctx context.Context, service *core.Service, game *domain.Game, arg
 			// this item where the game reads it. Emitted by the live deploy
 			// and, since the dry run must not promise a deployment lmm never
 			// makes, by renderDeployPlan too. Detail carries ExternalPath.
+			if p.ModClass == core.DeployModManagedElsewhere {
+				// #684: Detail is the program's label.
+				fmt.Printf("  ⊘ %s — managed by %s, not deployed\n", p.ModName, domain.SanitizeLine(cmp.Or(p.Detail, "another program")))
+				break
+			}
 			fmt.Printf("  ⊘ %s — tracked from Steam, not deployed\n", p.ModName)
 			if verbose && p.Detail != "" {
 				fmt.Printf("    %s\n", p.Detail)
@@ -279,6 +285,11 @@ func doDeploy(ctx context.Context, service *core.Service, game *domain.Game, arg
 	plan, err := service.PlanDeploy(ctx, game, profileName, opts)
 	if err != nil {
 		return err
+	}
+	printIncomplete(plan.Unresolved) // #660
+	if !jsonOutput {
+		// #683: said up front - the deploy keeps these files.
+		printReplacedFiles("", plan.ReplacedFiles)
 	}
 
 	if deployDryRun {
@@ -325,6 +336,13 @@ func doDeploy(ctx context.Context, service *core.Service, game *domain.Game, arg
 		fmt.Printf(", Failed: %d", failed)
 	}
 	fmt.Println()
+	if n := replacedCount(result.ReplacedFiles); n > 0 {
+		// #683: not a plain success - the game still has these.
+		fmt.Printf("%s %d file(s) replaced outside lmm were kept, so the game does not have the mods' own (%s)\n",
+			colorYellow("⚠"), n, restoreHint(result.ReplacedFiles))
+	}
+	renderPluginList(result.Plugins)
+	renderLoadOrderResults(result.LoadOrders)
 
 	if deployMethod != "" {
 		fmt.Printf("\nNote: Used %s method for this deployment.\n", methodName)
@@ -423,11 +441,13 @@ func renderDeployPlan(plan *core.DeployPlan, progress func(core.Event), printHea
 			progress(core.ModEvent{Scope: scope, Phase: core.DeploySkipped, Detail: m.Skipped})
 			continue
 		}
-		if m.Class == core.DeployModExternal {
+		if m.Class == core.DeployModExternal || m.Class == core.DeployModManagedElsewhere {
 			// #269: an external mod deploys nothing, so it is neither
 			// deployable nor a red skip. Rendered through the LIVE path's
 			// own phase, which is what keeps the two readouts identical.
-			progress(core.ModEvent{Scope: scope, Phase: core.DeployExternalSkipped, Class: m.Class})
+			// #684: a managed-elsewhere mod's Detail names its program, as
+			// the live event's does.
+			progress(core.ModEvent{Scope: scope, Phase: core.DeployExternalSkipped, Class: m.Class, Detail: m.ManagedBy})
 			continue
 		}
 		if m.Redownload {
@@ -471,6 +491,12 @@ func renderDeployPlan(plan *core.DeployPlan, progress func(core.Event), printHea
 		fmt.Printf(", Skipped: %d", skipped)
 	}
 	fmt.Println()
+
+	// #631: the game files the deploy's override pass changes.
+	if len(plan.Overrides) > 0 {
+		fmt.Println()
+		printOverrideChanges(plan.Overrides)
+	}
 
 	if len(plan.Hooks) > 0 {
 		fmt.Printf("\nHooks that would run: %s\n", strings.Join(plan.Hooks, ", "))

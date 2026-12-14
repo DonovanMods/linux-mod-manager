@@ -13,8 +13,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 )
 
 // ReasonExternalNoCopy explains why a Steam Workshop item is not copied: it
@@ -34,8 +36,8 @@ type CopyModRequest struct {
 
 // CopyModEntry is one mod a CopyModPlan copies: the destination's ref will
 // carry this Version and these FileIDs (the source row's - what the cache
-// holds), and the source ref's Locked and Disabled markers and user
-// Category.
+// holds), and the source ref's Locked and Disabled markers, user Category
+// and recorded FOMOD choices.
 type CopyModEntry struct {
 	SourceID string   `json:"source_id"`
 	ModID    string   `json:"mod_id"`
@@ -51,11 +53,34 @@ type CopyModEntry struct {
 	// Category is the source ref's user category (#592), which the copy
 	// carries like the lock: user intent about that mod. omitempty.
 	Category string `json:"category,omitempty"`
+	// Fomod is the source ref's recorded FOMOD installer choices (#614),
+	// carried like the category: they are what the copied files were built
+	// from. omitzero.
+	Fomod domain.FomodChoices `json:"fomod,omitzero"`
+	// FomodFiles is the ref's per-file choices (#634), copied with it;
+	// absent for a mod with one installer or none.
+	FomodFiles domain.FomodFiles `json:"fomod_files,omitempty"`
+	// FomodOrder is the ref's per-file layer-order hint (#634), copied
+	// with FomodFiles; absent when it has none.
+	FomodOrder []string `json:"fomod_order,omitempty"`
+	// FileList and Patches are the ref's exact file lists and binary
+	// patches (#610), copied with it: like the choices, they are what the
+	// copied files were built from. Absent when it has none.
+	FileList domain.FileLists   `json:"file_list,omitempty"`
+	Patches  domain.FilePatches `json:"patches,omitempty"`
+	// ModType is the source ref's stated mod type (#607), carried like the
+	// choices: it is where the copied files deploy. omitempty.
+	ModType string `json:"mod_type,omitempty"`
 	// AlreadyListed reports that the destination lists this mod already,
 	// at ExistingVersion. ApplyCopyMod refuses it with ModAlreadyListedError
 	// unless CopyModOptions.Replace is set - or, in an All copy, skips it.
 	AlreadyListed   bool   `json:"already_listed"`
 	ExistingVersion string `json:"existing_version,omitempty"`
+	// Handoffs is each shared path replacing the destination's live row
+	// (CopyModOptions.Replace) passes to the next mod in load order,
+	// because the copied version does not ship it (#638). Only in the
+	// game's active profile. Additive; absent when there are none.
+	Handoffs []HandOff `json:"handoffs,omitempty"`
 }
 
 // CopyModSkip is a mod a copy leaves out, with the reason as a sentence.
@@ -178,6 +203,7 @@ func (s *Service) PlanCopyMod(ctx context.Context, game *domain.Game, req CopyMo
 			return nil, errors.New(skip)
 		}
 		plan.Mods = []CopyModEntry{entry}
+		s.planCopyHandOffs(ctx, game, plan)
 		return plan, nil
 	}
 
@@ -203,6 +229,8 @@ func (s *Service) PlanCopyMod(ctx context.Context, game *domain.Game, req CopyMo
 		plan.Mods = append(plan.Mods, entry)
 	}
 	plan.NoChanges = len(plan.Mods) == 0
+	// #638: what replacing each listed mod would hand on.
+	s.planCopyHandOffs(ctx, game, plan)
 	return plan, nil
 }
 
@@ -210,9 +238,9 @@ func (s *Service) PlanCopyMod(ctx context.Context, game *domain.Game, req CopyMo
 // the document does not list it), or returns why it cannot be copied.
 func (s *Service) copyEntry(game *domain.Game, row domain.InstalledMod, ref *domain.ModReference, listed map[string]string) (CopyModEntry, string) {
 	if row.External {
-		return CopyModEntry{}, ReasonExternalNoCopy
+		return CopyModEntry{}, externalReasonFor(&row, ReasonExternalNoCopy)
 	}
-	if !s.GetGameCache(game).Exists(game.ID, row.SourceID, row.ID, row.Version) {
+	if !s.GetGameCache(game).Exists(cache.Key{GameID: game.ID, SourceID: row.SourceID, ModID: row.ID, Version: row.Version, Variant: row.Variant}) {
 		return CopyModEntry{}, fmt.Sprintf("%s %s is not in the cache - reinstall it with 'lmm install --id %s' first", row.Name, row.Version, row.ID)
 	}
 	entry := CopyModEntry{SourceID: row.SourceID, ModID: row.ID, Name: row.Name, Version: row.Version, FileIDs: row.FileIDs}
@@ -220,6 +248,11 @@ func (s *Service) copyEntry(game *domain.Game, row domain.InstalledMod, ref *dom
 		entry.Locked = ref.Locked
 		entry.Disabled = ref.Disabled
 		entry.Category = ref.Category
+		entry.Fomod = ref.Fomod
+		entry.FomodFiles = ref.FomodFiles.Clone()
+		entry.FomodOrder = slices.Clone(ref.FomodOrder)
+		entry.FileList, entry.Patches = ref.FileList.Clone(), ref.Patches.Clone()
+		entry.ModType = ref.ModType
 	}
 	if v, ok := listed[domain.ModKey(row.SourceID, row.ID)]; ok {
 		entry.AlreadyListed = true
@@ -396,7 +429,6 @@ func (s *Service) applyCopyMod(ctx context.Context, game *domain.Game, plan *Cop
 		installer, err = s.getInstallerForProfile(ctx, game, plan.To)
 		return installer, err
 	}
-	deployedAny := false
 
 	for idx, e := range plan.Mods {
 		if err := ctx.Err(); err != nil {
@@ -425,7 +457,8 @@ func (s *Service) applyCopyMod(ctx context.Context, game *domain.Game, plan *Cop
 		}
 
 		ref := domain.ModReference{SourceID: e.SourceID, ModID: e.ModID, Version: e.Version,
-			FileIDs: e.FileIDs, Locked: e.Locked, Disabled: e.Disabled, Category: e.Category}
+			FileIDs: e.FileIDs, Locked: e.Locked, Disabled: e.Disabled, Category: e.Category, ModType: e.ModType, Fomod: e.Fomod, FomodFiles: e.FomodFiles.Clone(), FomodOrder: slices.Clone(e.FomodOrder),
+			FileList: e.FileList.Clone(), Patches: e.Patches.Clone()}
 		msgs, err := s.copyRowToProfile(ctx, game, *row, plan.To, rowCopy{enabled: !e.Disabled, method: method})
 		if err != nil {
 			return result, fmt.Errorf("recording %s under %s: %w", e.Name, plan.To, err)
@@ -452,7 +485,6 @@ func (s *Service) applyCopyMod(ctx context.Context, game *domain.Game, plan *Cop
 			if err := s.deployCopiedMod(ctx, game, in, prior, &row.Mod, plan.To); err != nil {
 				warn(scope, fmt.Sprintf("could not deploy %s: %v - it is recorded in %s, and the next deploy puts it in place", e.Name, err, plan.To))
 			} else {
-				deployedAny = true
 				outcome.Deployed = true
 				if err := s.setModDeployed(ctx, e.SourceID, e.ModID, game.ID, plan.To, true); err != nil {
 					warn(scope, fmt.Sprintf("could not mark %s as deployed: %v", e.Name, err))
@@ -465,7 +497,15 @@ func (s *Service) applyCopyMod(ctx context.Context, game *domain.Game, plan *Cop
 			if err != nil {
 				return result, err
 			}
-			if err := in.Uninstall(ctx, game, &prior.Mod, plan.To); err != nil {
+			// #633: a shared path passes to the next mod in load order -
+			// only in the game's active profile, whose mods are the ones
+			// on disk.
+			if active {
+				err = in.uninstallHandingOff(ctx, game, &prior.Mod, plan.To, nil)
+			} else {
+				err = in.Uninstall(ctx, game, &prior.Mod, plan.To)
+			}
+			if err != nil {
 				warn(scope, fmt.Sprintf("could not remove %s's previous files: %v", e.Name, err))
 			}
 		}
@@ -473,13 +513,15 @@ func (s *Service) applyCopyMod(ctx context.Context, game *domain.Game, plan *Cop
 		emit(ModEvent{Scope: scope, Phase: ModCopyCopied})
 	}
 
-	if deployedAny {
-		if syncWarnings, syncErr := s.syncMergedPak(ctx, game, plan.To); syncErr != nil {
-			warn(Scope{Op: OpModCopy}, fmt.Sprintf("could not sync merged pak: %v", syncErr))
-		} else {
-			for _, w := range syncWarnings {
-				warn(Scope{Op: OpModCopy}, w)
-			}
+	// Unconditionally (#616 review 4): a copy that replaced a live row with
+	// a disabled one removed files without deploying any, and the merged
+	// artifact and the plugin list follow a removal as much as a deploy.
+	// For a destination that is not the active profile it does nothing.
+	if syncWarnings, syncErr := s.syncMergedPak(ctx, game, plan.To); syncErr != nil {
+		warn(Scope{Op: OpModCopy}, fmt.Sprintf("could not sync merged pak: %v", syncErr))
+	} else {
+		for _, w := range syncWarnings {
+			warn(Scope{Op: OpModCopy}, w)
 		}
 	}
 	return result, nil
@@ -515,10 +557,12 @@ func (s *Service) copyExisting(ctx context.Context, gameID string, to *domain.Pr
 // re-linked by Install over its own files.
 func (s *Service) deployCopiedMod(ctx context.Context, game *domain.Game, installer *Installer, prior *domain.InstalledMod, mod *domain.Mod, profile string) error {
 	if prior != nil && prior.Version != mod.Version {
-		if s.GetGameCache(game).Exists(game.ID, prior.SourceID, prior.ID, prior.Version) {
+		if s.GetGameCache(game).Exists(cache.Key{GameID: game.ID, SourceID: prior.SourceID, ModID: prior.ID, Version: prior.Version, Variant: prior.Variant}) {
 			return installer.Replace(ctx, game, &prior.Mod, mod, profile)
 		}
-		if err := installer.Uninstall(ctx, game, &prior.Mod, profile); err != nil {
+		// #633: a path the copy no longer ships passes to the next mod in
+		// load order; the ones it ships are its own again below.
+		if err := installer.uninstallHandingOff(ctx, game, &prior.Mod, profile, mod); err != nil {
 			return err
 		}
 	}
@@ -539,6 +583,9 @@ func (pm *ProfileManager) putRef(ctx context.Context, gameID, profileName string
 	if err != nil {
 		return err
 	}
+	// #660: the copy installs the mod here, which resolves any item this
+	// profile's collection had left to do for it.
+	ref.Todo = nil
 	found := false
 	for i := range profile.Mods {
 		if profile.Mods[i].SourceID == ref.SourceID && profile.Mods[i].ModID == ref.ModID {

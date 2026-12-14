@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
@@ -242,12 +243,19 @@ func showGameStatus(ctx context.Context, service *core.Service, gameID string) e
 	// Show installed mods count for active profile
 	if st.ActiveProfile != "" {
 		fmt.Printf("\nActive Profile: %s\n", colorGreen(st.ActiveProfile))
+		// #269: an external count of N out of N is the common Workshop
+		// case, and reading "30 installed" without it invites the user to
+		// look for thirty deployments lmm never made. #684: the same for
+		// mods another program manages.
+		var qualifiers []string
 		if st.ExternalCount > 0 {
-			// #269: an external count of N out of N is the common Workshop
-			// case, and reading "30 installed" without it invites the user
-			// to look for thirty deployments lmm never made.
-			fmt.Printf("  Installed Mods: %s (%s tracked from Steam)\n",
-				colorCyan(strconv.Itoa(st.InstalledModCount)), colorCyan(strconv.Itoa(st.ExternalCount)))
+			qualifiers = append(qualifiers, colorCyan(strconv.Itoa(st.ExternalCount))+" tracked from Steam")
+		}
+		if st.ManagedElsewhereCount > 0 {
+			qualifiers = append(qualifiers, colorCyan(strconv.Itoa(st.ManagedElsewhereCount))+" managed by another program")
+		}
+		if len(qualifiers) > 0 {
+			fmt.Printf("  Installed Mods: %s (%s)\n", colorCyan(strconv.Itoa(st.InstalledModCount)), strings.Join(qualifiers, ", "))
 		} else {
 			fmt.Printf("  Installed Mods: %s\n", colorCyan(strconv.Itoa(st.InstalledModCount)))
 		}
@@ -275,9 +283,86 @@ func showGameStatus(ctx context.Context, service *core.Service, gameID string) e
 		if st.ConversionFailures > 0 {
 			fmt.Printf("  pak conversion failures: %d (see 'lmm verify')\n", st.ConversionFailures)
 		}
+
+		// #641: what `lmm profile apply` would converge - the line the web
+		// UI's Profile card shows beside its Apply.
+		if d := st.ProfileDrift; d != nil && d.Total() > 0 {
+			fmt.Printf("  %s%s\n", driftHeader, colorYellow(driftSummary(*d)))
+			// #686: which mods, by name, and both ways to close the gap -
+			// as the web UI's Profile card says them.
+			for _, line := range []struct {
+				label string
+				names []string
+				count int
+			}{
+				{"Not installed", d.NotInstalledNames, d.NotInstalled},
+				{"Not in the profile", d.UnlistedNames, d.Unlisted},
+				{"At another version", d.VersionNames, d.Version},
+			} {
+				if names := driftNames(line.names, line.count); names != "" {
+					fmt.Printf("    %s: %s\n", line.label, names)
+				}
+			}
+			fmt.Printf("    Run 'lmm profile apply --game %s' to make the game match it, or\n", st.ID)
+			fmt.Printf("    'lmm profile sync --game %s' to update the profile from the game instead.\n", st.ID)
+		}
+		// #660: a collection's items left to do are Finish collection's,
+		// not an apply's.
+		if d := st.ProfileDrift; d != nil && d.Unresolved > 0 {
+			fmt.Printf("  %s\n", colorYellow(fmt.Sprintf("Collection incomplete: %d item(s) left to finish", d.Unresolved)))
+			fmt.Printf("    Run 'lmm profile finish %q --game %s' to see and resolve them.\n", d.Profile, st.ID)
+		}
 	}
 
 	return nil
+}
+
+// driftHeader leads the drift line; the web UI's Profile card leads its
+// own the same (cards.js, DRIFT_HEADER).
+const driftHeader = "Differs from what is installed: "
+
+// driftSummary names a drift's reasons, in ProfileDrift's field order, with
+// their counts: "2 mods at another version, 1 override changed" (#641). The
+// web UI's Profile card words them the same (cards.js, driftSummary); both
+// are held to internal/core/testdata/drift_summary.json.
+func driftSummary(d core.ProfileDrift) string {
+	var parts []string
+	add := func(n int, one, many string) {
+		switch {
+		case n == 1:
+			parts = append(parts, "1 "+one)
+		case n > 1:
+			parts = append(parts, fmt.Sprintf("%d %s", n, many))
+		}
+	}
+	add(d.NotInstalled, "mod not installed", "mods not installed")
+	add(d.Version, "mod at another version", "mods at another version")
+	add(d.ModType, "mod of another mod type", "mods of another mod type")
+	add(d.Files, "mod with other files", "mods with other files")
+	add(d.Fomod, "mod with other installer choices", "mods with other installer choices")
+	add(d.NotEnabled, "mod not enabled", "mods not enabled")
+	add(d.Unlisted, "mod enabled but not in the profile", "mods enabled but not in the profile")
+	add(d.SwitchedOff, "mod enabled that the profile switches off", "mods enabled that the profile switches off")
+	add(d.Overrides, "override changed", "overrides changed")
+	return strings.Join(parts, ", ")
+}
+
+// driftNames lists count drifted mods from names (core's first few, in
+// load order): "A", "A and B", "A, B and C", "A, B, C and 2 more" - or ""
+// when there are none to name. The web UI's Profile card words them the
+// same (cards.js, nameList).
+func driftNames(names []string, count int) string {
+	shown := names[:min(len(names), max(count, 0))]
+	switch more := count - len(shown); {
+	case len(shown) == 0:
+		return ""
+	case more > 0:
+		return fmt.Sprintf("%s and %d more", strings.Join(shown, ", "), more)
+	case len(shown) == 1:
+		return shown[0]
+	default:
+		return strings.Join(shown[:len(shown)-1], ", ") + " and " + shown[len(shown)-1]
+	}
 }
 
 // formatLastDeploy renders a game's last-deploy timestamp for the CLI's

@@ -112,8 +112,16 @@ type Snapshot struct {
 // SnapshotFile is one row of a snapshot's deployed-files manifest.
 type SnapshotFile struct {
 	// RelativePath is the path under the game's mod directory, in slash
-	// form.
+	// form - or, when Root says so, under its install directory or its
+	// prefix user directory.
 	RelativePath string `json:"relative_path"`
+	// Root is "install_path" for a file deployed under the game's install
+	// directory rather than its mod directory (#629: a script extender's
+	// loader, an ENB's d3d11.dll), "prefix" for one deployed under the
+	// game's Wine/Proton prefix user directory (#636: a Baldur's Gate 3
+	// .pak), and empty for every other file - the mod directory, as every
+	// row before #629 was.
+	Root OriginalRoot `json:"root,omitempty"`
 	// SourceID/ModID name the mod that deployed it, from the
 	// deployed_files table.
 	SourceID string `json:"source_id"`
@@ -380,7 +388,7 @@ func (s *Service) buildSnapshot(ctx context.Context, game *domain.Game, profileN
 		CreatedAt:       time.Now().UTC().Truncate(time.Second),
 		Auto:            auto,
 		ActiveProfile:   s.flaggedActiveProfile(game.ID),
-		ProfileDocument: config.ExportProfileValue(profile),
+		ProfileDocument: config.SnapshotProfileValue(profile), // #660: the machine records stay
 		Installed:       installed,
 		DeployedFiles:   deployed,
 		Originals:       originals,
@@ -406,11 +414,17 @@ func (s *Service) snapshotDeployedFiles(ctx context.Context, game *domain.Game, 
 			return nil, err
 		}
 		file := SnapshotFile{
-			RelativePath: filepath.ToSlash(row.RelativePath),
+			RelativePath: relOf(row.Path),
 			SourceID:     row.SourceID,
 			ModID:        row.ModID,
 		}
-		abs := filepath.Join(game.ModPath, filepath.FromSlash(row.RelativePath))
+		switch row.Path.Root {
+		case domain.RootInstallPath:
+			file.Root = OriginalRootInstallPath
+		case domain.RootPrefix:
+			file.Root = OriginalRootPrefix
+		}
+		abs := deployTarget(game, row.Path)
 		if _, statErr := os.Stat(abs); statErr != nil {
 			file.Missing = true
 			out = append(out, file)

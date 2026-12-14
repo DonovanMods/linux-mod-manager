@@ -114,7 +114,7 @@ func (s *Service) readExternalDrift(ctx context.Context, game *domain.Game, inst
 		items[it.FileID] = it
 	}
 	for _, row := range installed {
-		if !row.External || row.SourceID != sourceID {
+		if !row.SourceExternal() || row.SourceID != sourceID {
 			continue
 		}
 		item, ok := items[row.ID]
@@ -166,10 +166,10 @@ func (d externalDrift) overlay(installed []domain.InstalledMod) []domain.Install
 	out := make([]domain.InstalledMod, 0, len(installed))
 	for _, row := range installed {
 		key := domain.ModKey(row.SourceID, row.ID)
-		if row.External && missing[key] {
+		if row.SourceExternal() && missing[key] {
 			continue
 		}
-		if rev, ok := d.revised[key]; ok && row.External {
+		if rev, ok := d.revised[key]; ok && row.SourceExternal() {
 			row.Version = rev.version
 			row.UpdatedAt = rev.updatedAt
 		}
@@ -252,7 +252,7 @@ func (s *Service) reconcileExternalMods(ctx context.Context, game *domain.Game, 
 	for _, row := range installed {
 		key := domain.ModKey(row.SourceID, row.ID)
 		rev, ok := drift.revised[key]
-		if !ok || !row.External || (only != "" && row.ID != only) {
+		if !ok || !row.SourceExternal() || (only != "" && row.ID != only) {
 			continue
 		}
 		// Checked BEFORE each write: a row written is a row whose profile

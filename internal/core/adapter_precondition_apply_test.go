@@ -80,6 +80,31 @@ var checkedApplies = map[string]planThenApply{
 			return err
 		}
 	},
+	"ApplyFomodReconfigure": func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) func() error {
+		// m1 as a FOMOD install: its row names a variant.
+		row, err := svc.GetInstalledMod(context.Background(), "acme", "m1", g.ID, "default")
+		require.NoError(t, err)
+		row.Variant = "abcdef123456"
+		require.NoError(t, svc.SaveInstalledMod(context.Background(), row))
+		plan, err := svc.PlanFomodReconfigure(context.Background(), g, "default", "acme", "m1")
+		require.NoError(t, err)
+		return func() error {
+			_, err := svc.ApplyFomodReconfigure(context.Background(), g, plan, core.FomodReconfigureOptions{}, nil)
+			return err
+		}
+	},
+	"ApplyRestoreReplaced": func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) func() error {
+		row, err := svc.GetInstalledMod(context.Background(), "acme", "m1", g.ID, "default")
+		require.NoError(t, err)
+		row.Deployed = true
+		require.NoError(t, svc.SaveInstalledMod(context.Background(), row))
+		plan, err := svc.PlanRestoreReplaced(context.Background(), g, "default", "acme", "m1")
+		require.NoError(t, err)
+		return func() error {
+			_, err := svc.ApplyRestoreReplaced(context.Background(), g, plan, nil)
+			return err
+		}
+	},
 	"ApplyRelinkMod": func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) func() error {
 		plan, err := svc.PlanRelinkMod(context.Background(), g, "default", "acme", "m1", "acme", "m2")
 		require.NoError(t, err)
@@ -152,6 +177,41 @@ var checkedApplies = map[string]planThenApply{
 			return err
 		}
 	},
+	"ApplyCollectionUpdate": func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) func() error {
+		subscribeToCollectionURL(t, svc, g, fx.collectionURL)
+		plan, err := svc.PlanCollectionUpdate(context.Background(), g, core.CollectionUpdateRequest{Profile: "default"})
+		require.NoError(t, err)
+		return func() error {
+			_, err := svc.ApplyCollectionUpdate(context.Background(), g, plan, core.CollectionUpdateOptions{}, nil)
+			return err
+		}
+	},
+	"ApplyCollectionImport": func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) func() error {
+		plan, err := svc.PlanCollectionImport(context.Background(), core.CollectionImportRequest{Data: fx.collectionDoc, GameID: g.ID})
+		require.NoError(t, err)
+		return func() error {
+			_, err := svc.ApplyCollectionImport(context.Background(), g, plan, core.ProfileImportOptions{}, nil)
+			return err
+		}
+	},
+	"ApplyCollectionFinish": func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) func() error {
+		markCollectionProfile(t, svc, g.ID, "default")
+		plan, err := svc.PlanCollectionFinish(context.Background(), g, core.CollectionFinishRequest{Profile: "default"})
+		require.NoError(t, err)
+		return func() error {
+			_, err := svc.ApplyCollectionFinish(context.Background(), g, plan, core.CollectionFinishOptions{}, nil)
+			return err
+		}
+	},
+	"ApplyProfileFill": func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) func() error {
+		markCollectionProfile(t, svc, g.ID, "default")
+		plan, err := svc.PlanProfileFill(context.Background(), g, core.ProfileFillRequest{Profile: "default"})
+		require.NoError(t, err)
+		return func() error {
+			_, err := svc.ApplyProfileFill(context.Background(), g, plan, core.ProfileFillOptions{}, nil)
+			return err
+		}
+	},
 	"ApplyUpdate": func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) func() error {
 		plan, err := svc.PlanUpdateFrom(context.Background(), g, "default", fx.update)
 		require.NoError(t, err)
@@ -197,11 +257,16 @@ var checkedApplies = map[string]planThenApply{
 // uncheckedApplies are the Apply methods that carry no plan snapshot for
 // the precondition to re-check, each with why.
 var uncheckedApplies = map[string]string{
-	"ApplyPurge":           "a removal: exempt by design (TestRemovalPlansIgnoreTheAdapterPrecondition)",
-	"ApplyUninstall":       "a removal: exempt by design (TestRemovalPlansIgnoreTheAdapterPrecondition)",
-	"ApplyGameDetect":      "adds games.yaml entries; no game's mods are acted on",
-	"ApplyDetectSelection": "adds games.yaml entries; no game's mods are acted on",
-	"ApplyMergedPakRegen":  "no plan: it needs the adapter's compiler, which a refused adapter does not resolve",
+	"ApplyPurge":              "a removal: exempt by design (TestRemovalPlansIgnoreTheAdapterPrecondition)",
+	"ApplyUninstall":          "a removal: exempt by design (TestRemovalPlansIgnoreTheAdapterPrecondition)",
+	"ApplyGameDetect":         "adds games.yaml entries; no game's mods are acted on",
+	"ApplyDetectSelection":    "adds games.yaml entries; no game's mods are acted on",
+	"ApplyMergedPakRegen":     "no plan: it needs the adapter's compiler, which a refused adapter does not resolve",
+	"ApplyPluginEdit":         "deploys no mod: it writes the profile's plugins: block and the plugin list (TestPluginEditIsNoDeployUnderARefusingAdapter)",
+	"ApplyFileLoadOrderEdit":  "deploys no mod: it writes the profile's load_orders: list and the game's list file (TestFileLoadOrderEditIsNoDeployUnderARefusingAdapter)",
+	"ApplyCachePrune":         "a removal of old cached versions: deploys nothing (TestRemovalPlansIgnoreTheAdapterPrecondition/cache_prune)",
+	"ApplyGamePrune":          "a removal of an unknown game's records: no adapter, no file (TestRemovalPlansIgnoreTheAdapterPrecondition/game_prune)",
+	"ApplyRemoveProfileEntry": "a profile write for a mod that is not installed: deploys nothing (TestRemovalPlansIgnoreTheAdapterPrecondition/profile_remove_entry)",
 }
 
 // TestEveryApplyRechecksTheAdapterPrecondition plans each flow while the

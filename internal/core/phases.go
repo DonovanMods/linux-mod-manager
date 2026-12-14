@@ -378,7 +378,9 @@ const (
 	// file was compiled instead (InstallCompiling fires in that case, one
 	// event per compiled file, and this is skipped entirely). The BATCH
 	// path never prints this (batchInstallMods had no equivalent status
-	// line).
+	// line). The extraction itself happens inside each file's acquire, and
+	// is reported there as it starts, per file and on both paths, by
+	// ArchiveExtracting (#664); this is the CLI's line, kept where it was.
 	InstallExtracting
 	// InstallDeploying mirrors "Deploying to game directory...", fired once
 	// right before the STRICT-path primary's Install/Replace. The BATCH
@@ -411,7 +413,7 @@ const (
 	// DownloadWarning is a warning only a DOWNLOAD can raise, because an
 	// archive's shape is not knowable until it is extracted (#425): #424's
 	// "BepInEx found in <path>; declare it with ..." notice and #358's
-	// "layout lmm cannot place" warning. Service.extractIntoStaging emits it
+	// "layout lmm cannot place" warning. Service.extractPristine emits it
 	// as a WarningEvent, and every flow that downloads forwards it
 	// (forwardFetchStep) under its OWN scope with this phase unchanged -
 	// install, update, deploy, switch, apply, import, snapshot restore - so
@@ -435,7 +437,8 @@ const (
 	// ("\r  Downloading: %.1f%%", verbose-gated in the pre-extraction CLI) -
 	// Percent only, gated on a known total size, matching
 	// DeployDownloading/InstallDepDownloading's own gating (no raw
-	// byte-count fallback - applyUpdate never printed one).
+	// byte-count fallback - applyUpdate never printed one). FilePosition
+	// says which of the update's files is downloading (#664).
 	UpdateDownloading
 	// UpdateDownloadDone fires once, only after EVERY file in the update's
 	// download step has downloaded successfully - mirroring applyUpdate's
@@ -446,6 +449,11 @@ const (
 	// the success path only. A caller wanting byte-identical pre-extraction
 	// output prints this ONLY under --verbose (the historical gate lived on
 	// the print itself, not just the progress ticks).
+	//
+	// "Every file" includes laying each one out in the cache, so a file
+	// that is an archive reports ArchiveExtracting BEFORE this (#664); the
+	// steps after it are UpdateRunningHook, UpdateInstalling,
+	// UpdateRecording and UpdateModUpdated.
 	UpdateDownloadDone
 	// UpdateBeforeEachForced fires when EITHER of the update's two
 	// Force-gated hooks - uninstall.before_each (old version) or
@@ -536,7 +544,7 @@ const (
 	// this reason - see the task report's sharing-decision entry). ---
 
 	// ImportSaved fires once, immediately after the profile is saved
-	// (ProfileManager.ImportWithOptions succeeds), mirroring doProfileImport's
+	// (the import save succeeds), mirroring doProfileImport's
 	// "\n✓ Imported profile: %s\n". ModName carries the saved profile's name.
 	ImportSaved
 	// ImportInstalling fires once, only when the install loop is actually
@@ -945,6 +953,79 @@ const (
 	// problem. Detail is the raw text (no prefix), mirrored on
 	// CopyModResult.Warnings.
 	ModCopyWarning
+
+	// ImportDownloadReused fires when an import (or a profile fill, or a
+	// collection's finish) installs a mod from an archive an earlier
+	// attempt downloaded and kept, rather than downloading it again
+	// (#660; retained_download.go). Detail names the file.
+	ImportDownloadReused
+
+	// --- #664: the steps after a download. An update said "Download done"
+	// and then nothing while it extracted, ran its hooks, replaced the
+	// deployed files and recorded the new version. ---
+
+	// ArchiveExtracting fires once per downloaded file whose archive is
+	// being extracted into the cache - its FOMOD installer, when it has
+	// one, resolved in the same step - after the file's last download tick
+	// and before the flow's own "download done". File names the file. A
+	// file the game installs whole (copied, or kept for a merge) is not
+	// extracted and fires nothing.
+	//
+	// Like DownloadWarning it is one phase for every flow, because the
+	// acquire step that extracts is shared: install, update, deploy's
+	// cache-miss redownload, switch, apply, import and snapshot restore all
+	// forward it (forwardFetchStep) under their own scope, so a frontend
+	// learns one name for the fact rather than one per flow. An update
+	// from a file (#530) emits it for the archive it ingests, before its
+	// ingest extracts it. An update's carries its FilePosition, as its
+	// UpdateDownloading ticks do: the files are acquired one after another.
+	ArchiveExtracting
+	// UpdateRunningHook fires before each hook an update runs - the two
+	// before_each hooks ahead of the Replace and the two after_each hooks
+	// after it - and only for a hook that is configured and not skipped.
+	// Detail is the hook's name ("install.before_each"). A user's hook can
+	// take as long as it likes, and without this the update would sit on
+	// whatever step came before it.
+	UpdateRunningHook
+	// UpdateInstalling fires once, right before the update replaces the
+	// old version's deployed files with the new version's (Replace) - for
+	// an update from a file, before its ingested tree is committed to the
+	// cache, which is part of the same step. It is install's
+	// InstallDeploying and switch's SwitchInstallingMod for an update.
+	UpdateInstalling
+	// UpdateRecording fires once the new version is deployed (and its
+	// after_each hooks have run): the DB row's version swap, which records
+	// what a rollback returns to, the checksums, the profile ref, and the
+	// profile's derived lists - the merged pak, the plugin list and the
+	// load-order files - brought up to date. On a game that compiles a
+	// merged pak the last of these is the long part.
+	UpdateRecording
+	// UpdateModUpdated fires once, last, when an update has fully applied:
+	// the mod is at Version, the version recorded. It is install's
+	// InstallDone and switch's SwitchInstalled for an update. A batch
+	// still brackets the item with UpdateBatchItemApplied after it.
+	UpdateModUpdated
+
+	// ImportSwitching fires once, when an import whose options ask for a
+	// switch (ProfileImportOptions.Switch, #666) has finished and goes on
+	// to make the imported profile the active one. ModName names that
+	// profile. The switch's own steps follow (OpSwitch's Switch* phases).
+	ImportSwitching
+
+	// --- The cache prune (#678): `lmm cache prune`, and the prune a flow
+	// that changes versions runs after its work, under the flow's own
+	// Scope.Op. ---
+
+	// CachePruneRemoved fires once per cache entry removed. ModName names
+	// the mod, Version the version; Index/Total count the entries.
+	CachePruneRemoved
+	// CachePruneWarning is an entry the prune could not remove, or a cache
+	// it left whole because something that could reference a version could
+	// not be read. Never fatal. Message is the raw text.
+	CachePruneWarning
+	// CachePruneDone fires once after a flow's own prune removed
+	// something. Detail is the sentence: "freed 1.2 GiB (2 old versions)".
+	CachePruneDone
 )
 
 // deployPhaseNames maps each DeployPhase to its wire name (snake_case of
@@ -1006,6 +1087,17 @@ var deployPhaseNames = [...]string{
 	SourceRetrying: "source_retrying", SourceSuspended: "source_suspended",
 
 	ModCopyCopied: "mod_copy_copied", ModCopySkipped: "mod_copy_skipped", ModCopyWarning: "mod_copy_warning",
+
+	ImportDownloadReused: "import_download_reused",
+
+	ArchiveExtracting: "archive_extracting", UpdateRunningHook: "update_running_hook",
+	UpdateInstalling: "update_installing", UpdateRecording: "update_recording",
+	UpdateModUpdated: "update_mod_updated",
+
+	ImportSwitching: "import_switching",
+
+	CachePruneRemoved: "cache_prune_removed", CachePruneWarning: "cache_prune_warning",
+	CachePruneDone: "cache_prune_done",
 }
 
 // String returns the phase's wire name.

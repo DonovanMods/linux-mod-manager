@@ -22,6 +22,7 @@
 // action under them.
 
 import { safeWebUrl } from "./weburl.js";
+import { fomodQuestionFor } from "./fomod.js";
 
 // conflictKinds is every plan kind whose *core.ConflictError this failure
 // implies "re-plan and set accept_conflicts" for - both take that exact
@@ -40,6 +41,16 @@ const conflictKinds = new Set(["install", "import_archive"]);
  */
 export function nextStepFor(job) {
   const envelope = job?.error ?? {};
+  // Issue 615: a FOMOD installer's question is answered in the installer
+  // wizard, and the job re-posted with the answers.
+  if (fomodQuestionFor(envelope?.details)) {
+    return {
+      action: "fomod",
+      label: "Answer installer…",
+      description:
+        "Opens the mod's installer questions; your answers start the job again (--fomod-choices).",
+    };
+  }
   const conflicts = envelope?.details?.conflicts;
   if (
     conflictKinds.has(job?.kind) &&
@@ -49,6 +60,8 @@ export function nextStepFor(job) {
     return {
       action: "overwrite",
       label: `Overwrite ${conflicts.length} file${conflicts.length === 1 ? "" : "s"}?`,
+      description:
+        "Starts the job again, letting this mod replace the files another mod already deployed (--force).",
     };
   }
   return null;
@@ -95,6 +108,9 @@ export function explainerFor(job) {
  * somewhere to read about the mod but where the file has to come from.
  * `fileID`/`fileName` name the file the download was for (issue 535) - the
  * one "Install from file…" expects the downloaded archive to be.
+ * `accountRestricted` says the refusal is the ACCOUNT's rather than the
+ * mod's (a free NexusMods key, issue 601): `manual` comes with it, so the
+ * way out is the same, and only the headline says why.
  */
 export function downloadFailureFor(details) {
   if (!details || typeof details !== "object") return null;
@@ -111,6 +127,7 @@ export function downloadFailureFor(details) {
     modName: details.mod_name ?? "",
     url: safeWebUrl(details.mod_url),
     manual: Boolean(details.manual_download),
+    accountRestricted: Boolean(details.account_restricted),
     fileID: details.file_id ?? "",
     fileName: details.file_name ?? "",
   };
@@ -147,6 +164,7 @@ export function batchFailuresFor(result) {
       error: item.error ?? "",
       url: safeWebUrl(item.mod_url),
       manual: Boolean(item.manual_download),
+      accountRestricted: Boolean(item.account_restricted),
     });
   }
   return out;
@@ -165,11 +183,18 @@ export function batchFailuresFor(result) {
  * BepInExPack dependency, issue 409).
  */
 export function loaderSetupFor(details) {
+  // Issue 602: an import or install that refused before writing anything
+  // carries the loader refusal one level down, beside its per-item list.
+  if (details?.loader_required) return loaderSetupFor(details.loader_required);
   if (!details || !Array.isArray(details.setup) || !details.kind) return null;
   return {
     kind: details.kind,
     loaderVersion: details.version ?? "",
     modName: details.mod_name ?? "",
+    // Issue 602: several mods refused as one requirement.
+    mods: Array.isArray(details.mods)
+      ? details.mods.filter((m) => typeof m === "string" && m !== "")
+      : [],
     steps: details.setup.filter((s) => typeof s === "string" && s !== ""),
   };
 }

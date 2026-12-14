@@ -89,11 +89,16 @@ func liveDirSite(fn *coreFunc, c *coreCall) bool {
 	if deploy, _ := deployKind(fn, c); deploy {
 		return true
 	}
-	if fn.recv == "Installer" || !c.method {
+	if fn.recv == "Installer" {
 		return false
 	}
+	if !c.method {
+		// A removal of lmm's own file that may be an overridden copy
+		// (#630), standing in for a linker's Undeploy.
+		return c.name == "removeDeployed"
+	}
 	switch c.name {
-	case "Uninstall", "uninstall":
+	case "Uninstall", "uninstall", "uninstallHandingOff": // #633's removal that hands shared paths on
 		return isInstallerReceiver(c.recv)
 	case "Undeploy":
 		return true // a linker, bypassing the Installer

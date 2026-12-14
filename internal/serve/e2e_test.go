@@ -14,10 +14,15 @@ package serve_test
 // because each needs the modules to have EXECUTED.
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	cryptorand "crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -37,6 +42,7 @@ import (
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/config"
 )
 
@@ -485,72 +491,75 @@ func TestE2E_LibrarySortReordersRowsByName(t *testing.T) {
 	assert.Empty(t, f.BrowserErrors())
 }
 
-// TestE2E_SortRows_RecentToleratesMissingInstalledAt guards Minor 10:
-// modrows.js#sortRows's "recent" comparator used to be a bare
-// `new Date(x) - new Date(y)`, which is NaN for a missing or unparsable
-// installed_at, and Array.prototype.sort's behavior on a NaN-returning
-// comparator is not spec-guaranteed. modrows.js has no DOM, so it is
-// exercised directly here via a dynamic import in a real browser (the same
-// module the library component runs), rather than through the table -
-// there is no installed_mods row that reaches the wire without an
-// installed_at today, so this proves the guard rather than a live bug.
-func TestE2E_SortRows_RecentToleratesMissingInstalledAt(t *testing.T) {
+// TestE2E_SortRows evaluates modrows.js#sortRows directly in a real browser:
+// modrows.js has no DOM, so each subtest is a pure import() evaluation and
+// they share one fixture (#600).
+func TestE2E_SortRows(t *testing.T) {
 	f := newE2EFixture(t)
 
-	var order []string
-	f.runInBrowser(t,
-		chromedp.Navigate(f.HomePath()),
-		chromedp.WaitVisible(`.mission-control[data-hydrated="true"]`, chromedp.ByQuery),
-		chromedp.Evaluate(`(async () => {
-			const { sortRows } = await import("/static/app/modrows.js");
-			const rows = [
-				{ name: "Newer", installed_at: "2025-06-01T00:00:00Z" },
-				{ name: "Missing" },
-				{ name: "Older", installed_at: "2020-01-01T00:00:00Z" },
-				{ name: "Malformed", installed_at: "not-a-date" },
-			];
-			return sortRows(rows, "recent").map((r) => r.name);
-		})()`, &order, func(p *runtime.EvaluateParams) *runtime.EvaluateParams {
-			return p.WithAwaitPromise(true)
-		}),
-	)
+	// TestE2E_SortRows_RecentToleratesMissingInstalledAt guards Minor 10:
+	// modrows.js#sortRows's "recent" comparator used to be a bare
+	// `new Date(x) - new Date(y)`, which is NaN for a missing or unparsable
+	// installed_at, and Array.prototype.sort's behavior on a NaN-returning
+	// comparator is not spec-guaranteed. modrows.js has no DOM, so it is
+	// exercised directly here via a dynamic import in a real browser (the same
+	// module the library component runs), rather than through the table -
+	// there is no installed_mods row that reaches the wire without an
+	// installed_at today, so this proves the guard rather than a live bug.
+	t.Run("TestE2E_SortRows_RecentToleratesMissingInstalledAt", func(t *testing.T) {
+		var order []string
+		f.runInBrowser(t,
+			chromedp.Navigate(f.HomePath()),
+			chromedp.WaitVisible(`.mission-control[data-hydrated="true"]`, chromedp.ByQuery),
+			chromedp.Evaluate(`(async () => {
+				const { sortRows } = await import("/static/app/modrows.js");
+				const rows = [
+					{ name: "Newer", installed_at: "2025-06-01T00:00:00Z" },
+					{ name: "Missing" },
+					{ name: "Older", installed_at: "2020-01-01T00:00:00Z" },
+					{ name: "Malformed", installed_at: "not-a-date" },
+				];
+				return sortRows(rows, "recent").map((r) => r.name);
+			})()`, &order, func(p *runtime.EvaluateParams) *runtime.EvaluateParams {
+				return p.WithAwaitPromise(true)
+			}),
+		)
 
-	require.Len(t, order, 4, "the guard must never drop a row")
-	assert.Equal(t, []string{"Newer", "Older"}, order[:2],
-		"the two real dates must still sort correctly relative to each other")
-	assert.ElementsMatch(t, []string{"Missing", "Malformed"}, order[2:],
-		"an absent/unparsable installed_at must fall back to the epoch, not produce an arbitrary position")
-	assert.Empty(t, f.BrowserErrors())
-}
+		require.Len(t, order, 4, "the guard must never drop a row")
+		assert.Equal(t, []string{"Newer", "Older"}, order[:2],
+			"the two real dates must still sort correctly relative to each other")
+		assert.ElementsMatch(t, []string{"Missing", "Malformed"}, order[2:],
+			"an absent/unparsable installed_at must fall back to the epoch, not produce an arbitrary position")
+		assert.Empty(t, f.BrowserErrors())
+	})
 
-// TestE2E_SortRows_UpdatedOrdersByLastUpdatedAt pins #596's "updated" sort:
-// most recently updated first, by last_updated_at - so a mod installed long
-// ago but updated yesterday leads one installed last week and never
-// touched since. A row with no last_updated_at (an older lmm serving the
-// document) sorts by its installed_at, which is what that date means.
-func TestE2E_SortRows_UpdatedOrdersByLastUpdatedAt(t *testing.T) {
-	f := newE2EFixture(t)
+	// TestE2E_SortRows_UpdatedOrdersByLastUpdatedAt pins #596's "updated" sort:
+	// most recently updated first, by last_updated_at - so a mod installed long
+	// ago but updated yesterday leads one installed last week and never
+	// touched since. A row with no last_updated_at (an older lmm serving the
+	// document) sorts by its installed_at, which is what that date means.
+	t.Run("TestE2E_SortRows_UpdatedOrdersByLastUpdatedAt", func(t *testing.T) {
+		var order []string
+		f.runInBrowser(t,
+			chromedp.Navigate(f.HomePath()),
+			chromedp.WaitVisible(`.mission-control[data-hydrated="true"]`, chromedp.ByQuery),
+			chromedp.Evaluate(`(async () => {
+				const { sortRows, SORT_NAMES } = await import("/static/app/modrows.js");
+				if (!SORT_NAMES.includes("updated")) return ["no updated sort"];
+				const rows = [
+					{ name: "Untouched", installed_at: "2025-06-01T00:00:00Z", last_updated_at: "2025-06-01T00:00:00Z" },
+					{ name: "OldButUpdated", installed_at: "2020-01-01T00:00:00Z", last_updated_at: "2025-09-01T00:00:00Z" },
+					{ name: "OlderLmm", installed_at: "2025-07-01T00:00:00Z" },
+				];
+				return sortRows(rows, "updated").map((r) => r.name);
+			})()`, &order, func(p *runtime.EvaluateParams) *runtime.EvaluateParams {
+				return p.WithAwaitPromise(true)
+			}),
+		)
 
-	var order []string
-	f.runInBrowser(t,
-		chromedp.Navigate(f.HomePath()),
-		chromedp.WaitVisible(`.mission-control[data-hydrated="true"]`, chromedp.ByQuery),
-		chromedp.Evaluate(`(async () => {
-			const { sortRows, SORT_NAMES } = await import("/static/app/modrows.js");
-			if (!SORT_NAMES.includes("updated")) return ["no updated sort"];
-			const rows = [
-				{ name: "Untouched", installed_at: "2025-06-01T00:00:00Z", last_updated_at: "2025-06-01T00:00:00Z" },
-				{ name: "OldButUpdated", installed_at: "2020-01-01T00:00:00Z", last_updated_at: "2025-09-01T00:00:00Z" },
-				{ name: "OlderLmm", installed_at: "2025-07-01T00:00:00Z" },
-			];
-			return sortRows(rows, "updated").map((r) => r.name);
-		})()`, &order, func(p *runtime.EvaluateParams) *runtime.EvaluateParams {
-			return p.WithAwaitPromise(true)
-		}),
-	)
-
-	assert.Equal(t, []string{"OldButUpdated", "OlderLmm", "Untouched"}, order)
-	assert.Empty(t, f.BrowserErrors())
+		assert.Equal(t, []string{"OldButUpdated", "OlderLmm", "Untouched"}, order)
+		assert.Empty(t, f.BrowserErrors())
+	})
 }
 
 // TestE2E_OpeningSlideOverDoesNotRehydrateMissionControl guards the unit 2
@@ -630,104 +639,114 @@ func assertNoUncaughtErrors(t *testing.T, errs []string) {
 	}
 }
 
-// TestE2E_FailedMods_RendersErrorStateNotEmpty guards the unit 2 gate's I3
-// finding for the library: mods === null used to render the same "Loading
-// library…" it shows while a fetch is still in flight, forever, with no
-// visible distinction from a genuine failure. It must instead say what
-// failed and offer a retry that recovers once the fault clears.
-func TestE2E_FailedMods_RendersErrorStateNotEmpty(t *testing.T) {
-	f, setFailing := newE2EFixtureWithFailingPath(t, "/api/v1/mods")
+// TestE2E_FailedFetch_RendersErrorState guards the unit 2 gate's I3 finding
+// for each of Mission Control's four documents: a failed fetch must say what
+// failed and offer a retry that recovers once the fault clears. One row per
+// document (#600); each gets its own fixture, because the failing path is
+// fixed when the proxy is built.
+func TestE2E_FailedFetch_RendersErrorState(t *testing.T) {
+	cases := []struct {
+		// name is the test this row used to be.
+		name     string
+		path     string
+		errorSel string
+		want     string
+		// notWant, when set, must not appear in the error text.
+		notWant string
+		// retrySel is the retry control.
+		retrySel string
+		// recovered waits for (and returns, through check) the state a
+		// successful retry leaves.
+		recovered func(rowCount *string) chromedp.Action
+		check     func(t *testing.T, rowCount string)
+	}{
+		// TestE2E_FailedMods_RendersErrorStateNotEmpty: mods === null used to
+		// render the same "Loading library…" it shows while a fetch is still in
+		// flight, forever, with no visible distinction from a genuine failure.
+		{
+			name:     "TestE2E_FailedMods_RendersErrorStateNotEmpty",
+			path:     "/api/v1/mods",
+			errorSel: `.empty-state--error`,
+			want:     "Couldn't load your library",
+			notWant:  "No mods installed yet",
+			retrySel: `.empty-state--error .button`,
+			recovered: func(rowCount *string) chromedp.Action {
+				return chromedp.Tasks{
+					chromedp.WaitVisible(`.library__table`, chromedp.ByQuery),
+					chromedp.Evaluate(`document.querySelectorAll(".mod-row").length + ""`, rowCount),
+				}
+			},
+			check: func(t *testing.T, rowCount string) {
+				assert.Equal(t, "1", rowCount, "the retry must recover once the fault clears")
+			},
+		},
+		// TestE2E_FailedUpdates_RendersErrorStateNotAbsent: a failed fetch and
+		// "nothing to report" both leave `updates` null, and AttentionCards
+		// must tell them apart rather than rendering neither card nor section.
+		// No update is seeded, so a successful retry finds nothing to report
+		// either - the card (correctly) disappears again, same as the design's
+		// own all-clear rule; the assertion is that the ERROR half clears, not
+		// that a card stays.
+		{
+			name:      "TestE2E_FailedUpdates_RendersErrorStateNotAbsent",
+			path:      "/api/v1/updates",
+			errorSel:  `.card--updates .card__error`,
+			want:      "Couldn't check for updates",
+			retrySel:  `.card--updates .card__error + .button`,
+			recovered: func(*string) chromedp.Action { return waitGone(`.card--updates`) },
+		},
+		// TestE2E_FailedHealth_RendersErrorStateNotHealthy: /api/v1/health is
+		// the network-heavy full-tier verify and the endpoint most likely to
+		// fail in the field, and a swallowed failure used to read as "healthy"
+		// - the exact opposite of the truth.
+		{
+			name:      "TestE2E_FailedHealth_RendersErrorStateNotHealthy",
+			path:      "/api/v1/health",
+			errorSel:  `.card--health .card__error`,
+			want:      "Couldn't check health",
+			retrySel:  `.card--health .card__error + .button`,
+			recovered: func(*string) chromedp.Action { return waitGone(`.card--health`) },
+		},
+		// TestE2E_FailedConflicts_RendersErrorStateNotAbsent: the Conflicts
+		// card. No conflict is seeded, so - like Updates - a successful retry
+		// makes the card disappear rather than repopulate.
+		{
+			name:      "TestE2E_FailedConflicts_RendersErrorStateNotAbsent",
+			path:      "/api/v1/conflicts",
+			errorSel:  `.card--conflicts .card__error`,
+			want:      "Couldn't check for conflicts",
+			retrySel:  `.card--conflicts .card__error + .button`,
+			recovered: func(*string) chromedp.Action { return waitGone(`.card--conflicts`) },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, setFailing := newE2EFixtureWithFailingPath(t, tc.path)
 
-	var errorText string
-	f.runInBrowser(t,
-		chromedp.Navigate(f.HomePath()),
-		chromedp.WaitVisible(`.empty-state--error`, chromedp.ByQuery),
-		textContent(`.empty-state--error`, &errorText),
-	)
-	assert.Contains(t, errorText, "Couldn't load your library")
-	assert.NotContains(t, errorText, "No mods installed yet",
-		"a failed fetch must never render as the empty-library all-clear")
+			var errorText string
+			f.runInBrowser(t,
+				chromedp.Navigate(f.HomePath()),
+				chromedp.WaitVisible(tc.errorSel, chromedp.ByQuery),
+				textContent(tc.errorSel, &errorText),
+			)
+			assert.Contains(t, errorText, tc.want)
+			if tc.notWant != "" {
+				assert.NotContains(t, errorText, tc.notWant,
+					"a failed fetch must never render as the empty-library all-clear")
+			}
 
-	setFailing(false)
-	var rowCount string
-	f.runInBrowser(t,
-		chromedp.Click(`.empty-state--error .button`, chromedp.ByQuery),
-		chromedp.WaitVisible(`.library__table`, chromedp.ByQuery),
-		chromedp.Evaluate(`document.querySelectorAll(".mod-row").length + ""`, &rowCount),
-	)
-	assert.Equal(t, "1", rowCount, "the retry must recover once the fault clears")
-	assertNoUncaughtErrors(t, f.BrowserErrors())
-}
-
-// TestE2E_FailedUpdates_RendersErrorStateNotAbsent guards the same I3
-// finding for the Updates attention card: a failed fetch and "nothing to
-// report" both leave `updates` null, and AttentionCards must tell them
-// apart rather than rendering neither card nor section. No update is
-// seeded, so a successful retry finds nothing to report either - the card
-// (correctly) disappears again, same as the design's own all-clear rule;
-// the assertion is that the ERROR half clears, not that a card stays.
-func TestE2E_FailedUpdates_RendersErrorStateNotAbsent(t *testing.T) {
-	f, setFailing := newE2EFixtureWithFailingPath(t, "/api/v1/updates")
-
-	var errorText string
-	f.runInBrowser(t,
-		chromedp.Navigate(f.HomePath()),
-		chromedp.WaitVisible(`.card--updates .card__error`, chromedp.ByQuery),
-		textContent(`.card--updates .card__error`, &errorText),
-	)
-	assert.Contains(t, errorText, "Couldn't check for updates")
-
-	setFailing(false)
-	f.runInBrowser(t,
-		chromedp.Click(`.card--updates .card__error + .button`, chromedp.ByQuery),
-		waitGone(`.card--updates`),
-	)
-	assertNoUncaughtErrors(t, f.BrowserErrors())
-}
-
-// TestE2E_FailedHealth_RendersErrorStateNotHealthy guards I3's most
-// consequential case: /api/v1/health is the network-heavy full-tier verify
-// and the endpoint most likely to fail in the field, and a swallowed
-// failure used to read as "healthy" - the exact opposite of the truth.
-func TestE2E_FailedHealth_RendersErrorStateNotHealthy(t *testing.T) {
-	f, setFailing := newE2EFixtureWithFailingPath(t, "/api/v1/health")
-
-	var errorText string
-	f.runInBrowser(t,
-		chromedp.Navigate(f.HomePath()),
-		chromedp.WaitVisible(`.card--health .card__error`, chromedp.ByQuery),
-		textContent(`.card--health .card__error`, &errorText),
-	)
-	assert.Contains(t, errorText, "Couldn't check health")
-
-	setFailing(false)
-	f.runInBrowser(t,
-		chromedp.Click(`.card--health .card__error + .button`, chromedp.ByQuery),
-		waitGone(`.card--health`),
-	)
-	assertNoUncaughtErrors(t, f.BrowserErrors())
-}
-
-// TestE2E_FailedConflicts_RendersErrorStateNotAbsent is I3's fourth
-// scenario: the Conflicts card. No conflict is seeded, so - like Updates -
-// a successful retry makes the card disappear rather than repopulate.
-func TestE2E_FailedConflicts_RendersErrorStateNotAbsent(t *testing.T) {
-	f, setFailing := newE2EFixtureWithFailingPath(t, "/api/v1/conflicts")
-
-	var errorText string
-	f.runInBrowser(t,
-		chromedp.Navigate(f.HomePath()),
-		chromedp.WaitVisible(`.card--conflicts .card__error`, chromedp.ByQuery),
-		textContent(`.card--conflicts .card__error`, &errorText),
-	)
-	assert.Contains(t, errorText, "Couldn't check for conflicts")
-
-	setFailing(false)
-	f.runInBrowser(t,
-		chromedp.Click(`.card--conflicts .card__error + .button`, chromedp.ByQuery),
-		waitGone(`.card--conflicts`),
-	)
-	assertNoUncaughtErrors(t, f.BrowserErrors())
+			setFailing(false)
+			var rowCount string
+			f.runInBrowser(t,
+				chromedp.Click(tc.retrySel, chromedp.ByQuery),
+				tc.recovered(&rowCount),
+			)
+			if tc.check != nil {
+				tc.check(t, rowCount)
+			}
+			assertNoUncaughtErrors(t, f.BrowserErrors())
+		})
+	}
 }
 
 // TestE2E_AttentionCardsRenderFromSeededFixture is the "card presence"
@@ -976,24 +995,6 @@ func TestE2E_ConfirmModalCancelsWithoutMutating(t *testing.T) {
 	assert.Empty(t, f.BrowserErrors())
 }
 
-// TestE2E_ConfirmModalEscapeClosesIt covers the keyboard route out of a
-// modal, which is the one every desktop user reaches for first and the one
-// a hand-rolled dialog most often forgets.
-func TestE2E_ConfirmModalEscapeClosesIt(t *testing.T) {
-	f := newE2EFixtureWithDeployableMods(t)
-
-	f.runInBrowser(t,
-		chromedp.Navigate(f.HomePath()),
-		chromedp.WaitVisible(`.mission-control[data-hydrated="true"]`, chromedp.ByQuery),
-		chromedp.Click(`[data-action="deploy"]`, chromedp.ByQuery),
-		chromedp.WaitVisible(`.modal[data-kind="deploy"] .plan`, chromedp.ByQuery),
-		chromedp.KeyEvent(kb.Escape),
-		waitGone(`.modal`),
-	)
-
-	assert.Empty(t, f.BrowserErrors())
-}
-
 // TestE2E_ConfirmModalRendersAPlanFailureHonestly is the I3 rule applied to
 // the modal: a plan that could not be computed says so, with the envelope's
 // own message, and offers no Confirm button at all. Rendering an empty plan
@@ -1203,7 +1204,7 @@ func TestE2E_OffScreenCompletionRaisesAToast(t *testing.T) {
 		chromedp.Evaluate(`document.querySelectorAll(".job-progress").length`, &morphed),
 	)
 
-	assert.Contains(t, toast, "deploy", "the toast must name the mutation that finished")
+	assert.Contains(t, toast, "Deploy", "the toast must name the mutation that finished")
 	assert.Zero(t, morphed, "no control started this job, so none may claim it")
 	assert.Empty(t, f.BrowserErrors())
 }
@@ -1354,7 +1355,7 @@ func TestE2E_TrayShowsARunningJobWithProgress(t *testing.T) {
 	)
 
 	assert.Equal(t, "1", badge, "the bell counts what is happening")
-	assert.Equal(t, "deploy", kind)
+	assert.Equal(t, "Deploy", kind, "issue 655: the tray names a job in words")
 	assert.Contains(t, detail, "of 2", "a running row carries its progress, not just its state")
 	assert.Contains(t, live, "of 2", "the library's live line reads the same frame")
 	assert.Contains(t, live, "Deploying", "M3: the header line must also NAME the kind (mutationLabel), not just carry the phase text")
@@ -1426,7 +1427,7 @@ func TestE2E_QueuedJobDoesNotRenderRunningProgress(t *testing.T) {
 			&sectionTitle),
 	)
 
-	assert.Equal(t, "enable", kind)
+	assert.Equal(t, "Enable", kind, "issue 655: the tray names a job in words")
 	assert.Contains(t, sectionTitle, "Queued")
 	assert.Zero(t, progressBlocks, "a queued row must not render the running-progress block at all")
 	assert.NotContains(t, rowText, "Working…", `a row under "Queued" must never read "Working…"`)
@@ -1850,37 +1851,73 @@ func TestE2E_SlideOver_LockAndPolicyEditsPersistThroughTheAPI(t *testing.T) {
 	assert.Empty(t, f.BrowserErrors())
 }
 
-// TestE2E_SlideOver_EnableDisableMorphsInline proves the slide-over's
-// Enable/Disable toggle morphs to "Done" inline once the job succeeds -
-// pinning the fix for a real bug this unit's own gate found: the control's
-// origin used to be keyed on the CURRENT direction ("enable" vs "disable"),
-// which flips the instant the toggle succeeds and the row re-hydrates, so
-// the very next render looked up a DIFFERENT origin than the one the job
-// was bound to and never found it - the button silently reverted to idle
-// instead of showing its own outcome. The origin is a stable "toggle" now.
-func TestE2E_SlideOver_EnableDisableMorphsInline(t *testing.T) {
+// TestE2E_EnableDisableMorphsOnBothDrillInSurfaces drives the Disable toggle
+// on the slide-over and on the full mod page and pins each one's inline morph
+// to a succeeded readout. They share one fixture (#600) by toggling different
+// mods: the slide-over disables Alpha Mod, the full page Beta Mod, so neither
+// sees the other's job. Each also checks its own mod's row, which proves the
+// button sent the right mod - the api_flow toggle tests cannot.
+func TestE2E_EnableDisableMorphsOnBothDrillInSurfaces(t *testing.T) {
 	f := newE2EFixtureWithDrillInMods(t)
 
-	f.runInBrowser(t,
-		chromedp.Navigate(f.HomePath()),
-		chromedp.WaitVisible(`.library__table`, chromedp.ByQuery),
-		clickModRow("Alpha Mod"),
-		chromedp.WaitVisible(`.slide-over__nav`, chromedp.ByQuery),
-	)
+	// TestE2E_SlideOver_EnableDisableMorphsInline proves the slide-over's
+	// Enable/Disable toggle morphs to "Done" inline once the job succeeds -
+	// pinning the fix for a real bug this unit's own gate found: the control's
+	// origin used to be keyed on the CURRENT direction ("enable" vs "disable"),
+	// which flips the instant the toggle succeeds and the row re-hydrates, so
+	// the very next render looked up a DIFFERENT origin than the one the job
+	// was bound to and never found it - the button silently reverted to idle
+	// instead of showing its own outcome. The origin is a stable "toggle" now.
+	t.Run("TestE2E_SlideOver_EnableDisableMorphsInline", func(t *testing.T) {
+		f.runInBrowser(t,
+			chromedp.Navigate(f.HomePath()),
+			chromedp.WaitVisible(`.library__table`, chromedp.ByQuery),
+			clickModRow("Alpha Mod"),
+			chromedp.WaitVisible(`.slide-over__nav`, chromedp.ByQuery),
+		)
 
-	var label string
-	f.runInBrowser(t, textContent(`.slide-over__actions button`, &label))
-	require.Equal(t, "Disable", label, "Alpha Mod is seeded enabled")
+		var label string
+		f.runInBrowser(t, textContent(`.slide-over__actions button`, &label))
+		require.Equal(t, "Disable", label, "Alpha Mod is seeded enabled")
 
-	f.runInBrowser(t,
-		chromedp.Click(`.slide-over__actions button`, chromedp.ByQuery),
-		chromedp.WaitVisible(`.job-progress[data-state="succeeded"]`, chromedp.ByQuery),
-	)
+		f.runInBrowser(t,
+			chromedp.Click(`.slide-over__actions button`, chromedp.ByQuery),
+			chromedp.WaitVisible(`.job-progress[data-state="succeeded"]`, chromedp.ByQuery),
+		)
+		// The HTTP flow tests prove the endpoint flips a row; this proves the
+		// BUTTON asked for the right mod (#600 review).
+		mod, err := f.Svc.GetInstalledMod(t.Context(), "fake", "a", f.Game.ID, f.Profile)
+		require.NoError(t, err)
+		assert.False(t, mod.Enabled, "the slide-over's Disable must disable Alpha Mod")
+		assert.Empty(t, f.BrowserErrors())
+	})
 
-	mod, err := f.Svc.GetInstalledMod(t.Context(), "fake", "a", f.Game.ID, "default")
-	require.NoError(t, err)
-	assert.False(t, mod.Enabled)
-	assert.Empty(t, f.BrowserErrors())
+	// TestE2E_FullModPage_EnableDisableWorks proves issue 330's explicit task
+	// brief - enable/disable are wired "from slide-over + full page" - holds
+	// on the full page too: a direct deep link into it can toggle the mod
+	// without a detour back through the slide-over.
+	t.Run("TestE2E_FullModPage_EnableDisableWorks", func(t *testing.T) {
+		var label string
+		f.runInBrowser(t,
+			chromedp.Navigate(f.ModPagePath("fake", "b")),
+			chromedp.WaitVisible(`.mod-page`, chromedp.ByQuery),
+			textContent(`.mod-page__section button`, &label),
+		)
+		require.Equal(t, "Disable", label, "Beta Mod is seeded enabled")
+
+		f.runInBrowser(t,
+			// Settled, not merely visible (#521): the page's other sections
+			// land on their own reads and can still move the toggle when the
+			// click is dispatched, which under a loaded -race run sent it to
+			// whatever had taken the button's old spot.
+			clickWhenSettled(`.mod-page__section button`),
+			chromedp.WaitVisible(`.job-progress[data-state="succeeded"]`, chromedp.ByQuery),
+		)
+		mod, err := f.Svc.GetInstalledMod(t.Context(), "fake", "b", f.Game.ID, f.Profile)
+		require.NoError(t, err)
+		assert.False(t, mod.Enabled, "the full page's Disable must disable Beta Mod")
+		assert.Empty(t, f.BrowserErrors())
+	})
 }
 
 // TestE2E_SlideOver_UninstallThroughTheModal_RemovesFromDisk drives the
@@ -2069,36 +2106,6 @@ func TestE2E_FullModPage_RendersFilesAndVersions(t *testing.T) {
 	assert.Empty(t, f.BrowserErrors())
 }
 
-// TestE2E_FullModPage_EnableDisableWorks proves issue 330's explicit task
-// brief - enable/disable are wired "from slide-over + full page" - holds
-// on the full page too: a direct deep link into it can toggle the mod
-// without a detour back through the slide-over.
-func TestE2E_FullModPage_EnableDisableWorks(t *testing.T) {
-	f := newE2EFixtureWithDrillInMods(t)
-
-	var label string
-	f.runInBrowser(t,
-		chromedp.Navigate(f.ModPagePath("fake", "a")),
-		chromedp.WaitVisible(`.mod-page`, chromedp.ByQuery),
-		textContent(`.mod-page__section button`, &label),
-	)
-	require.Equal(t, "Disable", label, "Alpha Mod is seeded enabled")
-
-	f.runInBrowser(t,
-		// Settled, not merely visible (#521): the page's other sections
-		// land on their own reads and can still move the toggle when the
-		// click is dispatched, which under a loaded -race run sent it to
-		// whatever had taken the button's old spot.
-		clickWhenSettled(`.mod-page__section button`),
-		chromedp.WaitVisible(`.job-progress[data-state="succeeded"]`, chromedp.ByQuery),
-	)
-
-	mod, err := f.Svc.GetInstalledMod(t.Context(), "fake", "a", f.Game.ID, "default")
-	require.NoError(t, err)
-	assert.False(t, mod.Enabled, "the disable job must have reached the server")
-	assert.Empty(t, f.BrowserErrors())
-}
-
 // TestE2E_FullModPage_JobHistoryListsFinishedJobs proves the job-history
 // section (jobhistory.js's own first consumer of api.js#jobStatus) lists a
 // finished rollback job for the mod it concerned.
@@ -2172,7 +2179,7 @@ func TestE2E_UpdatesBatch_DropsARowAndAppliesTheRest(t *testing.T) {
 				.forEach((cb) => cb.click());
 		`, nil),
 		chromedp.WaitVisible(`.batch-bar`, chromedp.ByQuery),
-		chromedp.Click(`[data-action="batch-update"]`, chromedp.ByQuery),
+		clickWhenSettled(`[data-action="batch-update"]`),
 		chromedp.WaitVisible(`[data-testid="updates-batch-rows"]`, chromedp.ByQuery),
 	)
 
@@ -2721,8 +2728,9 @@ func TestE2E_SearchRowReadsInstalledAfterItsOwnJobSucceeds(t *testing.T) {
 }
 
 // TestE2E_InlineInstallWithFilePickWritesToDisk covers plan_install.js's
-// OTHER picker: the FILE sub-select that only renders once the chosen
-// version itself resolves to more than one file (unlike Better Boots
+// OTHER picker: the FILE checkboxes (#637; a select before) that only
+// render once the chosen version itself resolves to more than one file
+// (unlike Better Boots
 // above, whose two files each carry a DIFFERENT version and so exercise
 // only the version ▾). "Multi Edition Mod" has one version and two files -
 // the version ▾ does NOT render (M6, unit 5 fix wave: gated on more than one
@@ -2746,21 +2754,27 @@ func TestE2E_InlineInstallWithFilePickWritesToDisk(t *testing.T) {
 	var fileOptions []string
 	var versionPickerPresent bool
 	f.runInBrowser(t,
-		chromedp.WaitVisible(`select[name="install-file"]`, chromedp.ByQuery),
+		chromedp.WaitVisible(`input[name="install-file"]`, chromedp.ByQuery),
 		chromedp.Evaluate(
-			`Array.from(document.querySelectorAll('select[name="install-file"] option')).map(o => o.textContent)`,
+			`Array.from(document.querySelectorAll('input[name="install-file"]')).map(i => i.closest('label').textContent.trim())`,
 			&fileOptions,
 		),
 		chromedp.Evaluate(`document.querySelector('select[name="install-version"]') !== null`, &versionPickerPresent),
 	)
-	assert.Contains(t, fileOptions, "Regular Edition")
-	assert.Contains(t, fileOptions, "Definitive Edition")
+	if assert.Len(t, fileOptions, 2) {
+		assert.Contains(t, fileOptions[0], "Regular Edition")
+		assert.Contains(t, fileOptions[1], "Definitive Edition")
+	}
 	assert.False(t, versionPickerPresent,
 		"a one-version pool with several files must show only the file picker (M6)")
 
+	// The picker is checkboxes since #637: swap the preselected primary
+	// for the other file.
 	f.runInBrowser(t,
-		chromedp.SetValue(`select[name="install-file"]`, "m2", chromedp.ByQuery),
-		chromedp.Click(`.modal [data-action="confirm"]`, chromedp.ByQuery),
+		clickWhenSettled(`input[name="install-file"][value="m2"]`),
+		clickWhenSettled(`input[name="install-file"][value="m1"]`),
+		pollUntil(`!document.querySelector('input[name="install-file"][value="m1"]').checked`),
+		clickWhenSettled(`.modal [data-action="confirm"]`),
 		waitGone(`.modal`),
 		chromedp.WaitVisible(row+` .job-progress[data-state="succeeded"]`, chromedp.ByQuery),
 	)
@@ -2923,7 +2937,7 @@ func TestE2E_OverwriteButtonAfterReloadIsHonestlyDisabled(t *testing.T) {
 			&disabledAfterReload,
 		),
 		chromedp.Evaluate(
-			`document.querySelector('.tray__row[data-state="failed"] button[data-action="overwrite"]').title`,
+			`(document.querySelector('.tray__row[data-state="failed"] button[data-action="overwrite"]')?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ")`,
 			&title,
 		),
 	)
@@ -3334,84 +3348,117 @@ func clickInRow(rowSelector, rowText, buttonText string) chromedp.Action {
 	`, rowSelector, rowText, buttonText), nil)
 }
 
-// TestE2E_LibraryRow_ToggleAndMenu proves the row's own enabled checkbox is
-// LIVE (no longer NOT_YET) and the ⋯ menu's Lock/Unlock/Uninstall actually
-// reach core, not just render.
-func TestE2E_LibraryRow_ToggleAndMenu(t *testing.T) {
+// TestE2E_LibraryRowMenu covers the library row's ⋯ menu on one fixture
+// (#600): closing it, then its Lock/Unlock/Uninstall actions. The close
+// subtest changes nothing and the actions subtest navigates fresh and leaves
+// Beta Mod as it found it (Lock, then Unlock; the uninstall modal is never
+// confirmed).
+func TestE2E_LibraryRowMenu(t *testing.T) {
 	f := newE2EFixtureWithDeployableMods(t)
 
-	f.runInBrowser(t,
-		chromedp.Navigate(f.HomePath()),
-		chromedp.WaitVisible(`.library__table`, chromedp.ByQuery),
-		chromedp.Evaluate(`
-			Array.from(document.querySelectorAll(".mod-row")).find((r) => r.textContent.includes("Alpha Mod"))
-				.querySelector("td.col--enabled input").click();
-		`, nil),
-	)
-	require.Eventually(t, func() bool {
-		m, err := f.Svc.GetInstalledMod(t.Context(), "fake", "a", f.Game.ID, "default")
-		return err == nil && !m.Enabled
-	}, 5*time.Second, 20*time.Millisecond, "the row toggle must actually disable the mod")
-
-	openBetaMenu := chromedp.Tasks{
-		chromedp.Evaluate(`
-			Array.from(document.querySelectorAll(".mod-row")).find((r) => r.textContent.includes("Beta Mod"))
-				.querySelector("td.col--menu button").click();
-		`, nil),
-		chromedp.WaitVisible(`.row-menu`, chromedp.ByQuery),
-	}
-
-	// A row's own lock badge (🔒) only appears once the reload that follows
-	// setModLock/clearModLock has landed - polled on the BROWSER'S state
-	// (not just the service's) before reopening the menu, since the click
-	// handler fires the mutation without awaiting it (library.js) and a
-	// same-instant re-open would otherwise race the reload that updates
-	// which label ("Lock" vs "Unlock") the menu is about to show.
-	betaLockBadge := `Array.from(document.querySelectorAll(".mod-row")).find((r) => r.textContent.includes("Beta Mod")).querySelector('.badge[title^="Locked"]')`
-
-	f.runInBrowser(t, openBetaMenu,
-		chromedp.Evaluate(`
-			Array.from(document.querySelectorAll(".row-menu__item")).find((b) => b.textContent.trim() === "Lock").click();
-		`, nil),
-		pollUntil(betaLockBadge+` !== null`),
-	)
-	p, err := f.Svc.NewProfileManager().Get(t.Context(), f.Game.ID, "default")
-	require.NoError(t, err)
-	var betaLocked bool
-	for _, ref := range p.Mods {
-		if ref.ModID == "b" {
-			betaLocked = ref.Locked
+	// TestE2E_LibraryRowMenu_ClosesOnOutsideClickAndEscape is m2's own scenario
+	// (unit 6 gate review): the ⋯ row menu used to close only by re-clicking
+	// ⋯, leaving it open over the rest of the page once the user had clearly
+	// moved on.
+	t.Run("TestE2E_LibraryRowMenu_ClosesOnOutsideClickAndEscape", func(t *testing.T) {
+		openMenu := chromedp.Tasks{
+			chromedp.Evaluate(`
+				Array.from(document.querySelectorAll(".mod-row")).find((r) => r.textContent.includes("Alpha Mod"))
+					.querySelector("td.col--menu button").click();
+			`, nil),
+			chromedp.WaitVisible(`.row-menu`, chromedp.ByQuery),
 		}
-	}
-	assert.True(t, betaLocked, "the menu's Lock action must actually lock the ref")
 
-	f.runInBrowser(t, openBetaMenu,
-		chromedp.Evaluate(`
-			Array.from(document.querySelectorAll(".row-menu__item")).find((b) => b.textContent.trim() === "Unlock").click();
-		`, nil),
-		pollUntil(betaLockBadge+` === null`),
-	)
-	p, err = f.Svc.NewProfileManager().Get(t.Context(), f.Game.ID, "default")
-	require.NoError(t, err)
-	for _, ref := range p.Mods {
-		if ref.ModID == "b" {
-			assert.False(t, ref.Locked, "the menu's Unlock action must actually unlock the ref")
+		f.runInBrowser(t,
+			chromedp.Navigate(f.HomePath()),
+			chromedp.WaitVisible(`.library__table`, chromedp.ByQuery),
+			openMenu,
+			settleEffects(),
+			chromedp.Click(`.section-header`, chromedp.ByQuery),
+			waitGone(`.row-menu`),
+		)
+
+		f.runInBrowser(t,
+			openMenu,
+			// The listener this closes through is attached by an EFFECT, which
+			// (per this suite's own established pattern - see
+			// TestE2E_ProfilesModal_CRUDExportImport's settle()) can lag the
+			// menu's own DOM appearance by a handful of animation frames in a
+			// headless browser; WaitVisible above only proves the DOM is there,
+			// not that the effect has run yet.
+			settleEffects(),
+			chromedp.KeyEvent(kb.Escape),
+			waitGone(`.row-menu`),
+		)
+
+		assert.Empty(t, f.BrowserErrors())
+	})
+
+	// TestE2E_LibraryRowMenu_LockUnlockAndUninstall proves the ⋯ menu's
+	// Lock/Unlock/Uninstall actually reach core, not just render. It was
+	// TestE2E_LibraryRow_ToggleAndMenu until #600 dropped the halves pinned
+	// elsewhere: the row's enabled checkbox (the toggle_ack and toggle_ledger
+	// scenarios click it and wait for the real disable) and the Lock write's
+	// server state (TestE2E_TwoModSettingsInFlightKeepTheNewerLibrary drives the
+	// same menu item to the same badge). Unlock has no other browser scenario, so
+	// its server-side assertion stays.
+	t.Run("TestE2E_LibraryRowMenu_LockUnlockAndUninstall", func(t *testing.T) {
+		f.runInBrowser(t,
+			chromedp.Navigate(f.HomePath()),
+			chromedp.WaitVisible(`.library__table`, chromedp.ByQuery),
+		)
+
+		openBetaMenu := chromedp.Tasks{
+			chromedp.Evaluate(`
+				Array.from(document.querySelectorAll(".mod-row")).find((r) => r.textContent.includes("Beta Mod"))
+					.querySelector("td.col--menu button").click();
+			`, nil),
+			chromedp.WaitVisible(`.row-menu`, chromedp.ByQuery),
 		}
-	}
 
-	// The menu's own Uninstall reaches the SAME single-mod confirm modal
-	// the slide-over's own Uninstall button opens.
-	f.runInBrowser(t, openBetaMenu,
-		chromedp.Evaluate(`
-			Array.from(document.querySelectorAll(".row-menu__item")).find((b) => b.textContent.trim() === "Uninstall").click();
-		`, nil),
-		chromedp.WaitVisible(`.modal[data-kind="uninstall"] .plan--uninstall`, chromedp.ByQuery),
-	)
-	var body string
-	f.runInBrowser(t, textContent(`.modal[data-kind="uninstall"]`, &body))
-	assert.Contains(t, body, "Beta Mod")
+		// A row's own lock badge (🔒) only appears once the reload that follows
+		// setModLock/clearModLock has landed - polled on the BROWSER'S state
+		// (not just the service's) before reopening the menu, since the click
+		// handler fires the mutation without awaiting it (library.js) and a
+		// same-instant re-open would otherwise race the reload that updates
+		// which label ("Lock" vs "Unlock") the menu is about to show.
+		betaLockBadge := `Array.from(document.querySelectorAll(".mod-row")).find((r) => r.textContent.includes("Beta Mod")).querySelector('.badge[title^="Locked"]')`
 
-	assert.Empty(t, f.BrowserErrors())
+		f.runInBrowser(t, openBetaMenu,
+			chromedp.Evaluate(`
+				Array.from(document.querySelectorAll(".row-menu__item")).find((b) => b.textContent.trim() === "Lock").click();
+			`, nil),
+			pollUntil(betaLockBadge+` !== null`),
+		)
+
+		f.runInBrowser(t, openBetaMenu,
+			chromedp.Evaluate(`
+				Array.from(document.querySelectorAll(".row-menu__item")).find((b) => b.textContent.trim() === "Unlock").click();
+			`, nil),
+			pollUntil(betaLockBadge+` === null`),
+		)
+		p, err := f.Svc.NewProfileManager().Get(t.Context(), f.Game.ID, "default")
+		require.NoError(t, err)
+		for _, ref := range p.Mods {
+			if ref.ModID == "b" {
+				assert.False(t, ref.Locked, "the menu's Unlock action must actually unlock the ref")
+			}
+		}
+
+		// The menu's own Uninstall reaches the SAME single-mod confirm modal
+		// the slide-over's own Uninstall button opens.
+		f.runInBrowser(t, openBetaMenu,
+			chromedp.Evaluate(`
+				Array.from(document.querySelectorAll(".row-menu__item")).find((b) => b.textContent.trim() === "Uninstall").click();
+			`, nil),
+			chromedp.WaitVisible(`.modal[data-kind="uninstall"] .plan--uninstall`, chromedp.ByQuery),
+		)
+		var body string
+		f.runInBrowser(t, textContent(`.modal[data-kind="uninstall"]`, &body))
+		assert.Contains(t, body, "Beta Mod")
+
+		assert.Empty(t, f.BrowserErrors())
+	})
 }
 
 // TestE2E_LibraryBatchBar_EnableDisableUninstallToDisk drives the batch bar
@@ -3441,7 +3488,7 @@ func TestE2E_LibraryBatchBar_EnableDisableUninstallToDisk(t *testing.T) {
 		chromedp.Navigate(f.HomePath()),
 		chromedp.WaitVisible(`.library__table`, chromedp.ByQuery),
 		selectBoth,
-		chromedp.Click(`[data-action="batch-disable"]`, chromedp.ByQuery),
+		clickWhenSettled(`[data-action="batch-disable"]`),
 	)
 	require.Eventually(t, func() bool {
 		a, errA := f.Svc.GetInstalledMod(t.Context(), "fake", "a", f.Game.ID, "default")
@@ -3460,7 +3507,7 @@ func TestE2E_LibraryBatchBar_EnableDisableUninstallToDisk(t *testing.T) {
 
 	f.runInBrowser(t,
 		selectBoth,
-		chromedp.Click(`[data-action="batch-enable"]`, chromedp.ByQuery),
+		clickWhenSettled(`[data-action="batch-enable"]`),
 	)
 	require.Eventually(t, func() bool {
 		a, errA := f.Svc.GetInstalledMod(t.Context(), "fake", "a", f.Game.ID, "default")
@@ -3473,7 +3520,7 @@ func TestE2E_LibraryBatchBar_EnableDisableUninstallToDisk(t *testing.T) {
 	// plans (design doc §Modals: "modals stack at most one deep").
 	f.runInBrowser(t,
 		selectBoth,
-		chromedp.Click(`[data-action="batch-uninstall"]`, chromedp.ByQuery),
+		clickWhenSettled(`[data-action="batch-uninstall"]`),
 		chromedp.WaitVisible(`.modal[data-kind="uninstall-batch"]`, chromedp.ByQuery),
 		// Each mod's own uninstall plan is computed asynchronously
 		// (uninstallbatchmodal.js's own mount effect) - wait for both to
@@ -3500,46 +3547,6 @@ func TestE2E_LibraryBatchBar_EnableDisableUninstallToDisk(t *testing.T) {
 		_, errB := f.Svc.GetInstalledMod(t.Context(), "fake", "b", f.Game.ID, "default")
 		return errors.Is(errA, domain.ErrModNotFound) && errors.Is(errB, domain.ErrModNotFound)
 	}, 5*time.Second, 20*time.Millisecond, "batch uninstall must remove both mods")
-
-	assert.Empty(t, f.BrowserErrors())
-}
-
-// TestE2E_LibraryRowMenu_ClosesOnOutsideClickAndEscape is m2's own scenario
-// (unit 6 gate review): the ⋯ row menu used to close only by re-clicking
-// ⋯, leaving it open over the rest of the page once the user had clearly
-// moved on.
-func TestE2E_LibraryRowMenu_ClosesOnOutsideClickAndEscape(t *testing.T) {
-	f := newE2EFixtureWithDeployableMods(t)
-
-	openMenu := chromedp.Tasks{
-		chromedp.Evaluate(`
-			Array.from(document.querySelectorAll(".mod-row")).find((r) => r.textContent.includes("Alpha Mod"))
-				.querySelector("td.col--menu button").click();
-		`, nil),
-		chromedp.WaitVisible(`.row-menu`, chromedp.ByQuery),
-	}
-
-	f.runInBrowser(t,
-		chromedp.Navigate(f.HomePath()),
-		chromedp.WaitVisible(`.library__table`, chromedp.ByQuery),
-		openMenu,
-		settleEffects(),
-		chromedp.Click(`.section-header`, chromedp.ByQuery),
-		waitGone(`.row-menu`),
-	)
-
-	f.runInBrowser(t,
-		openMenu,
-		// The listener this closes through is attached by an EFFECT, which
-		// (per this suite's own established pattern - see
-		// TestE2E_ProfilesModal_CRUDExportImport's settle()) can lag the
-		// menu's own DOM appearance by a handful of animation frames in a
-		// headless browser; WaitVisible above only proves the DOM is there,
-		// not that the effect has run yet.
-		settleEffects(),
-		chromedp.KeyEvent(kb.Escape),
-		waitGone(`.row-menu`),
-	)
 
 	assert.Empty(t, f.BrowserErrors())
 }
@@ -3583,7 +3590,7 @@ func TestE2E_LibraryBatchBar_UpdateFiltersToRowsWithAnUpdate(t *testing.T) {
 		chromedp.WaitVisible(`.batch-bar`, chromedp.ByQuery),
 	)
 	var betaOnlyDisabled bool
-	f.runInBrowser(t, chromedp.Evaluate(`document.querySelector('[data-action="batch-update"]').disabled`, &betaOnlyDisabled))
+	f.runInBrowser(t, chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="batch-update"]'))`, &betaOnlyDisabled))
 	assert.True(t, betaOnlyDisabled, "Update must be disabled when none of the selection has an update")
 
 	// Add Alpha (which DOES have one) to the selection: the button enables,
@@ -3594,11 +3601,11 @@ func TestE2E_LibraryBatchBar_UpdateFiltersToRowsWithAnUpdate(t *testing.T) {
 			.querySelector("td.col--select input").click();
 	`, nil))
 	var mixedEnabled bool
-	f.runInBrowser(t, chromedp.Evaluate(`!document.querySelector('[data-action="batch-update"]').disabled`, &mixedEnabled))
+	f.runInBrowser(t, chromedp.Evaluate(`!((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="batch-update"]'))`, &mixedEnabled))
 	assert.True(t, mixedEnabled, "a MIXED selection with at least one update must enable the button")
 
 	f.runInBrowser(t,
-		chromedp.Click(`[data-action="batch-update"]`, chromedp.ByQuery),
+		clickWhenSettled(`[data-action="batch-update"]`),
 		chromedp.WaitVisible(`[data-testid="updates-batch-rows"]`, chromedp.ByQuery),
 	)
 	var rowsText string
@@ -3706,7 +3713,7 @@ func TestE2E_LibraryBatchBar_CancelKeepsTheSelectionAndReturnsFocus(t *testing.T
 				.querySelector("td.col--select input").click();
 		`, nil),
 		chromedp.WaitVisible(`.batch-bar`, chromedp.ByQuery),
-		chromedp.Click(`[data-action="batch-uninstall"]`, chromedp.ByQuery),
+		clickWhenSettled(`[data-action="batch-uninstall"]`),
 		chromedp.WaitVisible(`.modal[data-kind="uninstall-batch"]`, chromedp.ByQuery),
 	)
 
@@ -3831,6 +3838,7 @@ func TestE2E_LibraryBatchBar_UninstallSequencesOneJobAtATime(t *testing.T) {
 
 	stop := make(chan struct{})
 	var samples, maxRunning int64
+	client := e2eClient(t)
 	go func() {
 		for {
 			select {
@@ -3845,7 +3853,7 @@ func TestE2E_LibraryBatchBar_UninstallSequencesOneJobAtATime(t *testing.T) {
 			// more than once or twice", not tens of thousands of samples a
 			// second.
 			time.Sleep(5 * time.Millisecond)
-			resp, err := http.Get(f.BaseURL + "/api/v1/jobs")
+			resp, err := client.Get(f.BaseURL + "/api/v1/jobs")
 			if err != nil {
 				continue
 			}
@@ -3882,7 +3890,7 @@ func TestE2E_LibraryBatchBar_UninstallSequencesOneJobAtATime(t *testing.T) {
 			document.querySelectorAll(".mod-row td.col--select input").forEach((cb) => cb.click());
 		`, nil),
 		chromedp.WaitVisible(`.batch-bar`, chromedp.ByQuery),
-		chromedp.Click(`[data-action="batch-uninstall"]`, chromedp.ByQuery),
+		clickWhenSettled(`[data-action="batch-uninstall"]`),
 		chromedp.WaitVisible(`.modal[data-kind="uninstall-batch"] [data-action="confirm"]:not([disabled])`, chromedp.ByQuery),
 		chromedp.Evaluate(`document.querySelector('.modal[data-kind="uninstall-batch"] [data-action="confirm"]').click()`, nil),
 		waitGone(`.modal[data-kind="uninstall-batch"]`),
@@ -3933,7 +3941,7 @@ func TestE2E_HealthCard_NotFixableRowNamesTheReason(t *testing.T) {
 	svc, game := newFixtureServiceWithSource(t, src)
 
 	gameCache := svc.GetGameCache(game)
-	require.NoError(t, gameCache.Store(game.ID, "fake", "boots", "1.0", "f1", []byte("content")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: "fake", ModID: "boots", Version: "1.0"}, "f1", []byte("content")))
 	require.NoError(t, svc.SaveInstalledMod(t.Context(), &domain.InstalledMod{
 		Mod:          domain.Mod{ID: "boots", SourceID: "fake", Name: "Better Boots", Version: "1.0", GameID: game.ID},
 		ProfileName:  "default",
@@ -3995,7 +4003,7 @@ func newE2EFixtureWithTwoFixableFindings(t *testing.T) e2eFixture {
 		{"alpha", "Alpha Mod", "fa"}, {"beta", "Beta Mod", "fb"},
 	} {
 		gameCache := svc.GetGameCache(game)
-		require.NoError(t, gameCache.Store(game.ID, "fake", m.id, "1.0", m.fileID, []byte("content")))
+		require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: "fake", ModID: m.id, Version: "1.0"}, m.fileID, []byte("content")))
 		require.NoError(t, svc.SaveInstalledMod(t.Context(), &domain.InstalledMod{
 			Mod:          domain.Mod{ID: m.id, SourceID: "fake", Name: m.name, Version: "1.0", GameID: game.ID},
 			ProfileName:  "default",
@@ -4280,6 +4288,11 @@ func TestE2E_ProfilesModal_CRUDExportImport(t *testing.T) {
 	var activeDeletes int
 	var activeNote string
 	f.runInBrowser(t,
+		// The row re-renders as active only once the status refresh that
+		// follows set-default lands, after the default badge does: wait for
+		// it, or the Delete count can read the row's earlier render.
+		pollUntil(`Array.from(document.querySelectorAll(".profiles-row")).find((r) => r.textContent.includes("outpost"))
+			?.querySelector('[data-testid="active-profile-note"]') != null`),
 		chromedp.Evaluate(`Array.from(document.querySelectorAll(".profiles-row")).find((r) => r.textContent.includes("outpost"))
 			.querySelectorAll('[data-action="delete-profile"]').length`, &activeDeletes),
 		chromedp.Evaluate(`Array.from(document.querySelectorAll(".profiles-row")).find((r) => r.textContent.includes("outpost"))
@@ -4334,20 +4347,45 @@ func TestE2E_ProfilesModal_CRUDExportImport(t *testing.T) {
 	require.NotEmpty(t, exportHref, "the Export control must be a real link to the export route")
 	assert.Contains(t, exportHref, "/api/v1/profiles/default/export")
 
-	var exported string
-	f.runInBrowser(t, chromedp.Evaluate(fmt.Sprintf(`fetch(%q).then((r) => r.text())`, exportHref), &exported,
+	// Since #621 the download is the `.lmmc` collection container, and the
+	// GET serving it never writes: the Export click first POSTs the
+	// profile's collection identity (minting its id), then downloads. The
+	// click is made for real here, and the recorded id is what proves the
+	// POST ran; the download itself is then fetched as bytes (base64
+	// across the CDP boundary) and its collection.yaml read here.
+	f.runInBrowser(t, chromedp.Evaluate(`
+		Array.from(document.querySelectorAll(".profiles-row")).find((r) => r.textContent.includes("default"))
+			.querySelector('a[href*="/export"]').click()
+	`, nil))
+	require.Eventually(t, func() bool {
+		p, err := f.Svc.NewProfileManager().Get(t.Context(), f.Game.ID, "default")
+		return err == nil && p.Collection != nil && p.Collection.ID != ""
+	}, 5*time.Second, 20*time.Millisecond, "the Export click must record the collection identity before downloading")
+	settle()
+
+	var exportedB64 string
+	f.runInBrowser(t, chromedp.Evaluate(fmt.Sprintf(`fetch(%q).then((r) => r.arrayBuffer()).then((b) => {
+		const u = new Uint8Array(b); let s = "";
+		for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]);
+		return btoa(s);
+	})`, exportHref), &exportedB64,
 		func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }))
-	assert.Contains(t, exported, `"a"`, "the export must carry the profile's own mods")
-	assert.Contains(t, exported, `"b"`)
+	container, err := base64.StdEncoding.DecodeString(exportedB64)
+	require.NoError(t, err)
+	require.True(t, core.IsCollectionContainer(container), "the Export link must download a .lmmc")
+	exported := e2eCollectionDocument(t, container)
+	assert.Contains(t, exported, `mod_id: a`, "the export must carry the profile's own mods")
+	assert.Contains(t, exported, `mod_id: b`)
 
 	// Doctor the export into a NEW profile's document and import it -
 	// both mods are already fully cached (newE2EFixtureWithDeployableMods)
 	// under "default", so the plan's AlreadyCached bucket (#371) offers to
-	// give the NEW profile its own rows without any network at all.
-	restoredDoc := strings.Replace(string(exported), `"name": "default"`, `"name": "restored"`, 1)
-	require.NotEqual(t, string(exported), restoredDoc, "the exported document's own name field must actually be found and replaced")
-	importPath := filepath.Join(t.TempDir(), "restored.json")
-	require.NoError(t, os.WriteFile(importPath, []byte(restoredDoc), 0o644))
+	// give the NEW profile its own rows without any network at all. It is
+	// re-packed as a .lmmc, so the upload takes the container path.
+	restoredDoc := strings.Replace(exported, "\nname: default\n", "\nname: restored\n", 1)
+	require.NotEqual(t, exported, restoredDoc, "the exported document's own name field must actually be found and replaced")
+	importPath := filepath.Join(t.TempDir(), "restored.lmmc")
+	require.NoError(t, os.WriteFile(importPath, e2eCollectionContainer(t, restoredDoc), 0o644))
 
 	// The profiles modal is still open from the CRUD steps above (nothing
 	// closed it) - reused here rather than reopened, which also avoids
@@ -4403,18 +4441,11 @@ func TestE2E_ProfilesModal_CRUDExportImport(t *testing.T) {
 	assert.Empty(t, unexpected)
 }
 
-// TestE2E_ProfilesModal_ImportWithoutInstallReportsSkippedNotFailed is N1's
-// own scenario (unit 6 re-review of the fix wave): the I3 fix folded
-// core.ProfileImportResult.Skipped into "failed", so a profile_import that
-// leaves the plan's own "Download and install" checkbox unchecked - the
-// flow's documented default (plan_profile_import.js's own note: "Left
-// unchecked, the profile is still saved and every pending mod is recorded
-// as skipped") - used to render as a total failure ("0 applied / 2 failed"
-// in the failure tone) even though the job succeeds and the profile is
-// created. Skipped is not failed.
-func TestE2E_ProfilesModal_ImportWithoutInstallReportsSkippedNotFailed(t *testing.T) {
-	f := newE2EFixture(t)
-
+// openProfileImportOfTwoPendingMods uploads a profile "imported" naming two
+// mods the fixture has not installed through the profiles modal's import
+// control, and waits for the profile_import plan modal it opens.
+func openProfileImportOfTwoPendingMods(t *testing.T, f e2eFixture) {
+	t.Helper()
 	doc := fmt.Sprintf(`name: imported
 game_id: %s
 mods:
@@ -4451,6 +4482,21 @@ mods:
 		chromedp.SetUploadFiles(`.profiles-import input[type="file"]`, []string{importPath}, chromedp.ByQuery),
 		chromedp.WaitVisible(`.modal[data-kind="profile_import"] .plan--profile-import`, chromedp.ByQuery),
 	)
+}
+
+// TestE2E_ProfilesModal_ImportWithoutInstallReportsSkippedNotFailed is N1's
+// own scenario (unit 6 re-review of the fix wave): the I3 fix folded
+// core.ProfileImportResult.Skipped into "failed", so a profile_import that
+// leaves the plan's own "Download and install" checkbox unchecked - the
+// flow's documented default (plan_profile_import.js's own note: "Left
+// unchecked, the profile is still saved and every pending mod is recorded
+// as skipped") - used to render as a total failure ("0 applied / 2 failed"
+// in the failure tone) even though the job succeeds and the profile is
+// created. Skipped is not failed.
+func TestE2E_ProfilesModal_ImportWithoutInstallReportsSkippedNotFailed(t *testing.T) {
+	f := newE2EFixture(t)
+
+	openProfileImportOfTwoPendingMods(t, f)
 	var planText string
 	f.runInBrowser(t, textContent(`.modal[data-kind="profile_import"]`, &planText))
 	require.Contains(t, planText, "Download and install", "the plan must offer the install checkbox - the one this scenario deliberately leaves unchecked")
@@ -4473,7 +4519,7 @@ mods:
 	var trayText string
 	require.Eventually(t, func() bool {
 		f.runInBrowser(t, textContent(`.tray`, &trayText))
-		return strings.Contains(trayText, "profile_import") &&
+		return strings.Contains(trayText, "Profile import") &&
 			(strings.Contains(trayText, "skipped") || strings.Contains(trayText, "failed"))
 	}, 5*time.Second, 100*time.Millisecond, "the tray must show the finished profile_import job's own tally")
 
@@ -4503,42 +4549,7 @@ mods:
 func TestE2E_ProfileImportNoInstallOverridesTheInstallCheckbox(t *testing.T) {
 	f := newE2EFixture(t)
 
-	doc := fmt.Sprintf(`name: imported
-game_id: %s
-mods:
-  - source_id: fake
-    mod_id: newmod1
-    version: "1.0"
-  - source_id: fake
-    mod_id: newmod2
-    version: "1.0"
-`, f.Game.ID)
-	importPath := filepath.Join(t.TempDir(), "imported.yaml")
-	require.NoError(t, os.WriteFile(importPath, []byte(doc), 0o644))
-
-	settle := func() { f.runInBrowser(t, settleEffects()) }
-
-	f.runInBrowser(t,
-		chromedp.Navigate(f.HomePath()),
-		chromedp.WaitVisible(`.profile-picker__trigger`, chromedp.ByQuery),
-		chromedp.Click(`.profile-picker__trigger`, chromedp.ByQuery),
-		chromedp.WaitVisible(`.profile-picker__menu`, chromedp.ByQuery),
-	)
-	settle()
-	f.runInBrowser(t,
-		chromedp.Evaluate(`
-			Array.from(document.querySelectorAll(".profile-picker__menu button"))
-				.find((b) => b.textContent.includes("Manage profiles"))?.click();
-		`, nil),
-	)
-	settle()
-	f.runInBrowser(t, chromedp.WaitVisible(`[data-testid="profiles-list"]`, chromedp.ByQuery))
-	settle()
-
-	f.runInBrowser(t,
-		chromedp.SetUploadFiles(`.profiles-import input[type="file"]`, []string{importPath}, chromedp.ByQuery),
-		chromedp.WaitVisible(`.modal[data-kind="profile_import"] .plan--profile-import`, chromedp.ByQuery),
-	)
+	openProfileImportOfTwoPendingMods(t, f)
 
 	var installChecked, noInstallVisible bool
 	f.runInBrowser(t,
@@ -4580,7 +4591,7 @@ mods:
 	var trayText string
 	require.Eventually(t, func() bool {
 		f.runInBrowser(t, textContent(`.tray`, &trayText))
-		return strings.Contains(trayText, "profile_import") && strings.Contains(trayText, "skipped")
+		return strings.Contains(trayText, "Profile import") && strings.Contains(trayText, "skipped")
 	}, 5*time.Second, 100*time.Millisecond, "the tray must show the pending mods as skipped, not attempted")
 	assert.NotContains(t, trayText, "failed",
 		"a failed download attempt would mean the checked Install box was not actually overridden")
@@ -4659,7 +4670,7 @@ mods: []
 	var trayText string
 	require.Eventually(t, func() bool {
 		f.runInBrowser(t, textContent(`.tray`, &trayText))
-		return strings.Contains(trayText, "profile_import")
+		return strings.Contains(trayText, "Profile import")
 	}, 5*time.Second, 100*time.Millisecond, "the tray must show the finished profile_import job")
 
 	assert.Contains(t, trayText, "succeeded", "an all-zero tally must fall back to the tray's own bare state word, not an honest-looking but empty tally")
@@ -4698,7 +4709,7 @@ func TestE2E_UninstallBatchModal_ReselectingAfterCancelUninstallsOnlyTheNewSelec
 		chromedp.WaitVisible(`.library__table`, chromedp.ByQuery),
 		selectByName("Alpha Mod"),
 		chromedp.WaitVisible(`.batch-bar`, chromedp.ByQuery),
-		chromedp.Click(`[data-action="batch-uninstall"]`, chromedp.ByQuery),
+		clickWhenSettled(`[data-action="batch-uninstall"]`),
 		chromedp.WaitVisible(`.modal[data-kind="uninstall-batch"]`, chromedp.ByQuery),
 		// Wait for Alpha's own preview plan to actually land - otherwise
 		// there is nothing stale yet for the bug below to replay.
@@ -4724,7 +4735,7 @@ func TestE2E_UninstallBatchModal_ReselectingAfterCancelUninstallsOnlyTheNewSelec
 		`, nil),
 		selectByName("Beta Mod"),
 		chromedp.WaitVisible(`.batch-bar`, chromedp.ByQuery),
-		chromedp.Click(`[data-action="batch-uninstall"]`, chromedp.ByQuery),
+		clickWhenSettled(`[data-action="batch-uninstall"]`),
 		chromedp.WaitVisible(`.modal[data-kind="uninstall-batch"]`, chromedp.ByQuery),
 		chromedp.WaitVisible(`.modal[data-kind="uninstall-batch"] [data-action="confirm"]:not([disabled])`, chromedp.ByQuery),
 	)
@@ -4746,7 +4757,7 @@ func TestE2E_UninstallBatchModal_ReselectingAfterCancelUninstallsOnlyTheNewSelec
 	require.NoError(t, err, "Alpha - never selected the second time around - must NOT have been uninstalled")
 	assert.Equal(t, "1.0", alpha.Version)
 	gameCache := f.Svc.GetGameCache(f.Game)
-	assert.True(t, gameCache.Exists(f.Game.ID, "fake", "a", "1.0"), "Alpha's own cache entry must be untouched")
+	assert.True(t, gameCache.Exists(cache.Key{GameID: f.Game.ID, SourceID: "fake", ModID: "a", Version: "1.0"}), "Alpha's own cache entry must be untouched")
 
 	assert.Empty(t, f.BrowserErrors())
 }
@@ -4952,7 +4963,7 @@ func TestE2E_ProfilePicker_PlainNavigationSurvivesTheSwitchAffordance(t *testing
 // TestE2E_ProfileCard_ApplyProfileInstallsWhatTheProfileLists drives `lmm
 // profile apply` from the browser (issue 334): Mission Control notices that
 // the profile lists more mods than are installed, says so as an attention
-// card, and the card's own "Apply profile…" runs the real convergence
+// card, and the card's own "Apply to game…" runs the real convergence
 // through the confirm-plan framework.
 //
 // The end state is asserted on disk: the mod the profile listed but nobody
@@ -5245,7 +5256,23 @@ func TestE2E_Keyboard_ModalContainsFocusAndGivesItBack(t *testing.T) {
 		assert.Truef(t, in, "Tab press %d walked out of the dialog", i+1)
 	}
 
+	// #686: Tab may have landed on a described control (Confirm), whose
+	// description the keyboard raised - the first Escape is then the
+	// description's, and leaves the dialog open; the next is the dialog's.
+	var described, stillOpen bool
 	var focused string
+	f.runInBrowser(t,
+		chromedp.Evaluate(`document.querySelector(".tooltip")?.dataset.visible === "true"`, &described),
+	)
+	if described {
+		f.runInBrowser(t,
+			chromedp.KeyEvent(kb.Escape),
+			pollUntil(`document.querySelector(".tooltip")?.dataset.visible !== "true"`),
+			settleEffects(),
+			chromedp.Evaluate(`document.querySelector(".modal") !== null`, &stillOpen),
+		)
+		assert.True(t, stillOpen, "Escape on a description dismisses only the description")
+	}
 	f.runInBrowser(t,
 		chromedp.KeyEvent(kb.Escape),
 		waitGone(`.modal`),
@@ -5586,8 +5613,7 @@ func TestE2E_ProfileSwitchKeepsThePickerAndFollowsTheProfile(t *testing.T) {
 // Both routes in are driven - the `?` key from anywhere and the top bar's
 // own control - along with the two things every modal in this application
 // owes its user: Escape closes it, and focus comes back to what opened it.
-// The rows themselves are shortcuts.js's, pinned to the README by
-// TestSPAKeyboardShortcutsMatchTheREADME.
+// The rows themselves are shortcuts.js's.
 func TestE2E_KeyboardShortcutsHelpOpensAndReturnsFocus(t *testing.T) {
 	f := newE2EFixture(t)
 
@@ -6605,7 +6631,7 @@ func TestE2E_AdvancedOptionsReachTheFlow(t *testing.T) {
 		})
 	}, 10*time.Second, 100*time.Millisecond, "the uninstall must actually have run")
 
-	assert.True(t, f.Svc.GetGameCache(f.Game).Exists(f.Game.ID, "fake", "a", "1.0"),
+	assert.True(t, f.Svc.GetGameCache(f.Game).Exists(cache.Key{GameID: f.Game.ID, SourceID: "fake", ModID: "a", Version: "1.0"}),
 		"--keep-cache must have kept the cached download the default would have deleted")
 	assert.Empty(t, f.BrowserErrors())
 }
@@ -7537,9 +7563,13 @@ func TestE2E_FullModPageRefusesRelinkOnALockedMod(t *testing.T) {
 	f.runInBrowser(t,
 		chromedp.Navigate(f.ModPagePath("fake", "a")),
 		chromedp.WaitVisible(`[data-action="relink"]`, chromedp.ByQuery),
+		// The button is also disabled, with no title yet, while the page
+		// cannot tell whether the mod is locked (the library read in
+		// flight); wait for the lock to be KNOWN, which the hint marks.
+		chromedp.WaitVisible(`[data-testid="mod-page-locked-actions"]`, chromedp.ByQuery),
 		settleEffects(),
-		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').disabled`, &relinkDisabled),
-		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').title`, &relinkTitle),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="relink"]'))`, &relinkDisabled),
+		chromedp.Evaluate(`(document.querySelector('[data-action="relink"]')?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ")`, &relinkTitle),
 		chromedp.Evaluate(`(document.querySelector('[data-testid="mod-page-locked-actions"]')?.textContent ?? "")`, &hint),
 	)
 
@@ -7559,8 +7589,13 @@ func TestE2E_FullModPageRefusesRelinkOnALockedMod(t *testing.T) {
 	f.runInBrowser(t,
 		chromedp.Navigate(f.ModPagePath("fake", "b")),
 		chromedp.WaitVisible(`[data-action="relink"]`, chromedp.ByQuery),
+		// Re-link is disabled while the library read that tells the page
+		// whether the mod is locked is in flight; for an unlocked mod it
+		// turns live once that lands. Wait for it (a mod that never does
+		// still fails, on this poll's deadline).
+		pollUntil(`((b) => (b ? b.disabled || b.getAttribute("aria-disabled") === "true" : null))(document.querySelector('[data-action="relink"]')) === false`),
 		settleEffects(),
-		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').disabled`, &otherDisabled),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="relink"]'))`, &otherDisabled),
 		chromedp.Evaluate(`document.querySelectorAll('[data-testid="mod-page-locked-actions"]').length`, &otherHints),
 	)
 	assert.False(t, otherDisabled, "an unlocked mod still offers Re-link…")
@@ -7761,13 +7796,17 @@ func TestE2E_ALockedModStillRefusesRelinkWhenItsDetailIsOffline(t *testing.T) {
 	f.runInBrowser(t,
 		chromedp.Navigate(f.ModPagePath("fake", "a")),
 		chromedp.WaitVisible(`[data-action="relink"]`, chromedp.ByQuery),
+		// The lock comes from the library listing, which loads in the
+		// background: wait for its hint, or the reads below can land before
+		// the listing does and see an unlocked page (CI on e1e3bbba).
+		chromedp.WaitVisible(`[data-testid="mod-page-locked-actions"]`, chromedp.ByQuery),
 		settleEffects(),
 		// The premise, read off the page rather than assumed: the meta
 		// line's " - locked" suffix comes from ModDetail alone, so its
 		// absence is this page running WITHOUT the detail document.
 		chromedp.Evaluate(`document.querySelector(".mod-page__meta").textContent`, &meta),
-		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').disabled`, &relinkDisabled),
-		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').title`, &relinkTitle),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="relink"]'))`, &relinkDisabled),
+		chromedp.Evaluate(`(document.querySelector('[data-action="relink"]')?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ")`, &relinkTitle),
 		chromedp.Evaluate(`(document.querySelector('[data-testid="mod-page-locked-actions"]')?.textContent ?? "")`, &hint),
 	)
 
@@ -7783,6 +7822,47 @@ func TestE2E_ALockedModStillRefusesRelinkWhenItsDetailIsOffline(t *testing.T) {
 	// assertNoUncaughtErrors rather than Empty: the deliberate 500 on the
 	// detail endpoint is a network entry the browser reports, and it is the
 	// whole point of the fixture.
+	assertNoUncaughtErrors(t, f.BrowserErrors())
+}
+
+// TestE2E_RelinkWaitsWhileTheLockIsUnknown: on a direct load, the lock comes
+// from the background library read; until it lands (and the live detail is
+// offline), Re-link must not offer itself on what may be a locked mod.
+func TestE2E_RelinkWaitsWhileTheLockIsUnknown(t *testing.T) {
+	f := newE2EFixtureWithALockedModAndAnOfflineDetail(t)
+	f.BaseURL = startE2EDelayingProxy(t, f.BaseURL, 3*time.Second, func(r *http.Request) bool {
+		return r.Method == http.MethodGet && r.URL.Path == "/api/v1/mods"
+	})
+
+	var whileLoading, hint bool
+	f.runInBrowser(t,
+		chromedp.Navigate(f.ModPagePath("fake", "a")),
+		chromedp.WaitVisible(`[data-action="relink"]`, chromedp.ByQuery),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="relink"]')) && document.querySelector('[data-testid="mod-page-locked-actions"]') === null`, &whileLoading),
+		chromedp.WaitVisible(`[data-testid="mod-page-locked-actions"]`, chromedp.ByQuery),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="relink"]'))`, &hint),
+	)
+	assert.True(t, whileLoading, "Re-link waits, disabled, while the library read that carries the lock is in flight")
+	assert.True(t, hint, "and stays disabled once the listing says the mod is locked")
+	assertNoUncaughtErrors(t, f.BrowserErrors())
+}
+
+// TestE2E_RelinkFallsBackToEnabledWhenTheLockCannotBeRead: once the library
+// read has FAILED as well as the detail, the lock will never be known on this
+// page, so Re-link falls back to enabled (core refuses a locked re-link
+// server-side) rather than staying disabled for good with no stated reason.
+func TestE2E_RelinkFallsBackToEnabledWhenTheLockCannotBeRead(t *testing.T) {
+	f := newE2EFixtureWithALockedModAndAnOfflineDetail(t)
+	f.BaseURL, _ = startE2EFailingPathProxy(t, f.BaseURL, "/api/v1/mods")
+
+	var disabled bool
+	f.runInBrowser(t,
+		chromedp.Navigate(f.ModPagePath("fake", "a")),
+		chromedp.WaitVisible(`[data-action="relink"]`, chromedp.ByQuery),
+		pollUntil(`!((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="relink"]'))`),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="relink"]'))`, &disabled),
+	)
+	assert.False(t, disabled)
 	assertNoUncaughtErrors(t, f.BrowserErrors())
 }
 
@@ -7805,7 +7885,7 @@ func TestE2E_TheLockedHintOmitsAVersionTheProfileRefDoesNotCarry(t *testing.T) {
 		chromedp.Navigate(f.ModPagePath("fake", "a")),
 		chromedp.WaitVisible(`[data-testid="mod-page-locked-actions"]`, chromedp.ByQuery),
 		settleEffects(),
-		chromedp.Evaluate(`document.querySelector('[data-action="relink"]').disabled`, &relinkDisabled),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="relink"]'))`, &relinkDisabled),
 		chromedp.Evaluate(`document.querySelector('[data-testid="mod-page-locked-actions"]').textContent.replace(/\s+/g, " ").trim()`, &hint),
 	)
 
@@ -7852,9 +7932,9 @@ func TestE2E_TheBatchBarStatesNoReasonItCannotKnow(t *testing.T) {
 		pollUntil(`document.querySelectorAll(".mod-row").length === 0`),
 		settleEffects(),
 		chromedp.Evaluate(`document.querySelectorAll(".mod-row").length`, &visibleRows),
-		chromedp.Evaluate(`document.querySelector('[data-action="batch-enable"]').title`, &enableTitle),
-		chromedp.Evaluate(`document.querySelector('[data-action="batch-enable"]').disabled`, &enableDisabled),
-		chromedp.Evaluate(`document.querySelector('[data-action="batch-disable"]').title`, &disableTitle),
+		chromedp.Evaluate(`(document.querySelector('[data-action="batch-enable"]')?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ")`, &enableTitle),
+		chromedp.Evaluate(`((b) => b.disabled || b.getAttribute("aria-disabled") === "true")(document.querySelector('[data-action="batch-enable"]'))`, &enableDisabled),
+		chromedp.Evaluate(`(document.querySelector('[data-action="batch-disable"]')?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ")`, &disableTitle),
 	)
 
 	require.Equal(t, 0, visibleRows, "the filter must really have hidden every row")
@@ -7863,8 +7943,181 @@ func TestE2E_TheBatchBarStatesNoReasonItCannotKnow(t *testing.T) {
 	assert.NotContains(t, enableTitle, "Steam",
 		"nothing in the selection is a Steam item, so Steam cannot be the stated reason")
 	assert.NotContains(t, disableTitle, "Steam")
-	assert.Empty(t, enableTitle, "with no reason it can know, it offers none")
-	assert.Empty(t, disableTitle)
+	// #686: with no reason it can know, the button is described only by
+	// what it does - no refusal reason at all.
+	assert.Equal(t, "Enables the selected mods and deploys their files (lmm mod enable).", enableTitle,
+		"with no reason it can know, it offers none")
+	assert.Equal(t, "Disables the selected mods and takes their files out of the game, keeping them installed (lmm mod disable).", disableTitle)
 
 	assert.Empty(t, f.BrowserErrors())
+}
+
+// e2eCollectionDocument is the collection.yaml a `.lmmc` container holds.
+func e2eCollectionDocument(t *testing.T, container []byte) string {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(container), int64(len(container)))
+	require.NoError(t, err)
+	for _, f := range zr.File {
+		if f.Name == "collection.yaml" {
+			rc, err := f.Open()
+			require.NoError(t, err)
+			defer func() { _ = rc.Close() }()
+			doc, err := io.ReadAll(rc)
+			require.NoError(t, err)
+			return string(doc)
+		}
+	}
+	t.Fatal("the container holds no collection.yaml")
+	return ""
+}
+
+// e2eCollectionContainer packs doc as a `.lmmc` container.
+func e2eCollectionContainer(t *testing.T, doc string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	f, err := w.Create("collection.yaml")
+	require.NoError(t, err)
+	_, err = f.Write([]byte(doc))
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	return buf.Bytes()
+}
+
+// TestE2E_ProfilesModal_ImportsACollectionWithItsHooksOnlyWhenTicked is
+// #621's plan view in a browser: a `.lmmc` picked in the profiles modal
+// renders the collection's own section - its hooks among it - and the
+// hooks reach the imported profile only through the checkbox.
+func TestE2E_ProfilesModal_ImportsACollectionWithItsHooksOnlyWhenTicked(t *testing.T) {
+	f := newE2EFixtureWithDeployableMods(t)
+	doc := "lmm_collection: 1\nname: hooked\ntitle: Hooked Collection\nauthor: someone\n" +
+		"mods: []\nexternal:\n  - name: A Tool\n    url: https://example.invalid/tool\n" +
+		"hooks:\n  install:\n    after_all: /usr/bin/true\n"
+	importPath := filepath.Join(t.TempDir(), "hooked.lmmc")
+	require.NoError(t, os.WriteFile(importPath, e2eCollectionContainer(t, doc), 0o644))
+
+	f.runInBrowser(t,
+		chromedp.Navigate(f.HomePath()),
+		chromedp.WaitVisible(`.library__table`, chromedp.ByQuery),
+		chromedp.Click(`.profile-picker__trigger`, chromedp.ByQuery),
+		chromedp.WaitVisible(`.profile-picker__menu`, chromedp.ByQuery),
+		settleEffects(),
+		chromedp.Evaluate(`
+			Array.from(document.querySelectorAll(".profile-picker__menu button"))
+				.find((b) => b.textContent.includes("Manage profiles"))?.click();
+		`, nil),
+		chromedp.WaitVisible(`[data-testid="profiles-list"]`, chromedp.ByQuery),
+		settleEffects(),
+		chromedp.SetUploadFiles(`.profiles-import input[type="file"]`, []string{importPath}, chromedp.ByQuery),
+		chromedp.WaitVisible(`.modal[data-kind="profile_import"] [data-testid="lmm-collection"]`, chromedp.ByQuery),
+	)
+	var body string
+	f.runInBrowser(t, textContent(`.modal[data-kind="profile_import"]`, &body))
+	assert.Contains(t, body, "Hooked Collection")
+	assert.Contains(t, body, "by someone")
+	assert.Contains(t, body, "A Tool")
+	assert.Contains(t, body, "install.after_all: /usr/bin/true")
+
+	f.runInBrowser(t,
+		chromedp.Click(`[data-testid="import-hooks"] input[type="checkbox"]`, chromedp.ByQuery),
+		settleEffects(),
+		chromedp.Click(`.modal[data-kind="profile_import"] [data-action="confirm"]`, chromedp.ByQuery),
+		waitGone(`.modal[data-kind="profile_import"]`),
+	)
+	require.Eventually(t, func() bool {
+		p, err := f.Svc.NewProfileManager().Get(t.Context(), f.Game.ID, "hooked")
+		return err == nil && p.Hooks.Install.AfterAll == "/usr/bin/true" && len(p.External) == 1
+	}, 5*time.Second, 20*time.Millisecond, "the ticked box must import the hooks, and the external item")
+}
+
+// TestE2E_ProfilesModal_ImportsNonConfigOverridesOnlyWhenTicked is #621's
+// override gate in a browser, for a version-0 document: the plan lists the
+// .dll override, and only the ticked box imports it.
+func TestE2E_ProfilesModal_ImportsNonConfigOverridesOnlyWhenTicked(t *testing.T) {
+	f := newE2EFixtureWithDeployableMods(t)
+	doc := "name: gated\ngame_id: " + f.Game.ID + "\nmods: []\noverrides:\n  Config/Game.ini: \"[A]\"\n  bin/version.dll: MZ\n"
+	importPath := filepath.Join(t.TempDir(), "gated.yaml")
+	require.NoError(t, os.WriteFile(importPath, []byte(doc), 0o644))
+
+	f.runInBrowser(t,
+		chromedp.Navigate(f.HomePath()),
+		chromedp.WaitVisible(`.library__table`, chromedp.ByQuery),
+		chromedp.Click(`.profile-picker__trigger`, chromedp.ByQuery),
+		chromedp.WaitVisible(`.profile-picker__menu`, chromedp.ByQuery),
+		settleEffects(),
+		chromedp.Evaluate(`
+			Array.from(document.querySelectorAll(".profile-picker__menu button"))
+				.find((b) => b.textContent.includes("Manage profiles"))?.click();
+		`, nil),
+		chromedp.WaitVisible(`[data-testid="profiles-list"]`, chromedp.ByQuery),
+		settleEffects(),
+		chromedp.SetUploadFiles(`.profiles-import input[type="file"]`, []string{importPath}, chromedp.ByQuery),
+		chromedp.WaitVisible(`.modal[data-kind="profile_import"] [data-testid="import-restricted-overrides"]`, chromedp.ByQuery),
+	)
+	var body string
+	f.runInBrowser(t, textContent(`[data-testid="import-restricted-overrides"]`, &body))
+	assert.Contains(t, body, "bin/version.dll")
+	assert.NotContains(t, body, "Config/Game.ini", "a text config override is not held back")
+	var all string
+	f.runInBrowser(t, textContent(`[data-testid="import-overrides"]`, &all))
+	assert.Contains(t, all, "Config/Game.ini", "every override is listed, held back or not")
+	assert.Contains(t, all, "bin/version.dll")
+
+	f.runInBrowser(t,
+		chromedp.Click(`[data-testid="import-restricted-overrides"] input[type="checkbox"]`, chromedp.ByQuery),
+		settleEffects(),
+		chromedp.Click(`.modal[data-kind="profile_import"] [data-action="confirm"]`, chromedp.ByQuery),
+		waitGone(`.modal[data-kind="profile_import"]`),
+	)
+	require.Eventually(t, func() bool {
+		p, err := f.Svc.NewProfileManager().Get(t.Context(), f.Game.ID, "gated")
+		return err == nil && string(p.Overrides["bin/version.dll"]) == "MZ" && len(p.Overrides) == 2
+	}, 5*time.Second, 20*time.Millisecond, "the ticked box must import the .dll override")
+}
+
+// TestE2E_ProfilesModal_ImportsACollectionOverOneMiBUnderAChosenName is
+// the owner's web-parity ruling in a browser: a collection past the old
+// ~700 KiB limit imports through the upload, under the name typed into the
+// form (`--as`).
+func TestE2E_ProfilesModal_ImportsACollectionOverOneMiBUnderAChosenName(t *testing.T) {
+	f := newE2EFixtureWithDeployableMods(t)
+	importPath := filepath.Join(t.TempDir(), "big.lmmc")
+	random := make([]byte, 1200<<10)
+	_, err := cryptorand.Read(random)
+	require.NoError(t, err)
+	container := e2eCollectionContainer(t, "lmm_collection: 1\nname: big\ntitle: Big Collection\nmods: []\noverrides:\n  Config/big.ini: "+
+		base64.StdEncoding.EncodeToString(random)+"\n")
+	require.Greater(t, len(container), 1<<20, "the fixture must be over the plan body's 1 MiB cap")
+	require.NoError(t, os.WriteFile(importPath, container, 0o644))
+
+	f.runInBrowser(t,
+		chromedp.Navigate(f.HomePath()),
+		chromedp.WaitVisible(`.library__table`, chromedp.ByQuery),
+		chromedp.Click(`.profile-picker__trigger`, chromedp.ByQuery),
+		chromedp.WaitVisible(`.profile-picker__menu`, chromedp.ByQuery),
+		settleEffects(),
+		chromedp.Evaluate(`
+			Array.from(document.querySelectorAll(".profile-picker__menu button"))
+				.find((b) => b.textContent.includes("Manage profiles"))?.click();
+		`, nil),
+		chromedp.WaitVisible(`[data-testid="profiles-list"]`, chromedp.ByQuery),
+		settleEffects(),
+		chromedp.SendKeys(`[data-testid="import-profile-name"]`, "chosen-name", chromedp.ByQuery),
+		settleEffects(),
+		chromedp.SetUploadFiles(`.profiles-import input[type="file"]`, []string{importPath}, chromedp.ByQuery),
+		chromedp.WaitVisible(`.modal[data-kind="profile_import"] [data-testid="lmm-collection"]`, chromedp.ByQuery),
+	)
+	var body string
+	f.runInBrowser(t, textContent(`.modal[data-kind="profile_import"]`, &body))
+	assert.Contains(t, body, "Big Collection")
+	assert.Contains(t, body, "chosen-name")
+
+	f.runInBrowser(t,
+		chromedp.Click(`.modal[data-kind="profile_import"] [data-action="confirm"]`, chromedp.ByQuery),
+		waitGone(`.modal[data-kind="profile_import"]`),
+	)
+	require.Eventually(t, func() bool {
+		p, err := f.Svc.NewProfileManager().Get(t.Context(), f.Game.ID, "chosen-name")
+		return err == nil && len(p.Overrides["Config/big.ini"]) > 1<<20
+	}, 10*time.Second, 50*time.Millisecond, "the over-1-MiB collection must import under the chosen name")
 }

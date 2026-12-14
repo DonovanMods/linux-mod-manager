@@ -19,10 +19,11 @@ type NexusMods struct {
 	client *Client
 }
 
-// New creates a new NexusMods source
-func New(httpClient *http.Client, apiKey string) *NexusMods {
+// New creates a new NexusMods source. WithDataDir keeps its throttle and
+// quota holds where every lmm process reads them (#675).
+func New(httpClient *http.Client, apiKey string, opts ...Option) *NexusMods {
 	return &NexusMods{
-		client: NewClient(httpClient, apiKey),
+		client: NewClient(httpClient, apiKey, opts...),
 	}
 }
 
@@ -54,6 +55,22 @@ func (n *NexusMods) IsAuthenticated() bool {
 // ValidateAPIKey validates an API key with the NexusMods API
 func (n *NexusMods) ValidateAPIKey(ctx context.Context, key string) error {
 	return n.client.ValidateAPIKey(ctx, key)
+}
+
+// AccountTier implements source.AccountTierReporter (#601): the configured
+// key's account is Premium or free, from the validate endpoint's is_premium,
+// cached for the key for up to 15 minutes, and forgotten at once when
+// NexusMods refuses a download as Premium-only (#607). A free account gets
+// no API download links; its refusal is a *source.AccountRestrictedError.
+func (n *NexusMods) AccountTier(ctx context.Context) (source.Tier, error) {
+	return n.client.AccountTier(ctx)
+}
+
+// RefreshAccountTier implements source.AccountTierRefresher: the cached tier
+// is forgotten and the validate endpoint asked again (#607).
+func (n *NexusMods) RefreshAccountTier(ctx context.Context) (source.Tier, error) {
+	n.client.forgetTier()
+	return n.client.AccountTier(ctx)
 }
 
 // EnvKey implements source.EnvKeyProvider: the legacy environment variable
@@ -198,12 +215,14 @@ func (n *NexusMods) GetModFiles(ctx context.Context, mod *domain.Mod) ([]domain.
 
 	fileList, err := n.client.GetModFiles(ctx, mod.GameID, modID)
 	if err != nil {
-		return nil, fmt.Errorf("getting mod files: %w", err)
+		return nil, err // already "getting mod files: ..." (#671: it was said twice)
 	}
 
 	files := make([]domain.DownloadableFile, len(fileList.Files))
 	for i, f := range fileList.Files {
-		size := f.Size
+		// size_in_bytes is the size; the legacy "size" is in KB (it equals
+		// size_kb), so without size_in_bytes the size is unknown (#680).
+		var size int64
 		if f.SizeInBytes != nil {
 			size = *f.SizeInBytes
 		}
@@ -252,7 +271,7 @@ func (n *NexusMods) Changelog(ctx context.Context, sourceGameID, modID, version 
 
 	fileList, err := n.client.GetModFiles(ctx, sourceGameID, id)
 	if err != nil {
-		return "", fmt.Errorf("getting mod files: %w", err)
+		return "", err // already "getting mod files: ..."
 	}
 
 	primary := ""
@@ -326,6 +345,9 @@ func (n *NexusMods) GetDownloadURL(ctx context.Context, mod *domain.Mod, fileID 
 	}
 
 	links, err := n.client.GetDownloadLinks(ctx, mod.GameID, modID, fID)
+	if errors.Is(err, source.ErrAccountRestricted) {
+		return "", err // its own sentence is the whole answer (#601)
+	}
 	if err != nil {
 		return "", fmt.Errorf("getting download links: %w", err)
 	}
@@ -415,6 +437,7 @@ func (n *NexusMods) CheckUpdatesWithProgress(ctx context.Context, installed []do
 		hasFileUpdate := len(fileReplacements) > 0
 
 		if !modVersionNewer && !hasFileUpdate {
+			source.ReportModChecked(ctx, inst.ID) // #672: up to date
 			continue
 		}
 
@@ -459,6 +482,7 @@ func (n *NexusMods) CheckUpdatesWithProgress(ctx context.Context, installed []do
 			Changelog:          changelog,
 			FileIDReplacements: fileReplacements,
 		})
+		source.ReportModChecked(ctx, inst.ID) // #672
 	}
 
 	if len(fetchErrs) > 0 {

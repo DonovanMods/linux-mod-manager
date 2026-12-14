@@ -239,7 +239,7 @@ func (s *Service) retainedMergeFiles(ctx context.Context, game *domain.Game, pro
 			continue
 		}
 		for _, fileID := range mod.FileIDs {
-			retainedPath := gameCache.GetFilePath(game.ID, mod.SourceID, mod.ID, mod.Version, cache.RetainedSourceName(fileID))
+			retainedPath := gameCache.GetFilePath(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}, cache.RetainedSourceName(fileID))
 			if _, statErr := os.Stat(retainedPath); statErr != nil {
 				continue // not a retained merge source (nothing ingested for this fileID - a legacy-ingest pak, or a non-convert-eligible one)
 			}
@@ -274,7 +274,40 @@ func (s *Service) retainedMergeFiles(ctx context.Context, game *domain.Game, pro
 // touches a merge input, including the single-step ones no Plan gates
 // (#413). A refusal comes back as this call's error and the artifact is left
 // exactly as it is; the uninstall-to-zero removal still runs.
+//
+// It is also the plugin-list choke point (#616): every flow that can change
+// which plugins a profile deploys ends with this call, so the game's
+// Plugins.txt is rewritten here (syncPluginList), after the merged artifact
+// and whatever the flow deployed. Its findings join warnings; a flow with
+// a structured result of its own reads them from a pluginListRecorder on
+// ctx. The plugin step never fails the flow - the mods are deployed by
+// then - and runs only when the merged-artifact sync succeeded. A flow
+// with an install.after_all hook (deploy, install) runs the plugin step
+// before that hook instead (syncPluginListBeforeHooks), so the hook sees
+// the final list and can adjust it; this call then only reports it.
 func (s *Service) syncMergedPak(ctx context.Context, game *domain.Game, profileName string) (warnings []string, err error) {
+	defer func() {
+		if err != nil {
+			return
+		}
+		// A flow that ran the plugin step before its install.after_all
+		// hook (syncPluginListBeforeHooks) has the outcome on ctx: it is
+		// reported here, never written again over the hook's edits.
+		res, synced := pluginListSyncedOn(ctx, game.ID, profileName)
+		if !synced {
+			res = s.syncPluginList(ctx, game, profileName)
+		}
+		recordPluginList(ctx, res)
+		warnings = append(warnings, res.warnings()...)
+		// #620: the game's file load orders (Cyberpunk 2077's
+		// modlist.txt) follow the same deployed set, in the same step.
+		orders, synced := loadOrdersSyncedOn(ctx, game.ID, profileName)
+		if !synced {
+			orders = s.syncLoadOrders(ctx, game, profileName)
+		}
+		recordLoadOrders(ctx, orders)
+		warnings = append(warnings, loadOrderWarnings(orders)...)
+	}()
 	if game.DeployMode != domain.DeployCompile {
 		return nil, nil
 	}
@@ -306,7 +339,7 @@ func (s *Service) syncMergedPak(ctx context.Context, game *domain.Game, profileN
 		if uerr := installer.Uninstall(ctx, game, syntheticMod, profileName); uerr != nil {
 			return nil, fmt.Errorf("removing merged pak: %w", uerr)
 		}
-		if derr := gameCache.Delete(game.ID, domain.SourceMerged, mergedPakModID, mergedPakVersion); derr != nil {
+		if derr := gameCache.Delete(cache.Key{GameID: game.ID, SourceID: domain.SourceMerged, ModID: mergedPakModID, Version: mergedPakVersion}); derr != nil {
 			return nil, fmt.Errorf("clearing merged pak cache entry: %w", derr)
 		}
 		// An all-opted-out (or all-disabled) profile must still flip any
@@ -333,7 +366,7 @@ func (s *Service) syncMergedPak(ctx context.Context, game *domain.Game, profileN
 		return nil, err
 	}
 
-	cachePath := gameCache.ModPath(game.ID, domain.SourceMerged, mergedPakModID, mergedPakVersion)
+	cachePath := gameCache.ModPath(cache.Key{GameID: game.ID, SourceID: domain.SourceMerged, ModID: mergedPakModID, Version: mergedPakVersion})
 	deployedPath := filepath.Join(game.ModPath, mc.MergedArtifactName())
 	if stored, ok := readMergedFingerprint(cachePath); ok {
 		if eq, eqErr := mergedFingerprintsEqual(current, stored, mc.ClassifyMergeSource); eqErr == nil && eq {
@@ -422,7 +455,7 @@ func (s *Service) syncMergedPak(ctx context.Context, game *domain.Game, profileN
 		return warnings, fmt.Errorf("writing merge fingerprint: %w", err)
 	}
 
-	if err := commitStagedCache(cachePath, stagePath); err != nil {
+	if err := commitStagedCache(cache.Key{GameID: game.ID, SourceID: domain.SourceMerged, ModID: mergedPakModID, Version: mergedPakVersion}, cachePath, stagePath); err != nil {
 		return warnings, err
 	}
 
@@ -491,7 +524,7 @@ func (s *Service) reconcilePakManifests(ctx context.Context, game *domain.Game, 
 			continue
 		}
 		for _, fileID := range mod.FileIDs {
-			versionDir := gameCache.ModPath(game.ID, mod.SourceID, mod.ID, mod.Version)
+			versionDir := gameCache.ModPath(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant})
 			retained := filepath.Join(versionDir, cache.RetainedSourceName(fileID))
 			if _, statErr := os.Stat(retained); statErr != nil {
 				continue // nothing retained (legacy ingest): Task 11's needs_reingest covers it
@@ -509,7 +542,7 @@ func (s *Service) reconcilePakManifests(ctx context.Context, game *domain.Game, 
 			_, failed := failedByRef[ref]
 			participating := game.ConvertPaks && mod.ConvertPaks && !failed
 
-			manifests, merr := gameCache.FileManifests(game.ID, mod.SourceID, mod.ID, mod.Version)
+			manifests, merr := gameCache.FileManifests(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant})
 			if merr != nil {
 				return warnings, merr
 			}
@@ -563,7 +596,7 @@ func (s *Service) reconcilePakManifests(ctx context.Context, game *domain.Game, 
 				// by content identity with its retained source - see its
 				// doc comment for why that is the one attribution that
 				// survives a convert flip.
-				files, lerr := gameCache.ListFiles(game.ID, mod.SourceID, mod.ID, mod.Version)
+				files, lerr := gameCache.ListFiles(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant})
 				if lerr != nil {
 					return warnings, lerr
 				}
@@ -800,7 +833,7 @@ func (s *Service) classifyCompileDeployMods(ctx context.Context, game *domain.Ga
 			continue
 		}
 		for _, fileID := range mod.FileIDs {
-			retained := gameCache.GetFilePath(game.ID, mod.SourceID, mod.ID, mod.Version, cache.RetainedSourceName(fileID))
+			retained := gameCache.GetFilePath(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}, cache.RetainedSourceName(fileID))
 			if _, statErr := os.Stat(retained); statErr != nil {
 				if !os.IsNotExist(statErr) {
 					s.logger().Warn("stat failed while checking retained merge source", "game_id", game.ID, "file_id", fileID, "err", statErr)
@@ -871,7 +904,7 @@ func (s *Service) recordMergeOutcome(ctx context.Context, game *domain.Game, pro
 // one now (unconfigured since) reads as "no outcomes available".
 func (s *Service) mergedPakOutcomes(ctx context.Context, game *domain.Game, profileName string) ([]MergedFingerprintEntry, bool) {
 	gameCache := s.GetGameCache(game)
-	cachePath := gameCache.ModPath(game.ID, domain.SourceMerged, mergedPakModID, mergedPakVersion)
+	cachePath := gameCache.ModPath(cache.Key{GameID: game.ID, SourceID: domain.SourceMerged, ModID: mergedPakModID, Version: mergedPakVersion})
 	fp, ok := readMergedFingerprint(cachePath)
 	if !ok {
 		return nil, false
@@ -932,7 +965,7 @@ func (s *Service) PakNeedsReingest(ctx context.Context, game *domain.Game, mod *
 		return false, nil
 	}
 	gameCache := s.GetGameCache(game)
-	versionDir := gameCache.ModPath(game.ID, mod.SourceID, mod.ID, mod.Version)
+	versionDir := gameCache.ModPath(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant})
 	if _, err := os.Stat(filepath.Join(versionDir, cache.RetainedSourceName(fileID))); err == nil {
 		return false, nil // already retained
 	} else if !os.IsNotExist(err) {
@@ -940,7 +973,7 @@ func (s *Service) PakNeedsReingest(ctx context.Context, game *domain.Game, mod *
 	}
 	// Only flag entries that actually exist (an entirely-missing cache entry
 	// is the MISSING status's business, not ours).
-	files, err := gameCache.ListFiles(game.ID, mod.SourceID, mod.ID, mod.Version)
+	files, err := gameCache.ListFiles(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant})
 	if err != nil || len(files) == 0 {
 		return false, err
 	}
@@ -1050,7 +1083,7 @@ func (s *Service) CheckMergedPakStaleness(ctx context.Context, game *domain.Game
 	}
 
 	gameCache := s.GetGameCache(game)
-	cachePath := gameCache.ModPath(game.ID, domain.SourceMerged, mergedPakModID, mergedPakVersion)
+	cachePath := gameCache.ModPath(cache.Key{GameID: game.ID, SourceID: domain.SourceMerged, ModID: mergedPakModID, Version: mergedPakVersion})
 	stored, ok := readMergedFingerprint(cachePath)
 	// #197 postsmoke UX fix: reason defaults to the fingerprint-mismatch
 	// case ("base pak updated") and is only downgraded to "not deployed"
@@ -1172,7 +1205,7 @@ func (s *Service) checkMergeMembersCached(ctx context.Context, game *domain.Game
 	}
 	gameCache := s.GetGameCache(game)
 	for _, mod := range mods {
-		if !mod.Enabled || mod.External || gameCache.Exists(game.ID, mod.SourceID, mod.ID, mod.Version) {
+		if !mod.Enabled || mod.External || gameCache.Exists(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}) {
 			continue
 		}
 		member := false
@@ -1231,7 +1264,7 @@ func (s *Service) purgeMergedPak(ctx context.Context, game *domain.Game, profile
 	}
 	if deleteCache {
 		gameCache := s.GetGameCache(game)
-		if err := gameCache.Delete(game.ID, domain.SourceMerged, mergedPakModID, mergedPakVersion); err != nil {
+		if err := gameCache.Delete(cache.Key{GameID: game.ID, SourceID: domain.SourceMerged, ModID: mergedPakModID, Version: mergedPakVersion}); err != nil {
 			return fmt.Errorf("clearing merged pak cache entry: %w", err)
 		}
 	}
@@ -1305,7 +1338,7 @@ func (s *Service) mergedArtifactEffectForUninstall(ctx context.Context, game *do
 		remaining++
 	}
 
-	deployed := isDeployedNow(game, name)
+	deployed := isDeployedNow(game, domain.ModPathFile(name))
 	switch {
 	case remaining == 0:
 		if deployed {
@@ -1320,7 +1353,7 @@ func (s *Service) mergedArtifactEffectForUninstall(ctx context.Context, game *do
 		// the STORED fingerprint to still match those inputs. Consult the
 		// same comparison it makes (merged_pak.go:297-298) before claiming
 		// "nothing changes".
-		cachePath := s.GetGameCache(game).ModPath(game.ID, domain.SourceMerged, mergedPakModID, mergedPakVersion)
+		cachePath := s.GetGameCache(game).ModPath(cache.Key{GameID: game.ID, SourceID: domain.SourceMerged, ModID: mergedPakModID, Version: mergedPakVersion})
 		stored, ok := readMergedFingerprint(cachePath)
 		if !ok {
 			return resync
@@ -1403,8 +1436,8 @@ func (s *Service) mergedArtifactRemoval(ctx context.Context, game *domain.Game, 
 		return nil
 	}
 	for _, p := range paths {
-		if isDeployedNow(game, p) {
-			return &MergedArtifactEffect{Action: MergedArtifactRemove, Path: filepath.ToSlash(p)}
+		if isDeployedNow(game, p.path) {
+			return &MergedArtifactEffect{Action: MergedArtifactRemove, Path: p.path.String()}
 		}
 	}
 	return nil
@@ -1455,11 +1488,11 @@ func (s *Service) mergedArtifactEffectForImport(ctx context.Context, game *domai
 	name := mc.MergedArtifactName()
 	resync := &MergedArtifactEffect{Action: MergedArtifactResync, Path: name}
 
-	if contributes || !isDeployedNow(game, name) {
+	if contributes || !isDeployedNow(game, domain.ModPathFile(name)) {
 		return resync
 	}
 
-	cachePath := s.GetGameCache(game).ModPath(game.ID, domain.SourceMerged, mergedPakModID, mergedPakVersion)
+	cachePath := s.GetGameCache(game).ModPath(cache.Key{GameID: game.ID, SourceID: domain.SourceMerged, ModID: mergedPakModID, Version: mergedPakVersion})
 	stored, ok := readMergedFingerprint(cachePath)
 	if !ok {
 		return resync

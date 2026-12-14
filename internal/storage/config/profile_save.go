@@ -30,8 +30,8 @@ const profileBackupSuffix = ".bak"
 // A key an in-place save adds goes after the nearest key before it in this
 // order, so a file lmm wrote stays exactly as a whole write would have it.
 var (
-	profileKeys = []string{"name", "game_id", "mods", "link_method", "is_default", "hooks", "overrides"}
-	refKeys     = []string{"source_id", "mod_id", "version", "file_ids", "locked", "disabled", "category"}
+	profileKeys = []string{"name", "game_id", "mods", "link_method", "is_default", "hooks", "overrides", "collection", "external", "plugins", "load_orders", "known_conflicts", "collection_baseline"}
+	refKeys     = []string{"source_id", "mod_id", "version", "file_ids", "locked", "disabled", "category", "mod_type", "fomod", "fomod_files", "fomod_order", "from_collection", "substituted_for", "todo", "pending_install", "file_list", "patches"}
 )
 
 // profileFileHookYAML is ProfileHookConfigYAML as a profile file is written:
@@ -54,13 +54,20 @@ type profileFileHooksYAML struct {
 // ProfileConfig's keys, in its order, with the hooks written as
 // profileFileHooksYAML.
 type profileFileYAML struct {
-	Name       string               `yaml:"name"`
-	GameID     string               `yaml:"game_id"`
-	Mods       []ModReferenceConfig `yaml:"mods"`
-	LinkMethod string               `yaml:"link_method,omitempty"`
-	IsDefault  bool                 `yaml:"is_default,omitempty"`
-	Hooks      profileFileHooksYAML `yaml:"hooks,omitempty"`
-	Overrides  map[string]string    `yaml:"overrides,omitempty"`
+	Name           string                          `yaml:"name"`
+	GameID         string                          `yaml:"game_id"`
+	Mods           []ModReferenceConfig            `yaml:"mods"`
+	LinkMethod     string                          `yaml:"link_method,omitempty"`
+	IsDefault      bool                            `yaml:"is_default,omitempty"`
+	Hooks          profileFileHooksYAML            `yaml:"hooks,omitempty"`
+	Overrides      overridesYAML                   `yaml:"overrides,omitempty"`
+	Collection     *domain.CollectionInfo          `yaml:"collection,omitempty"`
+	External       []domain.CollectionExternalItem `yaml:"external,omitempty"`
+	Plugins        *ProfilePluginsConfig           `yaml:"plugins,omitempty"`
+	LoadOrders     domain.FileLoadOrders           `yaml:"load_orders,omitempty"`
+	KnownConflicts domain.KnownConflicts           `yaml:"known_conflicts,omitempty"`
+	// CollectionBaseline is #613's, last.
+	CollectionBaseline *CollectionBaselineConfig `yaml:"collection_baseline,omitempty"`
 }
 
 func fileHook(h ProfileHookConfigYAML) profileFileHookYAML {
@@ -71,12 +78,18 @@ func fileHook(h ProfileHookConfigYAML) profileFileHookYAML {
 func profileFileOf(profile *domain.Profile) profileFileYAML {
 	hooks := serializeProfileHooks(profile.Hooks, profile.HooksExplicit)
 	doc := profileFileYAML{
-		Name:      profile.Name,
-		GameID:    profile.GameID,
-		IsDefault: profile.IsDefault,
-		Mods:      refConfigsOf(profile.Mods),
-		Hooks:     profileFileHooksYAML{Install: fileHook(hooks.Install), Uninstall: fileHook(hooks.Uninstall)},
-		Overrides: overridesOf(profile),
+		Name:               profile.Name,
+		GameID:             profile.GameID,
+		IsDefault:          profile.IsDefault,
+		Mods:               refConfigsOf(profile.Mods),
+		Hooks:              profileFileHooksYAML{Install: fileHook(hooks.Install), Uninstall: fileHook(hooks.Uninstall)},
+		Overrides:          overridesOf(profile),
+		Collection:         collectionOrNil(profile.Collection),
+		External:           externalOrNil(profile.External),
+		Plugins:            pluginsConfigOf(profile.Plugins),
+		LoadOrders:         profile.LoadOrders.Clone(),
+		KnownConflicts:     profile.KnownConflicts.Clone(),
+		CollectionBaseline: baselineConfigOf(profile.CollectionBaseline),
 	}
 	// Only write link_method if explicitly set: String() never returns "", so
 	// assigning it unconditionally defeats `omitempty` and bakes a phantom
@@ -98,9 +111,29 @@ func refConfigsOf(mods []domain.ModReference) []ModReferenceConfig {
 			Locked:   m.Locked,
 			Disabled: m.Disabled,
 			Category: m.Category,
+			ModType:  m.ModType,
+			Fomod:    m.Fomod,
+			// #634: nil when empty, so the key is not written.
+			FomodFiles:     m.FomodFiles.Clone(),
+			FomodOrder:     slices.Clone(m.FomodOrder),
+			FromCollection: m.FromCollection,
+			SubstitutedFor: m.SubstitutedFor.Clone(),
+			Todo:           m.Todo.Clone(),
+			PendingInstall: m.PendingInstall,
+			// #610: nil when empty, so the keys are not written.
+			FileList: m.FileList.Clone(),
+			Patches:  m.Patches.Clone(),
 		}
 	}
 	return refs
+}
+
+// externalOrNil is items, or nil when there are none.
+func externalOrNil(items []domain.CollectionExternalItem) []domain.CollectionExternalItem {
+	if len(items) == 0 {
+		return nil
+	}
+	return items
 }
 
 func overridesOf(profile *domain.Profile) map[string]string {
@@ -501,8 +534,50 @@ func editProfileDocument(base []byte, fromName string, want *domain.Profile, ren
 	}
 	if !sameOverrides(haveProfile.Overrides, want.Overrides) {
 		if err := e.setTopBlock("overrides", struct {
-			Overrides map[string]string `yaml:"overrides,omitempty"`
+			Overrides overridesYAML `yaml:"overrides,omitempty"`
 		}{overridesOf(want)}); err != nil {
+			return nil, err
+		}
+	}
+	if !haveProfile.Collection.Equal(want.Collection) {
+		if err := e.setTopBlock("collection", struct {
+			Collection *domain.CollectionInfo `yaml:"collection,omitempty"`
+		}{collectionOrNil(want.Collection)}); err != nil {
+			return nil, err
+		}
+	}
+	if !slices.Equal(haveProfile.External, want.External) {
+		if err := e.setTopBlock("external", struct {
+			External []domain.CollectionExternalItem `yaml:"external,omitempty"`
+		}{externalOrNil(want.External)}); err != nil {
+			return nil, err
+		}
+	}
+	if !haveProfile.Plugins.Equal(want.Plugins) {
+		if err := e.setTopBlock("plugins", struct {
+			Plugins *ProfilePluginsConfig `yaml:"plugins,omitempty"`
+		}{pluginsConfigOf(want.Plugins)}); err != nil {
+			return nil, err
+		}
+	}
+	if !haveProfile.LoadOrders.Equal(want.LoadOrders) {
+		if err := e.setTopBlock("load_orders", struct {
+			LoadOrders domain.FileLoadOrders `yaml:"load_orders,omitempty"`
+		}{want.LoadOrders.Clone()}); err != nil {
+			return nil, err
+		}
+	}
+	if !haveProfile.KnownConflicts.Equal(want.KnownConflicts) {
+		if err := e.setTopBlock("known_conflicts", struct {
+			KnownConflicts domain.KnownConflicts `yaml:"known_conflicts,omitempty"`
+		}{want.KnownConflicts.Clone()}); err != nil {
+			return nil, err
+		}
+	}
+	if !sameBaseline(haveProfile.CollectionBaseline, want.CollectionBaseline) {
+		if err := e.setTopBlock("collection_baseline", struct {
+			CollectionBaseline *CollectionBaselineConfig `yaml:"collection_baseline,omitempty"`
+		}{baselineConfigOf(want.CollectionBaseline)}); err != nil {
 			return nil, err
 		}
 	}
@@ -533,7 +608,9 @@ func sameProfile(a, b *domain.Profile) bool {
 		a.LinkMethodExplicit != b.LinkMethodExplicit ||
 		(a.LinkMethodExplicit && a.LinkMethod != b.LinkMethod) ||
 		a.Hooks != b.Hooks || a.HooksExplicit != b.HooksExplicit ||
-		!sameOverrides(a.Overrides, b.Overrides) {
+		!sameOverrides(a.Overrides, b.Overrides) ||
+		!a.Collection.Equal(b.Collection) || !slices.Equal(a.External, b.External) ||
+		!a.Plugins.Equal(b.Plugins) || !a.LoadOrders.Equal(b.LoadOrders) || !a.KnownConflicts.Equal(b.KnownConflicts) || !sameBaseline(a.CollectionBaseline, b.CollectionBaseline) {
 		return false
 	}
 	return sameRefs(refConfigsOf(a.Mods), b.Mods)
@@ -569,7 +646,18 @@ func sameRefs(have []ModReferenceConfig, want []domain.ModReference) bool {
 func sameRef(a, b ModReferenceConfig) bool {
 	return a.SourceID == b.SourceID && a.ModID == b.ModID && a.Version == b.Version &&
 		slices.Equal(a.FileIDs, b.FileIDs) && a.Locked == b.Locked && a.Disabled == b.Disabled &&
-		a.Category == b.Category
+		a.Category == b.Category && a.ModType == b.ModType && a.Fomod.Equal(b.Fomod) &&
+		a.FomodFiles.Equal(b.FomodFiles) && slices.Equal(a.FomodOrder, b.FomodOrder) &&
+		a.FromCollection == b.FromCollection && samePin(a.SubstitutedFor, b.SubstitutedFor) && a.Todo.Equal(b.Todo) &&
+		a.PendingInstall == b.PendingInstall && a.FileList.Equal(b.FileList) && a.Patches.Equal(b.Patches)
+}
+
+// samePin reports whether a and b record the same pin, nil only as nil.
+func samePin(a, b *domain.CollectionPin) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Version == b.Version && slices.Equal(a.FileIDs, b.FileIDs)
 }
 
 // docEditor collects the text edits that turn a profile document into the
@@ -585,6 +673,11 @@ type docEditor struct {
 	// inserts are pending insertions by offset, each ranked, so that keys
 	// added at one place come out in their canonical order.
 	inserts map[int][]rankedText
+	// removed are the reference keys this edit takes out line by line: a
+	// key inserted in the same edit is never placed after one of them
+	// (#634: a mod moving from `fomod:` to `fomod_files:` swaps the one
+	// block for the other).
+	removed map[string]bool
 }
 
 type rankedText struct {
@@ -979,6 +1072,9 @@ func refOf(c ModReferenceConfig) domain.ModReference {
 	return domain.ModReference{
 		SourceID: c.SourceID, ModID: c.ModID, Version: c.Version,
 		FileIDs: c.FileIDs, Locked: c.Locked, Disabled: c.Disabled, Category: c.Category,
+		ModType: c.ModType, Fomod: c.Fomod, FomodFiles: c.FomodFiles.Clone(), FomodOrder: slices.Clone(c.FomodOrder),
+		FromCollection: c.FromCollection, SubstitutedFor: c.SubstitutedFor.Clone(), Todo: c.Todo.Clone(),
+		PendingInstall: c.PendingInstall, FileList: c.FileList.Clone(), Patches: c.Patches.Clone(),
 	}
 }
 
@@ -1091,7 +1187,7 @@ func (e *docEditor) editItem(item modItem, have, want ModReferenceConfig) (strin
 				continue
 			}
 			zero = len(want.FileIDs) == 0
-			wantText, err = e.fileIDsText(want.FileIDs, !flow, item.keyCol)
+			wantText, err = e.listText("file_ids", want.FileIDs, !flow, item.keyCol)
 		case "locked":
 			if have.Locked == want.Locked {
 				continue
@@ -1104,12 +1200,104 @@ func (e *docEditor) editItem(item modItem, have, want ModReferenceConfig) (strin
 			}
 			zero = !want.Disabled
 			wantText = "true"
+		case "from_collection":
+			if have.FromCollection == want.FromCollection {
+				continue
+			}
+			zero = !want.FromCollection
+			wantText = "true"
+		case "substituted_for":
+			if samePin(have.SubstitutedFor, want.SubstitutedFor) {
+				continue
+			}
+			if flow {
+				return "", errors.New("substituted_for: a flow reference cannot hold the pin block")
+			}
+			zero = want.SubstitutedFor == nil
+			if !zero {
+				wantText, err = e.blockText(ModReferenceConfig{SubstitutedFor: want.SubstitutedFor}, "substituted_for", item.keyCol)
+			}
+		case "todo":
+			if have.Todo.Equal(want.Todo) {
+				continue
+			}
+			if flow {
+				return "", errors.New("todo: a flow reference cannot hold the to-do block")
+			}
+			zero = want.Todo == nil
+			if !zero {
+				wantText, err = e.blockText(ModReferenceConfig{Todo: want.Todo}, "todo", item.keyCol)
+			}
+		case "pending_install":
+			if have.PendingInstall == want.PendingInstall {
+				continue
+			}
+			zero = !want.PendingInstall
+			wantText = "true"
 		case "category":
 			if have.Category == want.Category {
 				continue
 			}
 			zero = want.Category == ""
 			wantText, err = scalarText(want.Category)
+		case "mod_type":
+			if have.ModType == want.ModType {
+				continue
+			}
+			zero = want.ModType == ""
+			wantText, err = scalarText(want.ModType)
+		case "fomod":
+			if have.Fomod.Equal(want.Fomod) {
+				continue
+			}
+			if flow {
+				// A flow reference cannot hold the nested block: the save
+				// falls back to a whole write.
+				return "", errors.New("fomod: a flow reference cannot hold the choices block")
+			}
+			zero = want.Fomod.IsZero()
+			if !zero {
+				wantText, err = e.blockText(ModReferenceConfig{Fomod: want.Fomod}, "fomod", item.keyCol)
+			}
+		case "fomod_order":
+			if slices.Equal(have.FomodOrder, want.FomodOrder) {
+				continue
+			}
+			zero = len(want.FomodOrder) == 0
+			wantText, err = e.listText("fomod_order", want.FomodOrder, !flow, item.keyCol)
+		case "fomod_files":
+			if have.FomodFiles.Equal(want.FomodFiles) {
+				continue
+			}
+			if flow {
+				return "", errors.New("fomod_files: a flow reference cannot hold the choices block")
+			}
+			zero = want.FomodFiles.IsZero()
+			if !zero {
+				wantText, err = e.blockText(ModReferenceConfig{FomodFiles: want.FomodFiles}, "fomod_files", item.keyCol)
+			}
+		case "file_list":
+			if have.FileList.Equal(want.FileList) {
+				continue
+			}
+			if flow {
+				return "", errors.New("file_list: a flow reference cannot hold the list block")
+			}
+			zero = want.FileList.IsZero()
+			if !zero {
+				wantText, err = e.blockText(ModReferenceConfig{FileList: want.FileList}, "file_list", item.keyCol)
+			}
+		case "patches":
+			if have.Patches.Equal(want.Patches) {
+				continue
+			}
+			if flow {
+				return "", errors.New("patches: a flow reference cannot hold the patches block")
+			}
+			zero = want.Patches.IsZero()
+			if !zero {
+				wantText, err = e.blockText(ModReferenceConfig{Patches: want.Patches}, "patches", item.keyCol)
+			}
 		}
 		if err != nil {
 			return "", err
@@ -1124,7 +1312,7 @@ func (e *docEditor) editItem(item modItem, have, want ModReferenceConfig) (strin
 // fileIDsText is file_ids' whole entry, `file_ids: [...]`, or - in a block
 // reference - the key followed by one `- id` line each, as a whole write
 // writes it.
-func (e *docEditor) fileIDsText(ids []string, block bool, keyCol int) (string, error) {
+func (e *docEditor) listText(key string, ids []string, block bool, keyCol int) (string, error) {
 	texts := make([]string, len(ids))
 	for i, id := range ids {
 		text, err := scalarText(id)
@@ -1134,23 +1322,60 @@ func (e *docEditor) fileIDsText(ids []string, block bool, keyCol int) (string, e
 		texts[i] = text
 	}
 	if !block || len(ids) == 0 {
-		return "file_ids: [" + strings.Join(texts, ", ") + "]", nil
+		return key + ": [" + strings.Join(texts, ", ") + "]", nil
 	}
 	var b strings.Builder
-	b.WriteString("file_ids:")
+	b.WriteString(key + ":")
 	for _, text := range texts {
 		b.WriteString(e.br + strings.Repeat(" ", keyCol+2) + "- " + text)
 	}
 	return b.String(), nil
 }
 
-// setItemKey gives the reference's key the text wantText (for file_ids,
-// the whole entry), or removes it when zero.
+// isBlockRefKey reports a reference key whose value is a nested block,
+// written whole by blockText: fomod (#614), fomod_files (#634), file_list
+// and patches (#610).
+func isBlockRefKey(key string) bool {
+	return key == "fomod" || key == "fomod_files" || key == "file_list" || key == "patches" || key == "substituted_for" || key == "todo"
+}
+
+// blockText is a nested-block entry (fomod, #614; fomod_files, #634) as a
+// whole write writes it - `<key>:` and its nested block, indented exactly
+// as yaml.Marshal indents it inside a reference of the mods list - with
+// every line after the first moved to sit under a reference whose keys
+// start at keyCol, the lines joined by the document's own break. ref holds
+// only the entry's value.
+func (e *docEditor) blockText(ref ModReferenceConfig, key string, keyCol int) (string, error) {
+	out, err := yaml.Marshal([]ModReferenceConfig{ref})
+	if err != nil {
+		return "", err
+	}
+	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	start := slices.Index(lines, "  "+key+":")
+	if start < 0 {
+		return "", errors.New("the choices block could not be formatted")
+	}
+	lines = lines[start:]
+	for i, line := range lines {
+		rest, ok := strings.CutPrefix(line, "  ")
+		if !ok {
+			return "", fmt.Errorf("unexpected choices text %q", line)
+		}
+		if i > 0 {
+			rest = strings.Repeat(" ", keyCol) + rest
+		}
+		lines[i] = rest
+	}
+	return strings.Join(lines, e.br), nil
+}
+
+// setItemKey gives the reference's key the text wantText (for file_ids and
+// fomod, the whole entry), or removes it when zero.
 func (e *docEditor) setItemKey(item modItem, rank int, key, wantText string, zero, flow bool) error {
 	m := item.node
 	k, v, i := mappingEntry(m, key)
 	entryText := key + ": " + wantText
-	if key == "file_ids" {
+	if key == "file_ids" || key == "fomod_order" || isBlockRefKey(key) {
 		entryText = wantText
 	}
 	if i < 0 {
@@ -1169,8 +1394,8 @@ func (e *docEditor) setItemKey(item modItem, rank int, key, wantText string, zer
 		if flow || i == 0 {
 			// A key a line cannot be taken from: its value becomes the one
 			// that reads as absent.
-			zeroText := map[string]string{"version": `""`, "file_ids": "file_ids: []", "locked": "false", "disabled": "false", "category": `""`}[key]
-			if key == "file_ids" {
+			zeroText := map[string]string{"version": `""`, "file_ids": "file_ids: []", "locked": "false", "disabled": "false", "category": `""`, "mod_type": `""`, "fomod": "fomod: {}", "fomod_files": "fomod_files: {}", "fomod_order": "fomod_order: []"}[key]
+			if key == "file_ids" || key == "fomod_order" || isBlockRefKey(key) {
 				return e.replaceEntry(k, v, zeroText)
 			}
 			if isEmptyScalar(v) || v.Kind != yaml.ScalarNode {
@@ -1196,13 +1421,17 @@ func (e *docEditor) setItemKey(item modItem, rank int, key, wantText string, zer
 			start -= breakLenBefore(e.data, start)
 		}
 		e.edits = append(e.edits, textEdit{offset: start, length: end - start})
+		if e.removed == nil {
+			e.removed = map[string]bool{}
+		}
+		e.removed[key] = true
 		return nil
 	}
 
-	if key != "file_ids" && v.Kind == yaml.ScalarNode && !isEmptyScalar(v) {
+	if key != "file_ids" && key != "fomod_order" && !isBlockRefKey(key) && v.Kind == yaml.ScalarNode && !isEmptyScalar(v) {
 		return e.replaceScalar(v, wantText)
 	}
-	if key == "file_ids" && flow {
+	if (key == "file_ids" || key == "fomod_order") && flow {
 		entryText = strings.ReplaceAll(entryText, e.br, " ")
 	}
 	return e.replaceEntry(k, v, entryText)
@@ -1338,6 +1567,9 @@ func (e *docEditor) insertItemKey(item modItem, rank int, entryText string, flow
 	}
 	anchorLine := -1
 	for r := rank - 1; r >= 0 && anchorLine < 0; r-- {
+		if e.removed[refKeys[r]] {
+			continue
+		}
 		if k, v, i := mappingEntry(m, refKeys[r]); i >= 0 {
 			last, err := e.lastLineOf(k, v)
 			if err != nil {

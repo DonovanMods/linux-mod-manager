@@ -46,7 +46,12 @@ type ModListing struct {
 	domain.InstalledMod
 	Locked        bool   `json:"locked"`
 	LockedVersion string `json:"locked_version,omitempty"`
-	ConvertPaks   *bool  `json:"convert_paks,omitempty"`
+	// LockedByCollection reports that the lock is the profile's
+	// collection's (#667): the ref is from_collection. Such a mod is left
+	// out of bulk update checks, and unlocking it makes it the user's - the
+	// collection no longer manages its version. omitzero.
+	LockedByCollection bool  `json:"locked_by_collection,omitzero"`
+	ConvertPaks        *bool `json:"convert_paks,omitempty"`
 	// EffectiveCategory is the category the mod is grouped under (#592):
 	// the user's category on the profile ref when set, else the source's
 	// category name (InstalledMod.CategoryName), else empty - which a
@@ -123,6 +128,7 @@ func (s *Service) ListMods(ctx context.Context, game *domain.Game, profileName s
 		if ref, ok := lockedByKey[domain.ModKey(mod.SourceID, mod.ID)]; ok {
 			row.Locked = true
 			row.LockedVersion = ref.Version
+			row.LockedByCollection = ref.FromCollection
 		}
 		if game.DeployMode == domain.DeployCompile && s.ModHasPakMergeSource(game, &mod) {
 			v := mod.ConvertPaks
@@ -199,7 +205,12 @@ func (s *Service) ListProfiles(ctx context.Context, gameID string) (*ProfileList
 	}
 	listing := &ProfileListing{GameID: gameID}
 	for _, p := range profiles {
-		listing.Profiles = append(listing.Profiles, ProfileSummary{Name: p.Name, ModCount: len(p.Mods), IsDefault: p.IsDefault})
+		summary := profileSummaryOf(p)
+		if c := p.Collection; c != nil && c.Origin != nil && c.Origin.SourceID != "" && c.Origin.Slug != "" && c.Origin.Revision > 0 {
+			origin := *c.Origin
+			summary.Collection = &origin
+		}
+		listing.Profiles = append(listing.Profiles, summary)
 	}
 	// #441: a profile is known by its file name. A hand-copied file whose
 	// `name:` still names another profile is read - and written - as the
@@ -250,6 +261,7 @@ func (s *Service) ExportProfile(ctx context.Context, gameID, profileName string)
 	if err != nil {
 		return nil, err
 	}
+	profile.Collection = withoutImportURL(profile.Collection)
 	return config.ExportProfileValue(profile), nil
 }
 
@@ -331,6 +343,24 @@ type ProfileSummary struct {
 	// each profile.
 	ModCount  int  `json:"mod_count"`
 	IsDefault bool `json:"is_default"`
+	// Collection is the source collection the profile was imported from
+	// (#608), when it was: a profile with one can be filled from downloaded
+	// archives (PlanProfileFill). Absent for every other profile.
+	Collection *domain.CollectionOrigin `json:"collection,omitempty"`
+	// CollectionOrigin is where the profile's collection updates from
+	// (#613): "url" (the address it was imported from) or "source" (a
+	// source's collection, NexusMods'), so a frontend offers "Update
+	// collection" for it. Absent for a profile that has none.
+	CollectionOrigin CollectionInput `json:"collection_origin,omitempty"`
+}
+
+// profileSummaryOf is p's ProfileSummary row.
+func profileSummaryOf(p *domain.Profile) ProfileSummary {
+	row := ProfileSummary{Name: p.Name, ModCount: len(p.Mods), IsDefault: p.IsDefault}
+	if origin, err := updateOrigin(p); err == nil {
+		row.CollectionOrigin = origin.input
+	}
+	return row
 }
 
 // GameStatus is everything `lmm status --game <id>` renders for one game.
@@ -376,16 +406,37 @@ type GameStatus struct {
 	// readout can say "30 installed (30 tracked from Steam)" instead of
 	// implying lmm deployed thirty mods it never touched. omitzero: a game
 	// with no such mods emits no key at all.
-	ExternalCount      int        `json:"external_count,omitzero"`
-	LastDeploy         *time.Time `json:"last_deploy,omitempty"`
-	ConversionFailures int        `json:"conversion_failures"`
-	ConvertPaks        *bool      `json:"convert_paks,omitzero"`
+	ExternalCount int `json:"external_count,omitzero"`
+	// ManagedElsewhereCount is how many of InstalledModCount are managed
+	// by another program (#684), counted apart from ExternalCount's Steam
+	// items. omitzero.
+	ManagedElsewhereCount int        `json:"managed_elsewhere_count,omitzero"`
+	LastDeploy            *time.Time `json:"last_deploy,omitempty"`
+	ConversionFailures    int        `json:"conversion_failures"`
+	ConvertPaks           *bool      `json:"convert_paks,omitzero"`
 	// ModPathError is GameListEntry.ModPathError, for the same game (#427).
 	ModPathError string `json:"mod_path_error,omitempty"`
 	// Launch is how the game would launch for its active profile, or why
 	// it cannot (#501) - what the web UI's Play button reads. omitzero: a
 	// Service with no Launcher registered (SetLauncher) says nothing.
 	Launch LaunchInfo `json:"launch,omitzero"`
+	// SuggestedAdapter is the adapter lmm's game catalog would set this
+	// game up with, when the game has no `adapter:` key and uses the
+	// identity (#606, Service.SuggestedAdapter) - what the web UI's game
+	// page offers to switch to. omitempty: a game with nothing to suggest
+	// emits no key.
+	SuggestedAdapter string `json:"suggested_adapter,omitempty"`
+	// SuggestedAdapterWarning is what taking SuggestedAdapter means for the
+	// mods already installed (Service.AdapterSwitchWarning): they keep the
+	// layout they were installed with. The game page shows it and asks for
+	// confirmation before switching. omitempty: absent when there is no
+	// suggestion or no installed mod.
+	SuggestedAdapterWarning string `json:"suggested_adapter_warning,omitempty"`
+	// ProfileDrift is what `lmm profile apply` would change in the active
+	// profile, counted by reason (#641, Service.ProfileDrift) - what the
+	// web UI's Profile card offers Apply on. omitempty: absent when the
+	// installs match the profile, or no profile is active.
+	ProfileDrift *ProfileDrift `json:"profile_drift,omitempty"`
 }
 
 // Status summarizes every configured game, ordered by ID (ListGames').
@@ -482,6 +533,17 @@ func (s *Service) GameStatus(ctx context.Context, game *domain.Game) (*GameStatu
 		ResolvedCachePath:   s.GetGameCachePath(game),
 		Profiles:            make([]ProfileSummary, len(profiles)),
 		ModPathError:        modPathErr,
+		SuggestedAdapter:    s.SuggestedAdapter(game),
+	}
+	if status.SuggestedAdapter != "" {
+		// A courtesy, not part of the answer: a count the database cannot
+		// give costs the warning, never the status the page needs (#606).
+		warning, err := s.AdapterSwitchWarning(ctx, game, status.SuggestedAdapter)
+		if err != nil {
+			s.logger().Warn("could not count the game's installed mods for the adapter-switch warning", "game", game.ID, "err", err)
+			warning = ""
+		}
+		status.SuggestedAdapterWarning = warning
 	}
 	if game.LinkMethodExplicit {
 		status.LinkMethodSource = "game"
@@ -491,7 +553,7 @@ func (s *Service) GameStatus(ctx context.Context, game *domain.Game) (*GameStatu
 		status.ConvertPaks = &v
 	}
 	for i, p := range profiles {
-		status.Profiles[i] = ProfileSummary{Name: p.Name, ModCount: len(p.Mods), IsDefault: p.IsDefault}
+		status.Profiles[i] = profileSummaryOf(p)
 	}
 
 	active, err := pm.GetDefault(ctx, game.ID)
@@ -514,10 +576,11 @@ func (s *Service) GameStatus(ctx context.Context, game *domain.Game) (*GameStatu
 		status.LinkMethodSource = "profile"
 	}
 
-	mods, _ := s.GetInstalledMods(ctx, game.ID, active.Name)
+	mods, modsErr := s.GetInstalledMods(ctx, game.ID, active.Name)
 	status.ActiveProfile = active.Name
 	status.InstalledModCount = len(mods)
 	status.ExternalCount = countExternal(mods)
+	status.ManagedElsewhereCount = countManagedElsewhere(mods)
 	for _, m := range mods {
 		if m.Enabled {
 			status.EnabledModCount++
@@ -543,6 +606,16 @@ func (s *Service) GameStatus(ctx context.Context, game *domain.Game) (*GameStatu
 				}
 			}
 		}
+	}
+
+	// #641: what an apply would converge. Only from rows that were read:
+	// an unread set would count every listed mod as not installed.
+	if modsErr == nil {
+		drift, err := s.profileDrift(ctx, game, pm, active, profiles, mods, modPathErr == "")
+		if err != nil {
+			return nil, err
+		}
+		status.ProfileDrift = drift
 	}
 
 	s.stampLaunch(ctx, status, game, active.Name)

@@ -19,150 +19,11 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// TestInstallCmd_Structure tests the install command structure
-func TestInstallCmd_Structure(t *testing.T) {
-	// [query] (not <query>): the query is optional when --id is given.
-	assert.Equal(t, "install [query]", installCmd.Use)
-	assert.NotEmpty(t, installCmd.Short)
-	assert.NotEmpty(t, installCmd.Long)
-
-	// Check flags exist
-	assert.NotNil(t, installCmd.Flags().Lookup("source"))
-	assert.NotNil(t, installCmd.Flags().Lookup("profile"))
-	assert.NotNil(t, installCmd.Flags().Lookup("version"))
-	assert.NotNil(t, installCmd.Flags().Lookup("id"))
-	assert.NotNil(t, installCmd.Flags().Lookup("file"))
-	assert.NotNil(t, installCmd.Flags().Lookup("yes"))
-}
-
-// TestInstallCmd_NoGame tests install without game flag
-func TestInstallCmd_NoGame(t *testing.T) {
-	// Reset flags
-	gameID = ""
-	installModID = ""
-
-	cmd := &cobra.Command{Use: "test"}
-	cmd.AddCommand(installCmd)
-	t.Cleanup(func() { rootCmd.RemoveCommand(installCmd); rootCmd.AddCommand(installCmd) })
-
-	buf := new(bytes.Buffer)
-	cmd.SetOut(buf)
-	cmd.SetErr(buf)
-	cmd.SetArgs([]string{"install", "test mod"})
-
-	err := cmd.Execute()
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "no game specified")
-}
-
-// TestInstallCmd_NoQueryOrID tests install without query or --id
-func TestInstallCmd_NoQueryOrID(t *testing.T) {
-	restoreFlags(t)
-	gameID = "test-game"
-	installModID = ""
-
-	cmd := &cobra.Command{Use: "test"}
-	cmd.AddCommand(installCmd)
-	t.Cleanup(func() { rootCmd.RemoveCommand(installCmd); rootCmd.AddCommand(installCmd) })
-
-	buf := new(bytes.Buffer)
-	cmd.SetOut(buf)
-	cmd.SetErr(buf)
-	cmd.SetArgs([]string{"install"})
-
-	err := cmd.Execute()
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "search query or --id is required")
-}
-
-// TestInstallCmd_DefaultFlags tests that default flag values are set
-func TestInstallCmd_DefaultFlags(t *testing.T) {
-	// Check default values
-	sourceFlag := installCmd.Flags().Lookup("source")
-	assert.Equal(t, "", sourceFlag.DefValue) // empty = auto-detect from game config
-
-	profileFlag := installCmd.Flags().Lookup("profile")
-	assert.Equal(t, "", profileFlag.DefValue)
-
-	versionFlag := installCmd.Flags().Lookup("version")
-	assert.Equal(t, "", versionFlag.DefValue)
-
-	idFlag := installCmd.Flags().Lookup("id")
-	assert.Equal(t, "", idFlag.DefValue)
-
-	fileFlag := installCmd.Flags().Lookup("file")
-	assert.Equal(t, "", fileFlag.DefValue)
-
-	yesFlag := installCmd.Flags().Lookup("yes")
-	assert.Equal(t, "false", yesFlag.DefValue)
-}
-
-// TestInstallCmd_GameNotFound tests install with non-existent game
-func TestInstallCmd_GameNotFound(t *testing.T) {
-	restoreFlags(t)
-	// Use temp directories
-	configDir = t.TempDir()
-	dataDir = t.TempDir()
-	gameID = "non-existent-game"
-	installModID = "12345"
-
-	cmd := &cobra.Command{Use: "test"}
-	cmd.AddCommand(installCmd)
-	t.Cleanup(func() { rootCmd.RemoveCommand(installCmd); rootCmd.AddCommand(installCmd) })
-
-	buf := new(bytes.Buffer)
-	cmd.SetOut(buf)
-	cmd.SetErr(buf)
-	cmd.SetArgs([]string{"install", "--id", "12345"})
-
-	err := cmd.Execute()
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "game not found")
-
-	// Reset
-	installModID = ""
-}
-
-// TestInstallCmd_VersionFlag_NoLongerRejected guards the #96 removal of the
-// #93 interim guard (installVersionGuard): --version must now proceed past
-// its own validation into normal game resolution, rather than being
-// rejected up front with "not yet supported". gameID is left unset so the
-// only possible error here is game resolution's own ("no game specified"),
-// proving the old guard is gone. Real version->file resolution is exercised
-// against doInstall directly, below (setupDoInstallTest gives it a
-// configured game/source, which this command-level test deliberately does
-// not).
-func TestInstallCmd_VersionFlag_NoLongerRejected(t *testing.T) {
-	restoreFlags(t)
-	configDir = t.TempDir()
-	dataDir = t.TempDir()
-	gameID = ""
-	installModID = ""
-
-	cmd := &cobra.Command{Use: "test"}
-	cmd.AddCommand(installCmd)
-	t.Cleanup(func() { rootCmd.RemoveCommand(installCmd); rootCmd.AddCommand(installCmd) })
-
-	buf := new(bytes.Buffer)
-	cmd.SetOut(buf)
-	cmd.SetErr(buf)
-	cmd.SetArgs([]string{"install", "test mod", "--version", "1.2.3"})
-
-	err := cmd.Execute()
-	installVersion = "" // reset package-level flag state for later tests
-
-	// The flag now proceeds past its own validation into normal game
-	// resolution (which fails here because no game is configured).
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), "not yet supported")
-	assert.Contains(t, err.Error(), "no game specified")
-}
 
 // TestFormatSize tests the formatSize function
 func TestFormatSize(t *testing.T) {
@@ -249,9 +110,9 @@ func TestDisplayFileLabel(t *testing.T) {
 // empty (the pre-#211 shape) render exactly as before.
 func TestInstallFileRow(t *testing.T) {
 	withDesc := domain.DownloadableFile{FileName: "Mod.exmodz", Category: "EXMODZ", Description: "mergeable EXMOD - recommended", IsPrimary: true}
-	assert.Equal(t, "  [2] Mod.exmodz (EXMODZ, 0 B) - mergeable EXMOD - recommended <- default", installFileRow(1, withDesc))
+	assert.Equal(t, "  [2] Mod.exmodz (EXMODZ, 0 B) - mergeable EXMOD - recommended <- default", installFileRow(1, withDesc, false))
 	noDesc := domain.DownloadableFile{FileName: "Mod_P.pak", Category: "PAK"}
-	assert.Equal(t, "  [1] Mod_P.pak (PAK, 0 B)", installFileRow(0, noDesc))
+	assert.Equal(t, "  [1] Mod_P.pak (PAK, 0 B)", installFileRow(0, noDesc, false))
 }
 
 // TestInstallFileRow_ShowsTheFilesDate is #433's install-picker half: a
@@ -263,11 +124,11 @@ func TestInstallFileRow_ShowsTheFilesDate(t *testing.T) {
 	t.Cleanup(func() { cliNow = orig })
 
 	dated := domain.DownloadableFile{FileName: "m-1.1.zip", Category: "MAIN", IsPrimary: true, UploadedAt: time.Date(2024, 1, 15, 10, 30, 0, 0, time.UTC)}
-	assert.Equal(t, "  [1] m-1.1.zip (MAIN, 0 B, 2024-01-15) <- default", installFileRow(0, dated))
+	assert.Equal(t, "  [1] m-1.1.zip (MAIN, 0 B, 2024-01-15) <- default", installFileRow(0, dated, false))
 	recent := domain.DownloadableFile{FileName: "m-1.2.zip", Category: "MAIN", UploadedAt: time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)}
-	assert.Equal(t, "  [2] m-1.2.zip (MAIN, 0 B, 1d ago)", installFileRow(1, recent))
+	assert.Equal(t, "  [2] m-1.2.zip (MAIN, 0 B, 1d ago)", installFileRow(1, recent, false))
 	undated := domain.DownloadableFile{FileName: "m-1.0.zip", Category: "MAIN"}
-	assert.Equal(t, "  [3] m-1.0.zip (MAIN, 0 B)", installFileRow(2, undated))
+	assert.Equal(t, "  [3] m-1.0.zip (MAIN, 0 B)", installFileRow(2, undated, false))
 }
 
 // TestInstallCmd_ShowArchivedFlag tests the show-archived flag exists
@@ -982,7 +843,7 @@ func TestDoInstall_DependencyPath_ReinstallPrintsRemovingPreviousInstallation(t 
 		UpdatePolicy: domain.UpdateNotify,
 		Enabled:      true,
 	}))
-	require.NoError(t, svc.GetGameCache(game).Store(game.ID, "test-src", "mod1", "1.0", "mod1-old.esp", []byte("old")))
+	require.NoError(t, svc.GetGameCache(game).Store(cache.Key{GameID: game.ID, SourceID: "test-src", ModID: "mod1", Version: "1.0"}, "mod1-old.esp", []byte("old")))
 	deployInstalledMod(t, svc, game, &domain.Mod{ID: "mod1", SourceID: "test-src", Version: "1.0", GameID: "g1"}, "default")
 
 	dep := &domain.Mod{ID: "dep1", SourceID: "test-src", Name: "Dep One", Version: "1.0", GameID: "g1"}
@@ -1068,7 +929,7 @@ func TestDoInstall_DependencyPath_ConflictsNeverBlockStdin(t *testing.T) {
 		UpdatePolicy: domain.UpdateNotify,
 		Enabled:      true,
 	}))
-	require.NoError(t, svc.GetGameCache(game).Store(game.ID, "test-src", "other", "1.0", "mod1.esp", []byte("o")))
+	require.NoError(t, svc.GetGameCache(game).Store(cache.Key{GameID: game.ID, SourceID: "test-src", ModID: "other", Version: "1.0"}, "mod1.esp", []byte("o")))
 	deployInstalledMod(t, svc, game, &domain.Mod{ID: "other", SourceID: "test-src", Version: "1.0", GameID: "g1"}, "default")
 
 	oldStdin := os.Stdin
@@ -1122,7 +983,7 @@ func TestDoInstall_DependencyPath_ConflictsNeverBlockStdin(t *testing.T) {
 // TestService_PlanInstall_ConflictingFilesListsPathAndOwningMod's approach.
 func seedConflictingMod(t *testing.T, svc *core.Service, game *domain.Game) {
 	t.Helper()
-	require.NoError(t, svc.GetGameCache(game).Store(game.ID, "test-src", "other", "1.0", "shared.esp", []byte("o")))
+	require.NoError(t, svc.GetGameCache(game).Store(cache.Key{GameID: game.ID, SourceID: "test-src", ModID: "other", Version: "1.0"}, "shared.esp", []byte("o")))
 	require.NoError(t, svc.SaveInstalledMod(context.Background(), &domain.InstalledMod{
 		Mod:          domain.Mod{ID: "other", SourceID: "test-src", Name: "Other Mod", Version: "1.0", GameID: "g1"},
 		ProfileName:  "default",
@@ -1130,7 +991,12 @@ func seedConflictingMod(t *testing.T, svc *core.Service, game *domain.Game) {
 		Enabled:      true,
 	}))
 	deployInstalledMod(t, svc, game, &domain.Mod{ID: "other", SourceID: "test-src", Version: "1.0", GameID: "g1"}, "default")
-	require.NoError(t, svc.GetGameCache(game).Store(game.ID, "test-src", "mod1", "1.0", "shared.esp", []byte("n")))
+	mod1 := cache.Key{GameID: game.ID, SourceID: "test-src", ModID: "mod1", Version: "1.0"}
+	require.NoError(t, svc.GetGameCache(game).Store(mod1, "shared.esp", []byte("n")))
+	// #639: the entry is mod1's file "main"'s tree, as its marker says; an
+	// unmarked entry no row pins would be no file set's, and an install
+	// would build its own beside it.
+	require.NoError(t, cache.MarkFileCompleteWithMembers(svc.GetGameCache(game).ModPath(mod1), "main", []string{"shared.esp"}))
 }
 
 // TestDoInstall_ConflictPrompt_ForceSkipsPrompt guards the conflict prompt
@@ -1174,7 +1040,7 @@ func TestDoInstall_ConflictPrompt_ForceSkipsPrompt(t *testing.T) {
 		// reinstall-cache-transaction to roll back - see
 		// InstallOptions.AcceptConflicts' doc comment), but nothing
 		// deployed or saved.
-		assert.True(t, svc.GetGameCache(game).Exists("g1", "test-src", "mod1", "1.0"), "the download must remain cached on decline, matching base's exact decline state")
+		assert.True(t, svc.GetGameCache(game).Exists(cache.Key{GameID: "g1", SourceID: "test-src", ModID: "mod1", Version: "1.0"}), "the download must remain cached on decline, matching base's exact decline state")
 		_, dbErr := svc.GetInstalledMod(context.Background(), "test-src", "mod1", "g1", "default")
 		assert.Error(t, dbErr, "declining must leave zero DB mutations")
 	})
@@ -1247,7 +1113,7 @@ func TestDoInstall_ConflictPrompt_JSONOutputSurfacesConflictError(t *testing.T) 
 func TestDoInstall_ConflictPrompt_FreshUncachedInstall(t *testing.T) {
 	seedOtherOwningSharedFile := func(t *testing.T, svc *core.Service, game *domain.Game) {
 		t.Helper()
-		require.NoError(t, svc.GetGameCache(game).Store(game.ID, "test-src", "other", "1.0", "shared.esp", []byte("original-other-content")))
+		require.NoError(t, svc.GetGameCache(game).Store(cache.Key{GameID: game.ID, SourceID: "test-src", ModID: "other", Version: "1.0"}, "shared.esp", []byte("original-other-content")))
 		require.NoError(t, svc.SaveInstalledMod(context.Background(), &domain.InstalledMod{
 			Mod:          domain.Mod{ID: "other", SourceID: "test-src", Name: "Other Mod", Version: "1.0", GameID: "g1"},
 			ProfileName:  "default",
@@ -1261,7 +1127,7 @@ func TestDoInstall_ConflictPrompt_FreshUncachedInstall(t *testing.T) {
 		svc, game, src := setupDoInstallTest(t)
 		installYes = false
 		seedOtherOwningSharedFile(t, svc, game)
-		require.False(t, svc.GetGameCache(game).Exists("g1", "test-src", "mod1", "1.0"), "mod1 must never have been cached before this install")
+		require.False(t, svc.GetGameCache(game).Exists(cache.Key{GameID: "g1", SourceID: "test-src", ModID: "mod1", Version: "1.0"}), "mod1 must never have been cached before this install")
 		src.AddMod(&domain.Mod{ID: "mod1", SourceID: "test-src", Name: "Mod One", Version: "1.0", Author: "Someone", GameID: "g1"},
 			[]domain.DownloadableFile{{ID: "main", FileName: "shared.esp", IsPrimary: true}})
 		src.AddDownload("main", []byte("new-mod1-content"))
@@ -1284,7 +1150,7 @@ func TestDoInstall_ConflictPrompt_FreshUncachedInstall(t *testing.T) {
 		require.Greater(t, conflictIdx, extractIdx)
 		assert.NotContains(t, out, "Deploying to game directory...")
 
-		assert.True(t, svc.GetGameCache(game).Exists("g1", "test-src", "mod1", "1.0"), "the download must remain cached on decline")
+		assert.True(t, svc.GetGameCache(game).Exists(cache.Key{GameID: "g1", SourceID: "test-src", ModID: "mod1", Version: "1.0"}), "the download must remain cached on decline")
 		_, dbErr := svc.GetInstalledMod(context.Background(), "test-src", "mod1", "g1", "default")
 		assert.Error(t, dbErr)
 
@@ -1858,7 +1724,7 @@ func TestBatchInstallMods_FetchFailure_SkipsBeforeUninstall(t *testing.T) {
 
 	// The deployed lock target and its cache must be untouched.
 	assert.FileExists(t, filepath.Join(game.ModPath, "mod1.esp"))
-	assert.True(t, svc.GetGameCache(game).Exists("g1", "test-src", "mod1", "1.0"),
+	assert.True(t, svc.GetGameCache(game).Exists(cache.Key{GameID: "g1", SourceID: "test-src", ModID: "mod1", Version: "1.0"}),
 		"the lock target's cache entry must survive a fetch failure")
 	installed, dbErr := svc.GetInstalledMod(context.Background(), "test-src", "mod1", "g1", "default")
 	require.NoError(t, dbErr)

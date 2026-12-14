@@ -76,10 +76,14 @@ var allowedRawVersionReads = map[string]map[string]versionAllowance{
 		"version": {1, "lockedNote's fallback, reached only past its own `installed_mod?.external` early return - a locked EXTERNAL row says the bare word 'locked', because its lock target IS the content id."},
 	},
 	"components/setupupdates.js": {
-		"version": {1, "core.AutoUpdateFailure.Version (#586): the lmm RELEASE an automatic update failed to install (\"2.4.0\"), never a mod's version, so no external content id can reach it."},
+		"version": {4, "core.AutoUpdateFailure.Version (#586): the lmm RELEASE an automatic update failed to install (\"2.4.0\"); and core.LmmBinary.Version, three reads (#649): the version an lmm BINARY reports - the one lmm-serve.service runs (row and warning) and this server's own (\"2.3.0 (dev: ...)\"). None is a mod's version, so no external content id can reach them."},
+	},
+	"components/schemabanner.js": {
+		"version": {1, "core.SchemaUpgradedError.Version (#648): the database's SCHEMA version a newer lmm migrated it to (an integer like 29), never a mod's version, so no external content id can reach it."},
 	},
 	"components/cards.js": {
-		"new_version": {1, "The Updates card's Skip (#542) sends the row's own new_version to POST .../skip-update as the version to skip - a wire value, never rendered; the row's own detail line goes through displayUpdateTarget."},
+		"version":     {3, "core.ProfileDrift.Version (#686): the Profile card's COUNT of mods at another version than the profile names, never a version - the names beside it are mod names. The other two are a listed-not-installed row's Install (#687): the version the profile lists, sent as the install PICK in POST /api/v1/plans/install's apply options - a wire value, never rendered; the row's own line goes through findingSubject."},
+		"new_version": {2, "The Updates card's Skip (#542) sends the row's own new_version to POST .../skip-update as the version to skip, and its Skip all (#667) sends each row's to POST /api/v1/updates/skip-all - wire values, never rendered; the row's own detail line goes through displayUpdateTarget."},
 	},
 	"components/modpanel.js": {
 		"version": {3, "One is the CATALOG panel's meta line, whose catalogMod is a domain.Mod - a document with no External field at all, for a mod that is not installed (Workshop search is not Tier 1). The other two are ManagedBySteam's LABELLED 'Steam content id' line: the one place the design asks for the manifest."},
@@ -87,6 +91,13 @@ var allowedRawVersionReads = map[string]map[string]versionAllowance{
 	"components/fullmodpage.js": {
 		"version":     {3, "Two are a dependency's domain.ModReference (no External field, and a dependency is never an adopted Workshop item); one compares against the SOURCE's own version list to mark the installed row, and renders nothing."},
 		"new_version": {1, "The versions table's update target. That table renders only when the source answers GetModFiles, which the Workshop source does not (source.ErrNotSupported), so it never has an external mod in it."},
+	},
+	"components/plan_collection_update.js": {
+		"version":     {2, "core.CollectionUpdatePlan.Version (#613): the collection's own publish number (an int the author bumps, or a NexusMods revision), never a mod's version. An entry's own version goes through displayVersion."},
+		"new_version": {2, "One is core.CollectionUpdatePlan.NewVersion, the collection's publish number. One hands an entry's new_version to displayVersion WITH core's new_display_version stamp (set for a Workshop item), so no content id is shown."},
+	},
+	"components/plan_profile_import.js": {
+		"version": {2, "core.CollectionImport.Version (#621): the collection's own publish number (an int the author bumps), never a mod's version, so no external content id can reach it."},
 	},
 	"components/plan_deploy.js": {
 		"version": {2, "core.DeployPlanMod.Ref.Version, rendered only under `mod.class !== \"external\"` - the external row's own detail line says what lmm will not do with it instead."},
@@ -107,7 +118,10 @@ var allowedRawVersionReads = map[string]map[string]versionAllowance{
 		"version": {4, "core.ProfileApplyPlan's three buckets, no longer a gap. ToDisable and ToEnable are safe outright: pass 1's `if im.External { plan.ExternalUnchanged++; continue }` classifies an INSTALLED row (internal/core/profile_apply.go), and that is one read. ToInstall's two both sit past installVersion's own `if (entry.external) return displayVersion(entry.ref)` early return - pass 2 builds the external entry from a tracking row and PlanProfileApply stamps that ref's external/updated_at right there (P1a review F5), so the shared helper answers for it - and TestE2E_Workshop_ProfileApplyPlanShowsTheTrackedItemAsTracked drives that branch in a real browser, so the claim is executed rather than merely written down (P1a re-review N4). The fourth is `replaces.version`, an installed row this apply converges away from, which pass 2 never sets on an external entry."},
 	},
 	"components/plan_install.js": {
-		"version": {8, "Source-side file and version lists on core.InstallPlan (versionUploadedAt matches a file to its version for the picker's date, issue 433). PlanInstall refuses a mod already tracked from Steam as its FIRST statement (issue 269's install-exclusivity gate), so an external mod never reaches this renderer."},
+		"version": {12, "Source-side file and version lists on core.InstallPlan (versionUploadedAt matches a file to its version for the picker's date, issue 433; filesFor, mainVersions, pickOptions and fileVersionHint place and label another version's secondary file or separate component, issue 662). PlanInstall refuses a mod already tracked from Steam as its FIRST statement (issue 269's install-exclusivity gate), so an external mod never reaches this renderer."},
+	},
+	"components/planstoredfiles.js": {
+		"version": {4, "core.StoredFilesHeal and core.CuratorMixedFiles (issue 662): the versions of a mod's SOURCE files in a plan's heals and curator notes. Only a fetched mod's file listing produces them - an external (Steam) mod is never resolved against its source by apply, switch or import, so no content id can reach them."},
 	},
 	"components/plan_import_archive.js": {
 		"version": {1, "The mod an archive import creates. Adopt is the only producer of an external row, and it takes no archive."},

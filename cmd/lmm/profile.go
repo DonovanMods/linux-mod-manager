@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
@@ -83,7 +84,10 @@ var profileDuplicateCmd = &cobra.Command{
 	Long: `Duplicate a profile as a new one.
 
 The copy is faithful: load order, versions, locks, disabled marks, link
-method, hooks and config overrides all carry over. The new profile is not
+method, hooks and config overrides all carry over. A profile that is an lmm
+collection becomes a new collection: the copy gets its own collection id on
+its first export and starts again at version 1, keeping the title, author,
+description, instructions and the original curator's credit. The new profile is not
 made the active profile, and nothing is downloaded. Its mods are recorded as
 installed but are deployed to the game directory only when you switch to it
 ('lmm profile switch'). Duplicating onto a name another profile already uses
@@ -97,7 +101,7 @@ Examples:
 
 var profileSwitchCmd = &cobra.Command{
 	Use:   "switch <name>",
-	Short: "Switch to a different profile",
+	Short: "Make another profile the active one and deploy its mods",
 	Long: `Switch to a different profile, deploying its mods to the game directory.
 
 This will undeploy mods from the current profile and deploy mods from the new profile.
@@ -112,27 +116,108 @@ Examples:
 
 var profileExportCmd = &cobra.Command{
 	Use:   "export <name>",
-	Short: "Export a profile",
-	Long: `Export a profile to a portable YAML file.
+	Short: "Export a profile as a shareable collection",
+	Long: `Export a profile as an lmm collection: a portable, shareable document
+(format version 1, see docs/collection-format.md).
 
-The exported file can be shared with others or used as a backup.
+Without -o the document is written to stdout as YAML, so it can be
+redirected to a file, diffed or kept in git. -o <file> writes a compressed
+.lmmc container instead; add --plain to write the YAML to the file.
+
+The document lists the profile's mods (with their names, so a recipient
+without the source still sees what each is), its hooks and config
+overrides, and the game by a portable identity (its Steam app id and its
+ids on each source) beside this machine's game id. Your link method and
+the default flag stay on this machine.
+
+A collection has a stable id: the first export of a profile records one in
+the profile, and every later export keeps it. --title, --author,
+--description and --instructions add the words a recipient sees before
+importing, and --collection-version numbers each version you publish. What
+these flags set is saved in the profile, so the next export reuses it and
+you only pass what changes; the version is never raised for you.
+
+A collection points at each mod on its source; it never carries a
+source's files. Files of your own - a patch, a config pack - can travel
+inside the .lmmc: import them into the profile as a mod first ('lmm
+import <archive>'), then name that mod with --bundle (as source:id, its
+id, or its name; repeatable). A mod from NexusMods, CurseForge or any
+other source is refused. A mod a collection already bundled is carried
+again whether or not you name it. Bundled files need the .lmmc container,
+so --bundle needs -o and refuses --plain. So do binary patches a
+collection installed the profile's mods with: the .lmmc carries them, a
+plain YAML document only names them.
+
+--json prints the profile document of #309 instead, unchanged.
 
 Examples:
-  lmm profile export survival --game skyrim-se > survival.yaml`,
+  lmm profile export survival --game skyrim-se > survival.yaml
+  lmm profile export survival --game skyrim-se -o survival.lmmc
+  lmm profile export survival --game skyrim-se -o survival.yaml --plain
+  lmm profile export survival --game skyrim-se -o survival.lmmc --author me --collection-version 2
+  lmm profile export survival --game skyrim-se -o survival.lmmc --bundle "My Patch"`,
 	Args: cobra.ExactArgs(1),
 	RunE: runProfileExport,
 }
 
 var profileImportCmd = &cobra.Command{
-	Use:   "import [file]",
-	Short: "Import a profile",
-	Long: `Import a profile from a YAML file, or from a Steam Workshop collection.
+	Use:   "import [file|https-url]",
+	Short: "Import a profile or a collection as a new profile",
+	Long: `Import a profile from a file or an https address - an lmm collection
+(.lmmc, or its YAML document) or an older profile export - or from a Steam
+Workshop or NexusMods collection.
 
 Missing mods are downloaded and installed automatically, after a
 confirmation prompt; pass -y/--yes to skip the prompt and answer yes. Use
 --no-install to skip that entirely and just save the profile, installing
 nothing. Use --force to overwrite an existing profile with the same name
 instead of failing.
+
+An lmm collection (what 'lmm profile export' writes) is matched to one of
+your games by its Steam app id, then by its source ids; when none or
+several match, choose with --game. The plan shows the collection's
+description and instructions, its hooks, its config overrides, the items
+lmm cannot fetch (to get by hand), and mods from sources you do not have.
+A collection that needs features this version of lmm does not have is
+refused, with nothing written. --as names the imported profile.
+
+An https address is downloaded (at most 64 MiB for a .lmmc, 4 MiB for a
+YAML document; a redirect to plain http is refused) and imported the same
+way, with one difference: hooks are never imported from an address, even
+with --with-hooks; the plan lists them and the result counts them. The
+address is recorded in the profile file as its collection origin, without
+any user:password part; everywhere else, lmm shows it without its query
+string. An older profile export from an address imports into --game, else
+the game its game_id names, and unlike one from a file it takes --as.
+
+Whatever the file's format, two things are held back until you ask, and
+both are listed before anything is written. Hooks are scripts lmm would
+run, so they are imported only with --with-hooks. Config overrides are
+imported when they are text config files (.ini, .cfg, .conf, .txt, .json,
+.xml, .toml, .yaml, .yml, .properties, .config, .ltx, .lsx, .cvars,
+.ron), except loader configurations that can make the game load a DLL
+(doorstop_config.ini, enblocal.ini); those and any other file type are
+skipped unless you pass --allow-any-overrides. The result says what was
+held back.
+
+A .lmmc may carry its author's own files (bundled items: a patch, a
+config pack), which install like any mod and are kept with the
+collection, so lmm verify --fix can rebuild them. The plan lists each
+with its file count and size. One that holds code (a DLL or other
+executable, a system script, or a loader configuration) is skipped
+unless you pass --allow-any-overrides. A plain YAML document cannot
+carry files, so a bundled item in one is refused.
+
+A collection may also record, per mod file, an exact file list (only the
+listed files are installed, each checked against its md5) and binary
+patches (BSDIFF40, carried in a .lmmc's patches/ or in a NexusMods
+collection's own archive, with its bundled files). A patch is applied
+only to the file it was made against, by its CRC32: any other file
+refuses the import, with nothing written, where Vortex would install the
+file unpatched. A collection that patches code (a DLL or other
+executable, a system script, or a loader configuration) is refused
+unless you pass --allow-any-overrides. The plan lists every file list and
+patch.
 
 --workshop-collection takes a Steam Workshop collection id or the URL of
 its page, and imports the collection AS a profile: a collection is a mod
@@ -148,11 +233,28 @@ whichever profile is active. So switching to a collection profile deploys
 nothing, and the profile is a record of what the collection contains
 rather than a set you turn on and off.
 
+The game directory holds the active profile's mods, so an import into a
+profile that is not the active one records its mods - downloading what
+the cache lacks - and deploys nothing. --switch then switches to the
+imported profile once the import finishes, as 'lmm profile switch' does:
+the active profile's deployed mods are taken down and the imported
+profile is deployed and made active. A collection with items left to
+finish switches too, with a warning naming them. A switch that fails
+never undoes the import; the import stands, and the switch's error is
+reported beside it. --no-switch never switches. With neither, an
+interactive run shows what the switch would do and asks "Switch to
+<profile> now? [Y/n]" after the import; a run that is not interactive
+(stdin is not a terminal, -y, or --json) does not switch.
+
 Examples:
   lmm profile import survival.yaml --game skyrim-se
   lmm profile import survival.yaml --game skyrim-se --yes
   lmm profile import survival.yaml --game skyrim-se --no-install
   lmm profile import survival.yaml --game skyrim-se --force
+  lmm profile import survival.lmmc
+  lmm profile import survival.lmmc --yes --switch
+  lmm profile import survival.lmmc --game skyrim-se --with-hooks --as survival-2
+  lmm profile import https://example.com/survival.lmmc --as survival
   lmm profile import --workshop-collection 2500900001 --game space-engineers-2
   lmm profile import --workshop-collection https://steamcommunity.com/sharedfiles/filedetails/?id=2500900001 --as ships`,
 	Args: cobra.MaximumNArgs(1),
@@ -161,11 +263,15 @@ Examples:
 
 var profileSyncCmd = &cobra.Command{
 	Use:   "sync [name]",
-	Short: "Sync profile to match installed mods",
+	Short: "Update the profile to match the installed mods (the opposite of apply)",
 	Long: `Update the profile YAML to match currently installed/enabled mods in the database.
+'lmm profile apply' goes the other way: it makes the game match the profile.
 
-Enabled mods the profile does not list are added, and entries for mods not
-installed under the profile at all are removed. An entry for a mod that is
+It rewrites the whole profile: enabled mods the profile does not list are
+added, and every entry for a mod not installed under the profile at all
+is removed, including the ones 'lmm profile import' saved for 'lmm profile
+apply' to install. To remove one such entry alone, use 'lmm profile
+remove-entry'. An entry for a mod that is
 installed but switched off is always kept, with its load-order position and
 pinned version: on the active profile a warning says when the database and
 the file disagree about it.
@@ -174,10 +280,33 @@ Use this if the profile got out of sync, or to migrate from pre-profile installs
 If no name is given, uses the current/default profile. Prompts for
 confirmation before making any changes; pass -y/--yes to skip the prompt.
 
+With --collection, the sync updates a collection profile from its origin
+instead: a profile imported from an https address fetches it again and
+updates when the document is the same collection (its id) at a newer
+version; one imported from a NexusMods collection updates to its newest
+revision. The plan lists the mods the new version adds, the ones whose pin
+it moves (a mod the collection brought in follows it, locked or not), the
+ones it no longer lists, and conflicts: mods you changed yourself (locked,
+unlocked, updated, rolled back, updated from a file, re-answered the
+installer of, reinstalled at another version or with other answers, set to
+update automatically, or re-linked) that it changes. A mod the new version drops is kept, as your own, unless
+you name it with --remove (or pass --remove-obsolete); a conflict keeps
+your version unless you name it with --override (or pass
+--override-conflicts). The plugin list, file load orders and config
+overrides follow the same rule: what you changed since the collection last
+applied them stays yours, and where you both changed something the plan
+names the conflict and its --override key (plugin:NAME, plugins:order,
+plugins:rules, load_order:ID, override:PATH). The new version passes the same checks an import
+does: features this lmm lacks refuse the update, its hooks are listed and
+never applied, and overrides that are not text config files are held back
+without --allow-any-overrides. --dry-run --json prints the plan.
+
 Examples:
   lmm profile sync --game skyrim-se
   lmm profile sync survival --game skyrim-se
-  lmm profile sync survival --game skyrim-se --yes`,
+  lmm profile sync survival --game skyrim-se --yes
+  lmm profile sync survival --game skyrim-se --collection --dry-run
+  lmm profile sync survival --game skyrim-se --collection --remove-obsolete --override 3863`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runProfileSync,
 }
@@ -212,8 +341,10 @@ Examples:
 
 var profileApplyCmd = &cobra.Command{
 	Use:   "apply [name]",
-	Short: "Apply profile to system",
-	Long: `Make the system match the profile by installing/enabling/disabling mods.
+	Short: "Make the game match the profile: install, reinstall, enable and disable mods",
+	Long: `Make the game match the profile by installing, reinstalling, enabling and
+disabling mods. 'lmm profile sync' goes the other way: it updates the profile
+to match what is installed.
 
 Use this after manually editing a profile YAML to apply those changes.
 If no name is given, uses the current/default profile. Prompts for
@@ -233,19 +364,30 @@ Examples:
 }
 
 var (
-	profileImportForce      bool
-	profileImportNoInstall  bool
-	profileImportYes        bool
-	profileImportCollection string
-	profileImportAs         string
-	profileApplyYes         bool
-	profileApplyDryRun      bool
-	profileSwitchYes        bool
-	profileSwitchDryRun     bool
-	profileSyncYes          bool
-	profileSyncDryRun       bool
-	profileReorderProfile   string
-	profileReorderInteract  bool
+	profileImportForce        bool
+	profileImportNoInstall    bool
+	profileImportYes          bool
+	profileImportCollection   string
+	profileImportNexus        string
+	profileImportWithOptional bool
+	profileImportGonePins     gonePinFlags
+	profileImportOptional     []string
+	profileImportAs           string
+	profileImportWithHooks    bool
+	profileImportAnyOverrides bool
+	profileImportSwitch       bool
+	profileImportNoSwitch     bool
+	profileExportOutput       string
+	profileExportPlain        bool
+	profileExportMeta         core.CollectionExportOptions
+	profileApplyYes           bool
+	profileApplyDryRun        bool
+	profileSwitchYes          bool
+	profileSwitchDryRun       bool
+	profileSyncYes            bool
+	profileSyncDryRun         bool
+	profileReorderProfile     string
+	profileReorderInteract    bool
 )
 
 func init() {
@@ -268,11 +410,38 @@ func init() {
 	// Import flags
 	profileImportCmd.Flags().StringVar(&profileImportCollection, "workshop-collection", "",
 		"import a Steam Workshop collection (its id, or the URL of its page) instead of a file")
+	profileImportCmd.Flags().StringVar(&profileImportNexus, "nexus-collection", "",
+		"import a NexusMods collection (its slug, slug@revision, or the URL of its page) instead of a file")
+	profileImportCmd.Flags().BoolVar(&profileImportWithOptional, "with-optional", false,
+		"with --nexus-collection, install the collection's optional mods too (they are left out by default)")
+	profileImportGonePins.register(profileImportCmd, "with --nexus-collection, ")
+	profileImportCmd.Flags().StringSliceVar(&profileImportOptional, "optional", nil,
+		"with --nexus-collection, install this optional item (its id as the plan lists it, mod-id:file-id; repeatable)")
 	profileImportCmd.Flags().StringVar(&profileImportAs, "as", "",
-		"name the imported profile (--workshop-collection only; a file names its own profile)")
+		"name the imported profile (a collection, --workshop-collection or --nexus-collection; an older profile export names its own)")
+	profileImportCmd.Flags().BoolVar(&profileImportWithHooks, "with-hooks", false,
+		"import the hooks the file carries (they are scripts lmm runs; listed in the plan)")
+	profileImportCmd.Flags().BoolVar(&profileImportAnyOverrides, "allow-any-overrides", false,
+		"import overrides that are not text config files, bundled files that hold code, and patches to code, too (listed in the plan; without it the first two are skipped and a collection patching code is refused)")
+
+	// Export flags
+	profileExportCmd.Flags().StringVarP(&profileExportOutput, "output", "o", "", "write the collection to this file (a compressed .lmmc unless --plain)")
+	profileExportCmd.Flags().BoolVar(&profileExportPlain, "plain", false, "with -o, write the YAML document instead of a .lmmc container")
+	profileExportCmd.Flags().StringVar(&profileExportMeta.Title, "title", "", "the collection's display name")
+	profileExportCmd.Flags().StringVar(&profileExportMeta.Author, "author", "", "the collection's author")
+	profileExportCmd.Flags().StringVar(&profileExportMeta.Description, "description", "", "a description shown to the recipient")
+	profileExportCmd.Flags().StringVar(&profileExportMeta.InstallInstructions, "instructions", "", "install instructions shown to the recipient")
+	profileExportCmd.Flags().IntVar(&profileExportMeta.Version, "collection-version", 0, "this publish's version number (default: the profile's, else 1)")
+	profileExportCmd.Flags().StringArrayVar(&profileExportMeta.Bundle, "bundle", nil,
+		"carry this mod's files in the .lmmc as your own (repeatable; a mod imported from a file, named as source:id, its id or its name)")
 	profileImportCmd.Flags().BoolVar(&profileImportForce, "force", false, "overwrite existing profile")
 	profileImportCmd.Flags().BoolVar(&profileImportNoInstall, "no-install", false, "skip installing missing mods")
 	profileImportCmd.Flags().BoolVarP(&profileImportYes, "yes", "y", false, "auto-confirm downloading/installing missing mods")
+	profileImportCmd.Flags().BoolVar(&profileImportSwitch, "switch", false,
+		"switch to the imported profile once the import finishes, deploying it (the active profile's mods are taken down)")
+	profileImportCmd.Flags().BoolVar(&profileImportNoSwitch, "no-switch", false,
+		"never switch to the imported profile, and do not ask")
+	addFomodFlags(profileImportCmd)
 
 	// Sync flags
 	profileSyncCmd.Flags().BoolVarP(&profileSyncYes, "yes", "y", false, "auto-confirm the sync")
@@ -363,7 +532,7 @@ func doProfileCreate(ctx context.Context, service *core.Service, game *domain.Ga
 
 	// Ruling 15: the ProfileResult document - the profile as created.
 	if jsonOutput {
-		return emitJSON(&core.ProfileResult{Profile: *profile})
+		return emitJSON(core.NewProfileResult(*profile))
 	}
 
 	fmt.Printf("✓ Created profile: %s\n", profile.Name)
@@ -401,7 +570,7 @@ func doProfileDelete(ctx context.Context, service *core.Service, game *domain.Ga
 	// Ruling 15: the ProfileResult document - the profile as it stood
 	// immediately before the delete (see core.ProfileResult).
 	if jsonOutput {
-		return emitJSON(&core.ProfileResult{Profile: deleted})
+		return emitJSON(core.NewProfileResult(deleted))
 	}
 
 	fmt.Printf("✓ Deleted profile: %s\n", name)
@@ -467,6 +636,43 @@ func runProfileSwitch(cmd *cobra.Command, args []string) error {
 // The prompt deliberately stays here rather than in core: core never blocks
 // on user input.
 func doProfileSwitch(ctx context.Context, service *core.Service, game *domain.Game, targetName string) error {
+	return runSwitch(ctx, service, game, targetName, switchRun{yes: profileSwitchYes, dryRun: profileSwitchDryRun, prompt: "\nProceed? [Y/n]: "})
+}
+
+// switchRun is how runSwitch runs: `lmm profile switch`'s --yes and
+// --dry-run, and the question it asks before applying - "Proceed?", or an
+// import's offer to switch to the profile it imported (#666).
+//
+// offer marks an import's offer to switch to the profile it imported
+// (#666): it asks before every switch, a plan with no mod changes and a
+// flag-only plan included, which `lmm profile switch` applies on its own
+// confirmation of the target.
+type switchRun struct {
+	yes, dryRun, offer bool
+	prompt             string
+}
+
+// confirmSwitch asks prompt unless run.yes, and returns ErrCancelled for
+// anything but yes (the default).
+func confirmSwitch(run switchRun, prompt string) error {
+	if run.yes {
+		return nil
+	}
+	if !jsonOutput {
+		fmt.Print(prompt)
+	}
+	input, err := readPromptLine()
+	if err != nil {
+		return err
+	}
+	if input != "" && input != "y" && input != "yes" {
+		return ErrCancelled
+	}
+	return nil
+}
+
+// runSwitch is doProfileSwitch, run as run says.
+func runSwitch(ctx context.Context, service *core.Service, game *domain.Game, targetName string, run switchRun) error {
 	plan, err := service.PlanProfileSwitch(ctx, game, targetName)
 	if err != nil {
 		return err
@@ -475,7 +681,7 @@ func doProfileSwitch(ctx context.Context, service *core.Service, game *domain.Ga
 	// Ruling 15: --dry-run --json is the Plan document, emitted before any
 	// preview - including the already-active and no-changes readouts, both
 	// of which the plan itself states (AlreadyActive/NoChanges).
-	if profileSwitchDryRun && jsonOutput {
+	if run.dryRun && jsonOutput {
 		return emitJSON(plan)
 	}
 
@@ -490,7 +696,7 @@ func doProfileSwitch(ctx context.Context, service *core.Service, game *domain.Ga
 	}
 
 	if !jsonOutput {
-		if profileSwitchDryRun {
+		if run.dryRun {
 			fmt.Printf("Switch plan for profile %q (dry run)\n\n", targetName)
 		} else {
 			fmt.Printf("Switching to profile: %s\n\n", targetName)
@@ -500,10 +706,11 @@ func doProfileSwitch(ctx context.Context, service *core.Service, game *domain.Ga
 		for _, w := range plan.Warnings {
 			fmt.Fprintf(os.Stderr, "Warning: %s\n", w)
 		}
+		printIncomplete(plan.Unresolved) // #660
 	}
 
 	if plan.FlagOnly {
-		return applyFlagOnlySwitch(ctx, service, game, plan)
+		return applyFlagOnlySwitch(ctx, service, game, plan, run)
 	}
 
 	// progress prints every diagnostic and per-mod status line at its exact
@@ -521,54 +728,30 @@ func doProfileSwitch(ctx context.Context, service *core.Service, game *domain.Ga
 	// nothing to disable, enable or install, so plan.NoChanges is true - and
 	// that branch used to pass core a nil sink, throwing away the one event
 	// core does emit on that path (#345, N3).
-	progress := func(e core.Event) {
-		p, ok := lineOf(e)
-		if !ok {
-			return
-		}
-		switch p.Phase {
-		case core.SwitchDisableNote:
-			if verbose {
-				fmt.Printf("  %s\n", p.Detail)
-			}
-		case core.SwitchDisabled:
-			fmt.Printf("  ✓ Disabled: %s\n", p.ModName)
-		case core.SwitchEnableNote:
-			if verbose {
-				fmt.Printf("  %s\n", p.Detail)
-			}
-		case core.SwitchEnabled:
-			fmt.Printf("  ✓ Enabled: %s\n", p.ModName)
-		case core.SwitchInstalling:
-			fmt.Println("\nInstalling missing mods...")
-		case core.SwitchInstallingMod:
-			fmt.Printf("  Installing %s:%s...\n", p.SourceID, p.ModID)
-		case core.SwitchInstallError:
-			fmt.Printf("    Error: %s\n", p.Detail)
-		case core.SwitchDownloading:
-			printProgressLine("\r    Downloading: %.1f%%", p.Percent)
-		case core.SwitchDownloadFailed:
-			fmt.Println()
-			fmt.Printf("    Error: %s\n", p.Detail)
-		case core.SwitchDownloadDone:
-			fmt.Println()
-		case core.SwitchInstalled:
-			fmt.Printf("    ✓ Installed: %s\n", p.ModName)
-		case core.DeployExternalSkipped:
-			// #269/#345 N3: design §2's advisory - "N Steam Workshop items
-			// stay active regardless of profile". Unconditional, not
-			// --verbose-gated: it explains a fact about the switch the user
-			// cannot see any other way.
-			fmt.Printf("  %s\n", p.Detail)
-		}
-	}
+	progress := switchProgress
 
 	if plan.NoChanges {
+		// #631 review: a file the switch keeps as the user changed it is
+		// listed here too, as in every other plan.
+		if !jsonOutput {
+			printOverrideChanges(plan.Overrides)
+		}
 		// No mod changes, just switch the default - ApplyProfileSwitch's
 		// three loops are all empty, so this is exactly a SetDefault call.
 		// A dry run must not make even that one write.
-		if profileSwitchDryRun {
+		if run.dryRun {
 			return nil
+		}
+		// #666 review: an import's offer asks even here - the switch still
+		// makes another profile the active one.
+		if run.offer {
+			if !jsonOutput {
+				fmt.Printf("%s lists the same mods as %s: switching deploys and takes down nothing, and makes %s the active profile.\n",
+					targetName, plan.From, targetName)
+			}
+			if err := confirmSwitch(run, run.prompt); err != nil {
+				return err
+			}
 		}
 		result, err := service.ApplyProfileSwitch(ctx, game, plan, quietSink(progress))
 		if err != nil {
@@ -576,6 +759,11 @@ func doProfileSwitch(ctx context.Context, service *core.Service, game *domain.Ga
 		}
 		if jsonOutput {
 			return emitJSON(result)
+		}
+		// #631: a file the user changed, which the switch's override
+		// convergence left in place, is said even here.
+		for _, w := range result.Warnings {
+			fmt.Fprintf(os.Stderr, "Warning: %s\n", w)
 		}
 		fmt.Printf("✓ Switched to profile: %s\n", targetName)
 		return nil
@@ -601,32 +789,28 @@ func doProfileSwitch(ctx context.Context, service *core.Service, game *domain.Ga
 		if len(plan.ToInstall) > 0 {
 			fmt.Printf("Will install %d mod(s):\n", len(plan.ToInstall))
 			for _, ref := range plan.ToInstall {
-				fmt.Printf("  ↓ %s\n", planRefLine(ref))
+				fmt.Printf("  ↓ %s%s\n", planRefLine(ref), reinstallNote(plan.ReinstallReasons[domain.ModKey(ref.SourceID, ref.ModID)]))
 			}
 		}
+		printOverrideChanges(plan.Overrides)
+		printHandOffs("", plan.Handoffs)            // #638
+		printStoredFiles("", plan.Heals, nil)       // #662
+		printReplacedFiles("", plan.ReplacedFiles)  // #683
+		printCachePrunePreview("", plan.CachePrune) // #678
 	}
 
 	// A dry run stops here: it has shown the plan and must change nothing.
-	if profileSwitchDryRun {
+	if run.dryRun {
 		return nil
 	}
 
-	// Confirm unless --yes
-	if !profileSwitchYes {
-		if !jsonOutput {
-			fmt.Print("\nProceed? [Y/n]: ")
-		}
-		input, err := readPromptLine()
-		if err != nil {
-			return err
-		}
-		if input != "" && input != "y" && input != "yes" {
-			// #382: exit 2, like every other declined confirmation - this
-			// used to print "Cancelled." and exit 0, so `lmm profile switch
-			// p && echo switched` printed "switched" over a switch that
-			// never happened. Execute prints the notice.
-			return ErrCancelled
-		}
+	// Confirm unless --yes. #382: a decline is ErrCancelled, exit 2, like
+	// every other declined confirmation - this used to print "Cancelled."
+	// and exit 0, so `lmm profile switch p && echo switched` printed
+	// "switched" over a switch that never happened. Execute prints the
+	// notice.
+	if err := confirmSwitch(run, run.prompt); err != nil {
+		return err
 	}
 
 	result, err := service.ApplyProfileSwitch(ctx, game, plan, quietSink(progress))
@@ -679,6 +863,7 @@ func doProfileSwitch(ctx context.Context, service *core.Service, game *domain.Ga
 		fmt.Fprintf(os.Stderr, "Warning: %s\n", w)
 	}
 
+	printCachePruned("", result.CachePruned) // #678
 	fmt.Printf("\n✓ Switched to profile: %s\n", targetName)
 	return nil
 }
@@ -688,21 +873,21 @@ func doProfileSwitch(ctx context.Context, service *core.Service, game *domain.Ga
 // warning, already printed, so it confirms, marks the target and reports
 // the result's warning - that nothing was deployed or removed, and what to
 // run next.
-func applyFlagOnlySwitch(ctx context.Context, service *core.Service, game *domain.Game, plan *core.SwitchPlan) error {
-	if profileSwitchDryRun {
+func applyFlagOnlySwitch(ctx context.Context, service *core.Service, game *domain.Game, plan *core.SwitchPlan, run switchRun) error {
+	if run.dryRun {
 		return nil
 	}
-	if !profileSwitchYes {
+	prompt := fmt.Sprintf("Mark %s as the active profile? [Y/n]: ", plan.To)
+	if run.offer {
+		// #666 review: an import's offer says what this switch is - it
+		// only marks the profile active - and asks its own question.
 		if !jsonOutput {
-			fmt.Printf("Mark %s as the active profile? [Y/n]: ", plan.To)
+			fmt.Printf("Switching to %s only marks it as the active profile: nothing is deployed or taken down.\n", plan.To)
 		}
-		input, err := readPromptLine()
-		if err != nil {
-			return err
-		}
-		if input != "" && input != "y" && input != "yes" {
-			return ErrCancelled
-		}
+		prompt = run.prompt
+	}
+	if err := confirmSwitch(run, prompt); err != nil {
+		return err
 	}
 	result, err := service.ApplyProfileSwitch(ctx, game, plan, nil)
 	if err != nil {
@@ -718,17 +903,66 @@ func applyFlagOnlySwitch(ctx context.Context, service *core.Service, game *domai
 	return nil
 }
 
+// switchProgress prints a profile switch's events at their exact point of
+// occurrence (doProfileSwitch's, and an import's switch, #666). Nothing
+// prints Notes afterwards: each has its event here already.
+func switchProgress(e core.Event) {
+	p, ok := lineOf(e)
+	if !ok {
+		return
+	}
+	switch p.Phase {
+	case core.SwitchDisableNote:
+		if verbose {
+			fmt.Printf("  %s\n", p.Detail)
+		}
+	case core.SwitchDisabled:
+		fmt.Printf("  ✓ Disabled: %s\n", p.ModName)
+	case core.SwitchEnableNote:
+		if verbose {
+			fmt.Printf("  %s\n", p.Detail)
+		}
+	case core.SwitchEnabled:
+		fmt.Printf("  ✓ Enabled: %s\n", p.ModName)
+	case core.SwitchInstalling:
+		fmt.Println("\nInstalling missing mods...")
+	case core.SwitchInstallingMod:
+		fmt.Printf("  Installing %s:%s...\n", p.SourceID, p.ModID)
+	case core.SwitchInstallError:
+		fmt.Printf("    Error: %s\n", p.Detail)
+	case core.SwitchDownloading:
+		printProgressLine("\r    Downloading: %.1f%%", p.Percent)
+	case core.SwitchDownloadFailed:
+		fmt.Println()
+		fmt.Printf("    Error: %s\n", p.Detail)
+	case core.SwitchDownloadDone:
+		fmt.Println()
+	case core.SwitchInstalled:
+		fmt.Printf("    ✓ Installed: %s\n", p.ModName)
+	case core.DeployExternalSkipped:
+		// #269/#345 N3: design §2's advisory - "N Steam Workshop items
+		// stay active regardless of profile". Unconditional, not
+		// --verbose-gated: it explains a fact about the switch the user
+		// cannot see any other way.
+		fmt.Printf("  %s\n", p.Detail)
+	}
+}
+
 func runProfileExport(cmd *cobra.Command, args []string) error {
 	return withGameService(cmd, func(ctx context.Context, service *core.Service, game *domain.Game) error {
 		return doProfileExport(ctx, service, game, args[0])
 	})
 }
 
-// doProfileExport honours --json (#309) with the exported profile's JSON
-// form (core.Service.ExportProfile); the plain path is unchanged - it still
-// writes the YAML document ProfileManager.Export produces.
+// doProfileExport writes the profile as a version-1 collection (#621):
+// YAML on stdout, or with -o a .lmmc container (or YAML with --plain).
+// --json keeps #309's document (core.Service.ExportProfile), unchanged.
+// The export's notes go to stderr, so stdout carries exactly one document.
 func doProfileExport(ctx context.Context, service *core.Service, game *domain.Game, name string) error {
 	if jsonOutput {
+		if profileExportOutput != "" || profileExportPlain || exportMetaSet(profileExportMeta) {
+			return fmt.Errorf("--json prints the profile document; it cannot be combined with -o, --plain, --bundle or the collection metadata flags")
+		}
 		exported, err := service.ExportProfile(ctx, game.ID, name)
 		if err != nil {
 			return fmt.Errorf("exporting profile: %w", err)
@@ -736,15 +970,43 @@ func doProfileExport(ctx context.Context, service *core.Service, game *domain.Ga
 		return emitJSON(exported)
 	}
 
-	pm := getProfileManager(service)
-
-	data, err := pm.Export(ctx, game.ID, name)
+	// #623: bundled files travel only in a container.
+	if len(profileExportMeta.Bundle) > 0 && (profileExportOutput == "" || profileExportPlain) {
+		return fmt.Errorf("--bundle carries files, which only a .lmmc container holds: export with -o <file>.lmmc (without --plain)")
+	}
+	export, err := service.ExportCollection(ctx, game.ID, name, profileExportMeta)
 	if err != nil {
 		return fmt.Errorf("exporting profile: %w", err)
 	}
-
-	fmt.Print(string(data))
+	for _, note := range export.Notes {
+		fmt.Fprintf(os.Stderr, "Note: %s\n", note)
+	}
+	if n := len(export.Bundled); n > 0 && (profileExportOutput == "" || profileExportPlain) {
+		fmt.Fprintf(os.Stderr, "Note: this profile's %d bundled item(s) (%s) travel only in a .lmmc container: this YAML document lists them, and an import of it refuses them. Export with -o <file>.lmmc to share them.\n",
+			n, strings.Join(export.Bundled, ", "))
+	}
+	if profileExportOutput == "" {
+		_, err := os.Stdout.Write(export.Document)
+		return err
+	}
+	data := export.Document
+	if !profileExportPlain {
+		if data, err = export.Container(); err != nil {
+			return fmt.Errorf("exporting profile: %w", err)
+		}
+	}
+	if err := os.WriteFile(profileExportOutput, data, 0o644); err != nil {
+		return fmt.Errorf("writing %s: %w", profileExportOutput, err)
+	}
+	fmt.Printf("✓ Exported %s to %s\n", name, profileExportOutput)
 	return nil
+}
+
+// exportMetaSet reports whether any collection metadata or --bundle flag
+// was given.
+func exportMetaSet(meta core.CollectionExportOptions) bool {
+	return meta.ID != "" || meta.Version != 0 || meta.Title != "" || meta.Author != "" ||
+		meta.Description != "" || meta.InstallInstructions != "" || len(meta.Bundle) > 0 || meta.NoRecord
 }
 
 // planRefLine renders one mod reference of a plan document - a core.
@@ -756,6 +1018,13 @@ func doProfileExport(ctx context.Context, service *core.Service, game *domain.Ga
 // updated_at so this line can say the revision date instead. A ref with
 // neither prints no version at all rather than a bare "v".
 func planRefLine(ref domain.ModReference) string {
+	// #607: a stated mod type changes where the mod deploys, so a plan
+	// says so.
+	if ref.ModType != "" {
+		t := ref.ModType
+		ref.ModType = ""
+		return planRefLine(ref) + " (type " + t + ")"
+	}
 	workshop := ref.DisplayVersion != "" || ref.External
 	shown := displayModVersion(workshop, ref.Version, ref.UpdatedAt)
 	if ref.DisplayVersion != "" {
@@ -770,7 +1039,39 @@ func planRefLine(ref domain.ModReference) string {
 	return fmt.Sprintf("%s:%s v%s", ref.SourceID, ref.ModID, shown)
 }
 
+// reinstallNote is a plan line's suffix for a converge plan's reinstall
+// reason (#639): a mod reinstalled at the version it has, because the
+// profile pins another set of its files. Empty for no reason.
+func reinstallNote(reason string) string {
+	if reason == core.ReinstallFilesChanged {
+		return " (reinstall: files changed)"
+	}
+	return ""
+}
+
 func runProfileImport(cmd *cobra.Command, args []string) error {
+	if err := checkImportSwitchFlags(); err != nil {
+		return err
+	}
+	// #607: --nexus-collection is a third input, exclusive of the other
+	// two; --with-optional means something only for it.
+	if profileImportNexus != "" {
+		if len(args) > 0 || profileImportCollection != "" {
+			return fmt.Errorf("--nexus-collection imports a NexusMods collection; it cannot also take a file path or --workshop-collection")
+		}
+		return withGameService(cmd, func(ctx context.Context, service *core.Service, game *domain.Game) error {
+			return doNexusCollectionImport(ctx, service, game)
+		})
+	}
+	if profileImportWithOptional {
+		return fmt.Errorf("--with-optional opts a NexusMods collection's optional mods in; use it with --nexus-collection")
+	}
+	if used := profileImportGonePins.used(); len(used) > 0 {
+		return fmt.Errorf("%s decide a NexusMods collection's pinned files the source no longer offers; use them with --nexus-collection", strings.Join(used, ", "))
+	}
+	if len(profileImportOptional) > 0 {
+		return fmt.Errorf("--optional opts one of a NexusMods collection's optional mods in; use it with --nexus-collection")
+	}
 	// #269 W2: --workshop-collection is a second INPUT to the same flow,
 	// mutually exclusive with a file - a collection is not a document on
 	// disk, and taking both would leave lmm guessing which one the user
@@ -784,15 +1085,35 @@ func runProfileImport(cmd *cobra.Command, args []string) error {
 		})
 	}
 	if len(args) == 0 {
-		return fmt.Errorf("a profile file is required (or use --workshop-collection <id|url>)")
-	}
-	if profileImportAs != "" {
-		return fmt.Errorf("--as names a profile imported from a Steam Workshop collection; a profile FILE names its own profile")
+		return fmt.Errorf("a profile file or https address is required (or use --workshop-collection <id|url>, or --nexus-collection <ref>)")
 	}
 	filePath := args[0]
+	// #622: an https address is fetched by core, whatever the document's
+	// version: a collection or a version-0 export. Its hooks are never
+	// imported. The game is --game's when given, else the document's own.
+	if core.IsCollectionURL(filePath) {
+		explicitGame := gameID
+		return withService(cmd, func(ctx context.Context, service *core.Service) error {
+			return doCollectionURLImport(ctx, service, filePath, explicitGame)
+		})
+	}
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		return fmt.Errorf("reading file: %w", err)
+	}
+	// #621: a collection (a .lmmc container, or YAML with lmm_collection)
+	// takes the collection path; anything else is a version-0 export and
+	// keeps today's path exactly. The game is the one --game names, never
+	// the default: a collection names its own game, matched by portable
+	// identity.
+	if core.IsCollectionDocument(data) {
+		explicitGame := gameID
+		return withService(cmd, func(ctx context.Context, service *core.Service) error {
+			return doCollectionImport(ctx, service, data, explicitGame)
+		})
+	}
+	if profileImportAs != "" {
+		return fmt.Errorf("--as names a profile imported from a collection; an older profile export names its own profile")
 	}
 	return withGameService(cmd, func(ctx context.Context, service *core.Service, game *domain.Game) error {
 		return doProfileImport(ctx, service, game, data)
@@ -843,11 +1164,21 @@ func doProfileImportCollection(ctx context.Context, service *core.Service, game 
 		if plan.Exists {
 			fmt.Printf("\nA profile named %q already exists.\n", c.ProfileName)
 		}
+		printImportSwitchNotice(plan, game) // #666
 	}
 
+	switching := false
 	progress := func(e core.Event) {
 		p, ok := lineOf(e)
 		if !ok {
+			return
+		}
+		if switching {
+			switchProgress(e)
+			return
+		}
+		if importSwitchPhase(p) {
+			switching = true
 			return
 		}
 		if p.Phase == core.ImportSaved {
@@ -856,7 +1187,7 @@ func doProfileImportCollection(ctx context.Context, service *core.Service, game 
 	}
 
 	result, err := service.ApplyWorkshopCollectionImport(ctx, game, plan,
-		core.ProfileImportOptions{Force: profileImportForce}, quietSink(progress))
+		core.ProfileImportOptions{Force: profileImportForce, Switch: profileImportSwitch}, quietSink(progress))
 	if err != nil {
 		return err
 	}
@@ -864,19 +1195,41 @@ func doProfileImportCollection(ctx context.Context, service *core.Service, game 
 		// The collection AND the result: the counts alone say nothing about
 		// WHICH items need subscribing, and that per-item remedy is the
 		// only part of this flow a script can act on (#346, W2 Minor 6).
-		return emitJSON(&core.WorkshopCollectionImportResult{Collection: c, Result: result})
+		if err := emitJSON(&core.WorkshopCollectionImportResult{Collection: c, Result: result}); err != nil {
+			return err
+		}
+		return reportImportSwitch(result.Switch, nil)
 	}
 	for _, note := range result.Notes {
 		fmt.Printf("  %s\n", note)
 	}
 	// Deliberately NOT the file-import path's "switch ... to make it
 	// active": every ref in a collection profile is a game-global Workshop
-	// item, so a switch to it would deploy nothing and change nothing about
-	// what the game loads (W2 review, Important 5).
+	// item, so a switch to it deploys nothing of the collection's and
+	// changes nothing about what the game loads for it (W2 review,
+	// Important 5). It does take down what the active profile deployed
+	// (#666), which the switch's own plan shows before it is offered.
 	fmt.Printf("\nThe profile records the collection's list. "+
-		"Steam decides what the game loads for these items, so switching to %s deploys nothing.\n",
+		"Steam decides what the game loads for these items, so switching to %s deploys none of them.\n",
 		result.ProfileName)
-	return nil
+	return finishImportSwitch(ctx, service, game, result, true, nil)
+}
+
+// doNexusCollectionImport is `lmm profile import --nexus-collection <ref>`
+// (#607): core converts the collection into an lmm collection document and
+// plans it (PlanSourceCollectionImport); the preview, prompt and apply are
+// every collection import's (runImportPlan), whose collection preview adds
+// the source collection's own part.
+func doNexusCollectionImport(ctx context.Context, service *core.Service, game *domain.Game) error {
+	plan, err := service.PlanSourceCollectionImport(ctx, game, core.SourceCollectionImportRequest{
+		SourceID: "nexusmods", Ref: profileImportNexus, ProfileName: profileImportAs, WithOptional: profileImportWithOptional,
+		GonePins: profileImportGonePins.choices("nexusmods"),
+		Optional: profileImportOptional,
+	})
+	if err != nil {
+		return err
+	}
+	return runImportPlan(ctx, service, game, plan)
 }
 
 // doProfileImport owns preview-printing, the "Download and install mods?"
@@ -900,6 +1253,69 @@ func doProfileImport(ctx context.Context, service *core.Service, game *domain.Ga
 		// wrapping exactly.
 		return err
 	}
+	return runImportPlan(ctx, service, game, plan)
+}
+
+// doCollectionImport is `lmm profile import <file>` for an lmm collection
+// (#621): core.PlanCollectionImport matches the game (explicitGame when
+// --game named one) and plans; the preview, prompt and summary are the
+// ordinary import's (runImportPlan), with the collection's own part
+// printed first.
+func doCollectionImport(ctx context.Context, service *core.Service, data []byte, explicitGame string) error {
+	plan, err := service.PlanCollectionImport(ctx, core.CollectionImportRequest{
+		Data: data, Input: core.CollectionFromFile, GameID: explicitGame, ProfileName: profileImportAs,
+	})
+	if err != nil {
+		return err
+	}
+	game, err := service.GetGame(plan.Collection.GameID)
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, plan.Collection.GameID)
+	}
+	return runImportPlan(ctx, service, game, plan)
+}
+
+// doCollectionURLImport is `lmm profile import https://…` (#622):
+// core.PlanCollectionImportURL fetches the document and plans it as a
+// collection import (a version-0 export included), recording the address
+// as the profile's origin; the rest is every collection import's.
+func doCollectionURLImport(ctx context.Context, service *core.Service, link, explicitGame string) error {
+	plan, err := service.PlanCollectionImportURL(ctx, core.CollectionURLImportRequest{
+		URL: link, GameID: explicitGame, ProfileName: profileImportAs,
+	})
+	if err != nil {
+		return err
+	}
+	game, err := service.GetGame(plan.Collection.GameID)
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, plan.Collection.GameID)
+	}
+	return runImportPlan(ctx, service, game, plan)
+}
+
+// runImportPlan previews, confirms and applies an import plan - a
+// version-0 document's, or a collection's (plan.Collection set), which
+// adds its own preview, refuses on the feature gate before any prompt,
+// and applies through core.ApplyCollectionImport.
+func runImportPlan(ctx context.Context, service *core.Service, game *domain.Game, plan *core.ImportPlan) error {
+	collection := plan.Collection
+	if collection != nil && !jsonOutput {
+		printCollectionPlan(collection, game)
+	}
+	if collection != nil && len(collection.Unsupported) > 0 {
+		// The plan always renders; the apply refuses, writing nothing,
+		// and there is nothing to ask first: an unsupported feature. (A
+		// pinned file the source no longer offers no longer refuses,
+		// #660: it defaults to the current file, or is left to finish.)
+		_, err := service.ApplyCollectionImport(ctx, game, plan, core.ProfileImportOptions{}, nil)
+		return err
+	}
+
+	noInstall := profileImportNoInstall
+	// #607: an account the source serves no downloads to records every item
+	// that would need one; only a mod another profile already has (no
+	// download) is installed, and asked about.
+	manual := collection != nil && collection.Source != nil && collection.Source.ManualDownload
 
 	// Show summary - printed purely from the plan, matching the
 	// pre-extraction CLI's preview exactly. Not under --json: the document
@@ -911,48 +1327,75 @@ func doProfileImport(ctx context.Context, service *core.Service, game *domain.Ga
 		if len(plan.Installed) > 0 {
 			fmt.Printf("  ✓ %d already installed\n", len(plan.Installed))
 		}
-		if profileImportNoInstall {
+		if noInstall {
 			// #472: under --no-install every pending mod gets the same one
 			// accurate line - the document names it, nothing installs or
 			// deploys it - instead of a bucket that promised an install.
-			printNoInstallRefs(plan)
+			printNoInstallRefs(slices.Concat(plan.AlreadyCached, plan.NeedsRedownload, plan.Missing), "--no-install")
+		} else if manual {
+			toFetch, bundled := splitBundledRefs(slices.Concat(plan.NeedsRedownload, plan.Missing))
+			printNoInstallRefs(toFetch, "manual downloads")
+			// #610: the collection carries its bundled items, so they need
+			// no download on any account.
+			if len(bundled) > 0 {
+				fmt.Printf("  ↓ %d bundled in the collection, will be installed:\n", len(bundled))
+				for _, ref := range bundled {
+					fmt.Printf("    - %s\n", planRefLine(ref))
+				}
+			}
 		}
 		// #371: these are installed under ANOTHER profile - the bytes are
 		// here, but this profile still needs its own rows, so they are
 		// pending work, not "already installed".
-		if len(plan.AlreadyCached) > 0 && !profileImportNoInstall {
+		if len(plan.AlreadyCached) > 0 && !noInstall {
 			fmt.Printf("  + %d already downloaded, will be added to this profile:\n", len(plan.AlreadyCached))
 			for _, ref := range plan.AlreadyCached {
 				fmt.Printf("    - %s\n", planRefLine(ref))
 			}
 		}
-		if len(plan.NeedsRedownload) > 0 && !profileImportNoInstall {
+		if len(plan.NeedsRedownload) > 0 && !noInstall && !manual {
 			fmt.Printf("  ⚠ %d cache missing, need re-download:\n", len(plan.NeedsRedownload))
 			for _, ref := range plan.NeedsRedownload {
-				fmt.Printf("    - %s\n", planRefLine(ref))
+				fmt.Printf("    - %s%s\n", planRefLine(ref), reinstallNote(plan.ReinstallReasons[domain.ModKey(ref.SourceID, ref.ModID)]))
 			}
 		}
-		if len(plan.Missing) > 0 && !profileImportNoInstall {
+		if len(plan.Missing) > 0 && !noInstall && !manual {
 			fmt.Printf("  ↓ %d need to be downloaded:\n", len(plan.Missing))
 			for _, ref := range plan.Missing {
 				fmt.Printf("    - %s\n", planRefLine(ref))
 			}
 		}
-		if plan.RecordedOnly && !profileImportNoInstall && len(plan.AlreadyCached)+len(plan.NeedsRedownload)+len(plan.Missing) > 0 {
+		if !noInstall {
+			printStoredFiles("  ", plan.Heals, nil) // #662
+			if plan.HealsUnchecked > 0 {
+				fmt.Printf("  %d more mod(s) with several stored files were not looked up; any heal is said when the import reaches it.\n", plan.HealsUnchecked)
+			}
+		}
+		if plan.RecordedOnly && !noInstall && !profileImportSwitch && len(plan.AlreadyCached)+len(plan.NeedsRedownload)+len(plan.Missing) > 0 {
 			// #462: the game directory holds the active profile's mods.
 			fmt.Printf("\n%s is not the active profile of %s (%s is), so the import records these mods in it - downloading what the cache lacks - and deploys nothing; `lmm profile switch %s` deploys them.\n",
 				plan.Profile.Name, game.Name, plan.ActiveProfile, plan.Profile.Name)
 		}
+		printImportSwitchNotice(plan, game) // #666
+		printImportGates(plan)
 	}
 
 	// #371: AlreadyCached counts as pending too - it is installed, just not
 	// downloaded, and declining leaves the profile without those rows.
 	pendingCount := len(plan.AlreadyCached) + len(plan.NeedsRedownload) + len(plan.Missing)
+	if manual {
+		_, bundled := splitBundledRefs(slices.Concat(plan.NeedsRedownload, plan.Missing))
+		pendingCount = len(plan.AlreadyCached) + len(bundled)
+	}
 
 	declined := false
 
-	opts := core.ProfileImportOptions{Force: profileImportForce, NoInstall: profileImportNoInstall}
-	if pendingCount > 0 && !profileImportNoInstall {
+	opts := core.ProfileImportOptions{
+		Force: profileImportForce, NoInstall: profileImportNoInstall,
+		WithHooks: profileImportWithHooks, AllowAnyOverrides: profileImportAnyOverrides,
+		Switch: profileImportSwitch, // #666
+	}
+	if pendingCount > 0 && !noInstall {
 		if profileImportYes {
 			opts.Install = true
 		} else {
@@ -974,6 +1417,11 @@ func doProfileImport(ctx context.Context, service *core.Service, game *domain.Ga
 			if input != "" && input != "y" && input != "yes" {
 				declined = true
 				fmt.Printf("Skipped. %s\n", installLaterHint(plan.Profile.Name))
+				// #666: a switch would install what was just declined.
+				if opts.Switch {
+					opts.Switch = false
+					fmt.Printf("Not switching to %s: switching would install the mods just skipped.\n", plan.Profile.Name)
+				}
 				// Unreachable under --json: readPromptLine above refuses to
 				// read stdin there (Ruling 2), so a decline is impossible.
 			} else {
@@ -987,9 +1435,19 @@ func doProfileImport(ctx context.Context, service *core.Service, game *domain.Ga
 	// including the sole diagnostic that also lands in result.Notes (see
 	// core.ProfileImportResult's doc comment). Notes is never separately
 	// batch-printed below: it has a corresponding event here already.
+	// --switch's switch (#666) prints as `lmm profile switch` does.
+	switching := false
 	progress := func(e core.Event) {
 		p, ok := lineOf(e)
 		if !ok {
+			return
+		}
+		if switching {
+			switchProgress(e)
+			return
+		}
+		if importSwitchPhase(p) {
+			switching = true
 			return
 		}
 		switch p.Phase {
@@ -1015,6 +1473,8 @@ func doProfileImport(ctx context.Context, service *core.Service, game *domain.Ga
 				fmt.Println()
 			}
 			fmt.Printf("    Error: %s\n", p.Detail)
+		case core.ImportDownloadReused:
+			fmt.Printf("    %s\n", p.Detail)
 		case core.ImportDownloadDone:
 			fmt.Println()
 		case core.ImportModInstalled:
@@ -1030,7 +1490,36 @@ func doProfileImport(ctx context.Context, service *core.Service, game *domain.Ga
 		}
 	}
 
-	result, err := service.ApplyImport(ctx, game, plan, opts, quietSink(progress))
+	// #615: FOMOD questions the import reports on its result are answered
+	// and the import re-run (it refused with nothing written).
+	fa, err := newFomodAnswerer(service)
+	if err != nil {
+		return err
+	}
+	result, err := applyAnsweringFomod(fa, func(answers map[string]domain.FomodChoices) (*core.ProfileImportResult, error) {
+		opts.Fomod = answers
+		if collection != nil {
+			return service.ApplyCollectionImport(ctx, game, plan, opts, quietSink(progress))
+		}
+		return service.ApplyImport(ctx, game, plan, opts, quietSink(progress))
+	}, func(r *core.ProfileImportResult) *core.FomodChoicesRequiredError {
+		if r == nil {
+			return nil
+		}
+		return r.FomodChoicesRequired
+	})
+	// #660: a collection import never stops to ask; once it has installed
+	// everything else, the answers --fomod-choices or --fomod-defaults give
+	// answer the installers it left to finish.
+	if collection != nil && (fomodDefaults || fomodChoicesPath != "") && result != nil && len(result.Todos) > 0 &&
+		(err == nil || errors.As(err, new(*core.ProfileImportIncompleteError))) {
+		if ferr := finishInstallersAfterImport(ctx, service, game, fa, result); ferr != nil {
+			return ferr
+		}
+		if result.Failed == 0 {
+			err = nil
+		}
+	}
 	// #485: saving the profile and continuing past a failed mod remains a
 	// useful partial outcome, but it is not a successful import. The typed
 	// error carries result for --json; plain output keeps the summary below.
@@ -1054,8 +1543,25 @@ func doProfileImport(ctx context.Context, service *core.Service, game *domain.Ga
 	// Ruling 15: the ProfileImportResult document, which carries Warnings
 	// and the Installed/Failed/Skipped counters the summary below renders.
 	if jsonOutput {
-		return emitJSON(result)
+		doc := any(result)
+		if collection != nil {
+			doc = &core.CollectionImportResult{Collection: collection, Result: result}
+		}
+		if err := emitJSON(doc); err != nil {
+			return err
+		}
+		return reportImportSwitch(result.Switch, fomodUnanswered(result.FomodChoicesRequired))
 	}
+
+	// #621: a collection's notes (its external items) are appended after
+	// the apply, never as events, so they print here; and what the import
+	// gates held back prints for every import, plainly, with its flag.
+	if collection != nil {
+		for _, note := range result.Notes {
+			fmt.Printf("  %s\n", note)
+		}
+	}
+	printImportGatesResult(plan, result)
 
 	// #197 postsmoke fix: result.Warnings was never read - a merged-pak
 	// sync failure only ever reached the ImportNote progress event above
@@ -1065,8 +1571,24 @@ func doProfileImport(ctx context.Context, service *core.Service, game *domain.Ga
 		fmt.Fprintf(os.Stderr, "Warning: %s\n", w)
 	}
 
+	// #660: a collection import installs what it can and lists the rest as
+	// items left to do, each with the command that resolves it; its last
+	// line is the command to run next.
+	if collection != nil && !noInstall && !declined && result.Total > 0 {
+		fmt.Printf("\n--- Summary ---\n")
+		if result.ReusedDownloads > 0 {
+			fmt.Printf("Reused %d downloaded file(s) from an earlier attempt.\n", result.ReusedDownloads)
+		}
+		printCollectionImportSummary(result)
+		if incompleteErr != nil {
+			// Already said, in full: the exit status says it is unfinished.
+			incompleteErr = fmt.Errorf("%w", ErrReported)
+		}
+		return finishImportSwitch(ctx, service, game, result, !noInstall && !declined, incompleteErr)
+	}
+
 	switch {
-	case profileImportNoInstall:
+	case noInstall:
 		if result.Skipped > 0 {
 			fmt.Printf("\nNothing was installed or deployed. %s\n", installLaterHint(result.ProfileName))
 		}
@@ -1075,12 +1597,29 @@ func doProfileImport(ctx context.Context, service *core.Service, game *domain.Ga
 	case pendingCount == 0:
 		// Nothing to install - the pre-extraction CLI's early-out never
 		// printed anything further in this case either.
+	case result.Refused:
+		// #602: nothing was written, the profile included. The error
+		// returned below names the refusal and prints its setup steps.
+		fmt.Printf("\n--- Summary ---\n")
+		fmt.Printf("Nothing was imported: profile %s was not saved and no mod was written.\n", result.ProfileName)
+		items := make([]refusedItem, 0, len(result.Failures))
+		for _, f := range result.Failures {
+			items = append(items, refusedItem{Name: f.Name, SourceID: f.SourceID, ModID: f.ModID, Reason: f.Reason, Refusal: f.Refusal})
+		}
+		printRefusedItems(items)
+		if err := fomodUnanswered(result.FomodChoicesRequired); err != nil && incompleteErr == nil {
+			incompleteErr = err
+		}
 	default:
 		fmt.Printf("\n--- Summary ---\n")
-		if result.RecordedOnly {
+		switch {
+		case result.RecordedOnly && result.Switch != nil:
+			// #666: the switch, reported below, deployed them.
+			fmt.Printf("Recorded: %d\n", result.Recorded)
+		case result.RecordedOnly:
 			fmt.Printf("Recorded: %d (not deployed: %s is not the active profile - `lmm profile switch %s` deploys them)\n",
 				result.Recorded, result.ProfileName, result.ProfileName)
-		} else {
+		default:
 			fmt.Printf("Installed: %d\n", result.Installed)
 		}
 		if result.Failed > 0 {
@@ -1088,10 +1627,44 @@ func doProfileImport(ctx context.Context, service *core.Service, game *domain.Ga
 		}
 	}
 
-	return incompleteErr
+	return finishImportSwitch(ctx, service, game, result, !noInstall && !declined, incompleteErr)
+}
+
+// finishImportSwitch ends a non-JSON import run (#666): it reports what
+// --switch did, or - for an interactive run given neither flag, whose
+// import recorded (offerable: not --no-install, not declined) - offers the
+// switch. err is the import's own outcome, which the switch never changes:
+// a failed switch adds an exit status only to an import that succeeded.
+func finishImportSwitch(ctx context.Context, service *core.Service, game *domain.Game, result *core.ProfileImportResult, offerable bool, err error) error {
+	if result.Switch != nil {
+		return reportImportSwitch(result.Switch, err)
+	}
+	if !offerable || !importSwitchOffered() {
+		return err
+	}
+	serr := offerImportSwitch(ctx, service, game, result)
+	switch {
+	case serr == nil:
+	case err == nil:
+		return serr
+	case !errors.Is(serr, ErrReported):
+		fmt.Fprintf(os.Stderr, "Error: switching to %s: %v\n", result.ProfileName, serr)
+	}
+	return err
 }
 
 func runProfileSync(cmd *cobra.Command, args []string) error {
+	// #613: --collection is the collection update; its flags mean nothing
+	// to the ordinary sync, which is unchanged.
+	if profileSyncCollection {
+		return withGameService(cmd, func(ctx context.Context, service *core.Service, game *domain.Game) error {
+			return doCollectionUpdate(ctx, service, game, args)
+		})
+	}
+	if used := collectionSyncFlagsUsed(); len(used) > 0 {
+		slices.Sort(used)
+		return fmt.Errorf("%s update a collection profile; use them with --collection", strings.Join(used, ", "))
+	}
 	return withGameService(cmd, func(ctx context.Context, service *core.Service, game *domain.Game) error {
 		return doProfileSync(ctx, service, game, args)
 	})
@@ -1313,7 +1886,7 @@ func doProfileReorder(ctx context.Context, service *core.Service, game *domain.G
 		// Ruling 15: the load-order READOUT is the same profile document a
 		// reorder emits - profile.Mods IS the load order, in order.
 		if jsonOutput {
-			return emitJSON(&core.ProfileResult{Profile: *profile})
+			return emitJSON(core.NewProfileResult(*profile))
 		}
 		// Show current load order
 		if len(profile.Mods) == 0 {
@@ -1365,7 +1938,7 @@ func doProfileReorder(ctx context.Context, service *core.Service, game *domain.G
 		if err != nil {
 			return fmt.Errorf("loading profile: %w", err)
 		}
-		return emitJSON(&core.ProfileResult{Profile: *profile})
+		return emitJSON(core.NewProfileResult(*profile))
 	}
 
 	fmt.Printf("✓ Load order updated for profile %s.\n", profileName)
@@ -1437,6 +2010,7 @@ func doProfileApply(ctx context.Context, service *core.Service, game *domain.Gam
 	if profileApplyDryRun && jsonOutput {
 		return emitJSON(plan)
 	}
+	printIncomplete(plan.Unresolved) // #660
 
 	if plan.NoChanges {
 		if jsonOutput {
@@ -1445,6 +2019,8 @@ func doProfileApply(ctx context.Context, service *core.Service, game *domain.Gam
 			return emitJSON(&core.ProfileApplyResult{})
 		}
 		fmt.Printf("System already matches profile %s.\n", profileName)
+		// #631 review: and the files it leaves as the user changed them.
+		printOverrideChanges(plan.Overrides)
 		// #269/#345 N6: design §2's advisory, on the path core cannot emit
 		// it. ApplyProfileApply's own `if plan.NoChanges { return }` sits
 		// ABOVE its DeployExternalSkipped emit - a deliberate contract, so a
@@ -1462,6 +2038,9 @@ func doProfileApply(ctx context.Context, service *core.Service, game *domain.Gam
 		// synthesized here.
 		if plan.ExternalUnchanged > 0 {
 			fmt.Printf("  %s\n", fmt.Sprintf(core.NoteExternalProfileScope, plan.ExternalUnchanged))
+		}
+		if plan.ManagedElsewhereUnchanged > 0 {
+			fmt.Printf("  %s\n", fmt.Sprintf(core.NoteManagedElsewhereProfileScope, plan.ManagedElsewhereUnchanged))
 		}
 		return nil
 	}
@@ -1505,9 +2084,14 @@ func doProfileApply(ctx context.Context, service *core.Service, game *domain.Gam
 					fmt.Printf("  = %s (tracked - Steam already has it)\n", planRefLine(entry.Ref))
 					continue
 				}
-				fmt.Printf("  ↓ %s\n", planRefLine(entry.Ref))
+				fmt.Printf("  ↓ %s%s\n", planRefLine(entry.Ref), reinstallNote(entry.Reason))
 			}
 		}
+		printOverrideChanges(plan.Overrides)
+		printHandOffs("", plan.Handoffs)                    // #638
+		printStoredFiles("", plan.Heals, plan.CuratorMixed) // #662
+		printReplacedFiles("", plan.ReplacedFiles)          // #683
+		printCachePrunePreview("", plan.CachePrune)         // #678
 	}
 
 	// A dry run stops here: it has shown the plan and must change nothing.
@@ -1629,6 +2213,7 @@ func doProfileApply(ctx context.Context, service *core.Service, game *domain.Gam
 		fmt.Fprintf(os.Stderr, "Warning: %s\n", w)
 	}
 
+	printCachePruned("", result.CachePruned) // #678
 	fmt.Printf("\n✓ Applied profile: %s\n", profileName)
 	return nil
 }
@@ -1641,7 +2226,7 @@ func borrowedFrom(im domain.InstalledMod, profile string) string {
 		return ""
 	}
 	version := ""
-	if shown := displayModVersion(im.External, im.Version, im.UpdatedAt); shown != "" && shown != "-" {
+	if shown := displayModVersion(im.SourceExternal(), im.Version, im.UpdatedAt); shown != "" && shown != "-" {
 		version = " v" + shown
 	}
 	return fmt.Sprintf("%s, from profile %s's cache", version, im.ProfileName)
@@ -1654,15 +2239,11 @@ func borrowedFrom(im domain.InstalledMod, profile string) string {
 // --no-install import leaves pending (#472): one line per mod, saying what
 // happens to it - the saved document lists it, and nothing is installed or
 // deployed.
-func printNoInstallRefs(plan *core.ImportPlan) {
-	var pending []domain.ModReference
-	pending = append(pending, plan.AlreadyCached...)
-	pending = append(pending, plan.NeedsRedownload...)
-	pending = append(pending, plan.Missing...)
+func printNoInstallRefs(pending []domain.ModReference, why string) {
 	if len(pending) == 0 {
 		return
 	}
-	fmt.Printf("  - %d recorded in the profile only (--no-install: not installed or deployed):\n", len(pending))
+	fmt.Printf("  - %d recorded in the profile only (%s: not installed or deployed):\n", len(pending), why)
 	for _, ref := range pending {
 		fmt.Printf("    - %s\n", planRefLine(ref))
 	}
@@ -1685,4 +2266,54 @@ func profileApplyTarget(ctx context.Context, service *core.Service, game *domain
 		return "default"
 	}
 	return defaultProfile.Name
+}
+
+// splitBundledRefs splits refs into the ones to download and a
+// collection's bundled items (#610), which the collection carries.
+func splitBundledRefs(refs []domain.ModReference) (toFetch, bundled []domain.ModReference) {
+	for _, r := range refs {
+		if r.SourceID == domain.SourceCollection {
+			bundled = append(bundled, r)
+		} else {
+			toFetch = append(toFetch, r)
+		}
+	}
+	return toFetch, bundled
+}
+
+// printOverrideChanges prints a switch or apply plan's override changes
+// (#631): each file the profile's overrides change, game files under
+// "<game root>/", a mod's own file (#630) by its deployed path and mod.
+func printOverrideChanges(changes []core.OverrideChange) {
+	if len(changes) == 0 {
+		return
+	}
+	changing := 0
+	for _, c := range changes {
+		if c.Action != core.OverrideKeep {
+			changing++
+		}
+	}
+	if changing > 0 {
+		fmt.Printf("Will change %d file(s) for the profile's overrides:\n", changing)
+	} else {
+		fmt.Println("The profile's overrides change no file:")
+	}
+	for _, c := range changes {
+		mark, what := "+", "write the override"
+		switch c.Action {
+		case core.OverrideUpdate:
+			mark, what = "~", "rewrite the override"
+		case core.OverrideReplaceChanged:
+			mark, what = "!", "it changed since lmm wrote an override there: keep your file, then write the override"
+		case core.OverrideRestore:
+			mark, what = "-", "take the override away"
+		case core.OverrideKeep:
+			mark, what = "=", "kept as it is: it changed since lmm wrote the override"
+		}
+		if c.ModID != "" {
+			what += ", over " + c.SourceID + ":" + c.ModID + "'s own file"
+		}
+		fmt.Printf("  %s %s (%s)\n", mark, domain.DisplayDeployPath(c.Root, c.Path), what)
+	}
 }

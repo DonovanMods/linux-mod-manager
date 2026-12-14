@@ -22,7 +22,6 @@ package core_test
 //     back without their fingerprints.
 
 import (
-	"archive/zip"
 	"context"
 	"os"
 	"path/filepath"
@@ -31,6 +30,7 @@ import (
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -65,7 +65,7 @@ func (f *legacyFixture) cachedOnly(t *testing.T, profile, modID string, method d
 	t.Helper()
 	gameCache := f.svc.GetGameCache(f.game)
 	for rel, content := range files {
-		require.NoError(t, gameCache.Store(f.game.ID, "local", modID, "unknown", rel, []byte(content)))
+		require.NoError(t, gameCache.Store(cache.Key{GameID: f.game.ID, SourceID: "local", ModID: modID, Version: "unknown"}, rel, []byte(content)))
 	}
 	require.NoError(t, f.svc.SaveInstalledMod(context.Background(), &domain.InstalledMod{
 		Mod:          domain.Mod{ID: modID, SourceID: "local", Name: "Mod " + modID, Version: "unknown", GameID: f.game.ID},
@@ -190,17 +190,7 @@ func userLinkState(t *testing.T, method domain.LinkMethod) (f *legacyFixture, pr
 func zipOf(t *testing.T, members map[string]string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "K-1.0.zip")
-	out, err := os.Create(path)
-	require.NoError(t, err)
-	w := zip.NewWriter(out)
-	for name, content := range members {
-		fw, err := w.Create(name)
-		require.NoError(t, err)
-		_, err = fw.Write([]byte(content))
-		require.NoError(t, err)
-	}
-	require.NoError(t, w.Close())
-	require.NoError(t, out.Close())
+	createImportTestZip(t, path, members)
 	return path
 }
 
@@ -224,10 +214,10 @@ func TestDeployedIdentity_ADeployNeverWritesThroughAUsersLink(t *testing.T) {
 			{"update onto a path the new version adds", func(t *testing.T, f *legacyFixture) []string {
 				// The deployed version ships only Data/k2.esp; rolling back
 				// to one that also ships Data/k.esp is a replace that adds it.
-				require.NoError(t, os.Remove(filepath.Join(f.svc.GetGameCache(f.game).ModPath(f.game.ID, "local", "k", "unknown"), "Data", "k.esp")))
+				require.NoError(t, os.Remove(filepath.Join(f.svc.GetGameCache(f.game).ModPath(cache.Key{GameID: f.game.ID, SourceID: "local", ModID: "k", Version: "unknown"}), "Data", "k.esp")))
 				f.deploy(t, "default", core.DeployOptions{})
-				require.NoError(t, f.svc.GetGameCache(f.game).Store(f.game.ID, "local", "k", "old", "Data/k.esp", []byte("old k")))
-				require.NoError(t, f.svc.GetGameCache(f.game).Store(f.game.ID, "local", "k", "old", "Data/k2.esp", []byte("old k2")))
+				require.NoError(t, f.svc.GetGameCache(f.game).Store(cache.Key{GameID: f.game.ID, SourceID: "local", ModID: "k", Version: "old"}, "Data/k.esp", []byte("old k")))
+				require.NoError(t, f.svc.GetGameCache(f.game).Store(cache.Key{GameID: f.game.ID, SourceID: "local", ModID: "k", Version: "old"}, "Data/k2.esp", []byte("old k2")))
 				require.NoError(t, f.svc.ExecForTest(ctx, `UPDATE installed_mods SET previous_version = 'old' WHERE mod_id = 'k'`))
 				plan, err := f.svc.PlanRollback(ctx, f.game, "default", "local", "k")
 				require.NoError(t, err)
@@ -483,16 +473,16 @@ func TestDeployedIdentity_AHardLinkEditedInPlaceNamesAReinstall(t *testing.T) {
 	require.NoError(t, os.Remove(g.kPath()))
 	require.NoError(t, os.WriteFile(g.kPath(), []byte("USER FILE"), 0o644))
 	result = g.deploy(t, "default", core.DeployOptions{})
-	assert.True(t, containsLine(result.Warnings, "Data/k.esp was not replaced", "delete it, then deploy again"), "%q", result.Warnings)
+	assert.True(t, containsLine(result.Warnings, "Data/k.esp", "kept it", "lmm mod restore k -s local"), "%q", result.Warnings)
 }
 
 func TestDeployedIdentity_AFailedReplacePutsBackTheOldRecordsExactly(t *testing.T) {
 	ctx := context.Background()
 	f := ledgerState(t, domain.LinkCopy)
 	gameCache := f.svc.GetGameCache(f.game)
-	require.NoError(t, gameCache.Store(f.game.ID, "local", "k", "old", "Data/k.esp", []byte("old k")))
-	require.NoError(t, gameCache.Store(f.game.ID, "local", "k", "old", "Data/k2.esp", []byte("old k2")))
-	require.NoError(t, gameCache.Store(f.game.ID, "local", "k", "old", "Data/new.esp", []byte("old new")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: f.game.ID, SourceID: "local", ModID: "k", Version: "old"}, "Data/k.esp", []byte("old k")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: f.game.ID, SourceID: "local", ModID: "k", Version: "old"}, "Data/k2.esp", []byte("old k2")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: f.game.ID, SourceID: "local", ModID: "k", Version: "old"}, "Data/new.esp", []byte("old new")))
 	require.NoError(t, f.svc.ExecForTest(ctx, `UPDATE installed_mods SET previous_version = 'old' WHERE mod_id = 'k'`))
 	// Recording the new version's one new path fails.
 	require.NoError(t, f.svc.ExecForTest(ctx, `CREATE TRIGGER fail_new BEFORE INSERT ON deployed_files
@@ -542,7 +532,7 @@ func TestDeployedIdentity_AnImportCountsOnlyTheFilesItWrote(t *testing.T) {
 
 	assert.Equal(t, "USER FILE", readLive(t, f.kPath()))
 	assert.Equal(t, 1, second.Deployed, "only the file it wrote")
-	assert.True(t, containsLine(second.Warnings, "Data/k.esp was not replaced"), "%q", second.Warnings)
+	assert.True(t, containsLine(second.Warnings, "Data/k.esp", "kept it"), "%q", second.Warnings)
 }
 
 // TestDeployedIdentity_ADeployThatSetsAKeptFileAsideSaysSo (#466 review

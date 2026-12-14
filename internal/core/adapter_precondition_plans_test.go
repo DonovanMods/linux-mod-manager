@@ -19,6 +19,8 @@ package core_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
@@ -26,6 +28,7 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/config"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -70,8 +73,16 @@ var gatedPlans = []gatedPlan{
 		_, err := svc.PlanDeploy(context.Background(), g, "default", core.DeployOptions{})
 		return err
 	}},
+	{"PlanFomodReconfigure", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
+		_, err := svc.PlanFomodReconfigure(context.Background(), g, "default", "acme", "m1")
+		return err
+	}},
 	{"PlanRelinkMod", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
 		_, err := svc.PlanRelinkMod(context.Background(), g, "default", "acme", "m1", "acme", "m2")
+		return err
+	}},
+	{"PlanRestoreReplaced", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
+		_, err := svc.PlanRestoreReplaced(context.Background(), g, "default", "acme", "m1")
 		return err
 	}},
 	{"PlanCopyMod", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
@@ -84,6 +95,16 @@ var gatedPlans = []gatedPlan{
 	}},
 	{"PlanProfileApply", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
 		_, err := svc.PlanProfileApply(context.Background(), g, "default")
+		return err
+	}},
+	{"PlanCollectionFinish", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
+		markCollectionProfile(t, svc, g.ID, "default")
+		_, err := svc.PlanCollectionFinish(context.Background(), g, core.CollectionFinishRequest{Profile: "default"})
+		return err
+	}},
+	{"PlanProfileFill", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
+		markCollectionProfile(t, svc, g.ID, "default")
+		_, err := svc.PlanProfileFill(context.Background(), g, core.ProfileFillRequest{Profile: "default", Paths: []string{t.TempDir()}})
 		return err
 	}},
 	{"PlanProfileSync", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
@@ -113,6 +134,19 @@ var gatedPlans = []gatedPlan{
 	}},
 	{"PlanImport", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
 		_, err := svc.PlanImport(context.Background(), g, fx.profileDoc)
+		return err
+	}},
+	{"PlanCollectionImport", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
+		_, err := svc.PlanCollectionImport(context.Background(), core.CollectionImportRequest{Data: fx.collectionDoc, GameID: g.ID})
+		return err
+	}},
+	{"PlanCollectionImportURL", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
+		_, err := svc.PlanCollectionImportURL(context.Background(), core.CollectionURLImportRequest{URL: fx.collectionURL, GameID: g.ID})
+		return err
+	}},
+	{"PlanCollectionUpdate", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
+		subscribeToCollectionURL(t, svc, g, fx.collectionURL)
+		_, err := svc.PlanCollectionUpdate(context.Background(), g, core.CollectionUpdateRequest{Profile: "default"})
 		return err
 	}},
 	{"PlanUpdate", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
@@ -174,6 +208,17 @@ var gatedPlans = []gatedPlan{
 		_, err := svc.PlanWorkshopCollectionImport(context.Background(), g, "default", fx.collection)
 		return err
 	}},
+	{"PlanSourceCollectionImport", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
+		// A source collection whose recipe cannot be fetched still plans
+		// its list, so it reaches the gate without 7z or a network.
+		src := &recipeSource{mockSource: newMockSource("revisioned"), urlErr: domain.ErrAuthRequired,
+			collection: source.Collection{ID: "abcdef", Name: "Listed", Revision: 1,
+				Items: []source.CollectionItem{{Kind: source.CollectionItemModFile, ModID: "10", FileID: "100", Name: "Ten", UpdatePolicy: "exact"}}}}
+		svc.RegisterSource(src)
+		g.SourceIDs["revisioned"] = "g1"
+		_, err := svc.PlanSourceCollectionImport(context.Background(), g, core.SourceCollectionImportRequest{SourceID: "revisioned", Ref: "abcdef"})
+		return err
+	}},
 }
 
 // adapterExemptPlans are the Plans that deliberately do NOT refuse for the
@@ -182,6 +227,44 @@ var gatedPlans = []gatedPlan{
 var adapterExemptPlans = map[string]string{
 	"PlanPurge":     "TestRemovalPlansIgnoreTheAdapterPrecondition/purge",
 	"PlanUninstall": "TestRemovalPlansIgnoreTheAdapterPrecondition/uninstall",
+	// #617: a plugin edit deploys no mod - it writes the profile's plugins:
+	// block and the plugin list - and only a PluginOrderer adapter has a
+	// plugin list at all, so another adapter's refusal never reaches it.
+	"PlanPluginEdit": "TestPluginEditIsNoDeployUnderARefusingAdapter",
+	// #620: a load-order edit deploys no mod either - it writes the
+	// profile's load_orders: list and the game's list file - and only a
+	// FileLoadOrderer adapter has one.
+	"PlanFileLoadOrderEdit": "TestFileLoadOrderEditIsNoDeployUnderARefusingAdapter",
+	// #678: a cache prune deploys nothing - it removes old cached versions
+	// no profile or snapshot references - and a game whose adapter refuses
+	// still has a cache to clear.
+	"PlanCachePrune": "TestRemovalPlansIgnoreTheAdapterPrecondition/cache_prune",
+	// #687: a game prune deletes the records of a game no games.yaml
+	// lists - there is no adapter to ask - and touches no file.
+	"PlanGamePrune": "TestRemovalPlansIgnoreTheAdapterPrecondition/game_prune",
+	// #687 review: removing one profile entry for a mod that is not
+	// installed writes the profile only; nothing is deployed.
+	"PlanRemoveProfileEntry": "TestRemovalPlansIgnoreTheAdapterPrecondition/profile_remove_entry",
+}
+
+// TestFileLoadOrderEditIsNoDeployUnderARefusingAdapter pins
+// PlanFileLoadOrderEdit's exemption, as the plugin edit's is pinned.
+func TestFileLoadOrderEditIsNoDeployUnderARefusingAdapter(t *testing.T) {
+	svc, game, _ := newPreconditionFixture(t)
+	_, err := svc.PlanFileLoadOrderEdit(context.Background(), game, "default", core.FileLoadOrderEdit{Op: core.LoadOrderOpReset})
+	require.ErrorIs(t, err, core.ErrNoFileLoadOrder)
+	assert.NotErrorIs(t, err, adapter.ErrPreconditionUnmet)
+}
+
+// TestPluginEditIsNoDeployUnderARefusingAdapter pins PlanPluginEdit's
+// exemption: under an adapter that refuses deploys (and so manages no
+// plugin list) a plugin edit is refused as a game with no plugin list,
+// never planned into a deploy the adapter objects to.
+func TestPluginEditIsNoDeployUnderARefusingAdapter(t *testing.T) {
+	svc, game, _ := newPreconditionFixture(t)
+	_, err := svc.PlanPluginEdit(context.Background(), game, "default", core.PluginEdit{Op: core.PluginOpSort})
+	require.ErrorIs(t, err, core.ErrNoPluginList)
+	assert.NotErrorIs(t, err, adapter.ErrPreconditionUnmet)
 }
 
 // TestEveryPlanChecksTheAdapterPrecondition walks every Plan* entry point
@@ -230,14 +313,51 @@ func TestRemovalPlansIgnoreTheAdapterPrecondition(t *testing.T) {
 		_, err = svc.GetInstalledMod(ctx, "acme", "m1", game.ID, "default")
 		assert.Error(t, err, "the record is gone")
 	})
+
+	t.Run("cache_prune", func(t *testing.T) {
+		svc, game, _ := newPreconditionFixture(t)
+		setKeepPrevious(t, svc, "0")
+		seedVersions(t, svc, game, "acme", "old", "1.0", "2.0")
+		seedRow(t, svc, game, "other", "acme", "old", "3.0", "")
+		plan, err := svc.PlanCachePrune(ctx, []*domain.Game{game}, core.CachePruneOptions{})
+		require.NoError(t, err)
+		require.Len(t, plan.Entries, 2)
+		res, err := svc.ApplyCachePrune(ctx, plan, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 2, res.Versions)
+	})
+
+	t.Run("game_prune", func(t *testing.T) {
+		svc, _, _ := newPreconditionFixture(t)
+		require.NoError(t, svc.SaveInstalledMod(ctx, &domain.InstalledMod{
+			Mod: domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", GameID: "1"}, ProfileName: "default",
+		}))
+		plan, err := svc.PlanGamePrune(ctx, nil)
+		require.NoError(t, err)
+		res, err := svc.ApplyGamePrune(ctx, plan)
+		require.NoError(t, err)
+		assert.Equal(t, 1, res.Mods)
+	})
+
+	t.Run("profile_remove_entry", func(t *testing.T) {
+		svc, game, _ := newPreconditionFixture(t)
+		require.NoError(t, svc.NewProfileManager().AddMod(ctx, game.ID, "default", domain.ModReference{SourceID: "acme", ModID: "listed"}))
+		plan, err := svc.PlanRemoveProfileEntry(ctx, game, "default", "acme", "listed")
+		require.NoError(t, err)
+		require.NoError(t, svc.ApplyRemoveProfileEntry(ctx, plan))
+	})
 }
 
 type planFixture struct {
 	archive      string
 	snapshotName string
 	profileDoc   []byte
-	collection   string
-	update       domain.Update
+	// collectionDoc is profileDoc as an lmm collection (#621), and
+	// collectionURL an https address serving it (#622).
+	collectionDoc []byte
+	collectionURL string
+	collection    string
+	update        domain.Update
 }
 
 func newPreconditionFixture(t *testing.T) (*core.Service, *domain.Game, planFixture) {
@@ -247,6 +367,16 @@ func newPreconditionFixture(t *testing.T) (*core.Service, *domain.Game, planFixt
 	game.Adapter = "refuser"
 	require.NoError(t, svc.SaveGame(context.Background(), game))
 	return svc, game, fx
+}
+
+// markCollectionProfile records a source collection on profile, as a
+// collection import does, so `lmm profile fill` (#608) plans for it.
+func markCollectionProfile(t *testing.T, svc *core.Service, gameID, profile string) {
+	t.Helper()
+	p, err := config.LoadProfile(svc.ConfigDir(), gameID, profile)
+	require.NoError(t, err)
+	p.Collection = &domain.CollectionInfo{ID: "acme:coll", Origin: &domain.CollectionOrigin{SourceID: "acme", Slug: "coll", Revision: 1}}
+	require.NoError(t, config.SaveProfile(svc.ConfigDir(), p))
 }
 
 var errLoaderMissing = &loaderMissing{}
@@ -261,7 +391,10 @@ func (*loaderMissing) Error() string { return "install the loader first" }
 // and an archive on disk.
 func newPlanFixtureWithAdapter(t *testing.T, _ adapter.GameAdapter) (*core.Service, *domain.Game, planFixture) {
 	t.Helper()
-	svc := newFlowsTestService(t)
+	collectionDoc := []byte("lmm_collection: 1\nname: default\nmods:\n  - {source_id: acme, mod_id: m1, version: \"1.0\"}\n")
+	docServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(collectionDoc) }))
+	t.Cleanup(docServer.Close)
+	svc := newFlowsTestServiceWith(t, docServer.Client())
 	game := &domain.Game{
 		ID: "g1", Name: "Game",
 		InstallPath: t.TempDir(),
@@ -312,10 +445,12 @@ func newPlanFixtureWithAdapter(t *testing.T, _ adapter.GameAdapter) (*core.Servi
 	require.FileExists(t, archive)
 
 	return svc, game, planFixture{
-		archive:      archive,
-		snapshotName: snap.Name,
-		profileDoc:   doc,
-		collection:   "1234",
+		archive:       archive,
+		snapshotName:  snap.Name,
+		profileDoc:    doc,
+		collectionDoc: collectionDoc,
+		collectionURL: docServer.URL + "/default.yaml",
+		collection:    "1234",
 		update: domain.Update{
 			InstalledMod: domain.InstalledMod{
 				Mod:         domain.Mod{ID: "m1", SourceID: "acme", Name: "M1", GameID: "g1", Version: "1.0"},
@@ -325,4 +460,15 @@ func newPlanFixtureWithAdapter(t *testing.T, _ adapter.GameAdapter) (*core.Servi
 			NewVersion: "2.0",
 		},
 	}
+}
+
+// subscribeToCollectionURL records url as the default profile's collection
+// origin (#613), as a URL import would, so a collection update fetches it.
+func subscribeToCollectionURL(t *testing.T, svc *core.Service, g *domain.Game, url string) {
+	t.Helper()
+	pm := svc.NewProfileManager()
+	p, err := pm.Get(context.Background(), g.ID, "default")
+	require.NoError(t, err)
+	p.Collection = &domain.CollectionInfo{Origin: &domain.CollectionOrigin{ImportURL: url}}
+	require.NoError(t, config.SaveProfile(svc.ConfigDir(), p))
 }

@@ -60,6 +60,15 @@ type RollbackPlan struct {
 	// only needs to report it for a renderer that wants to refuse before
 	// ever calling ApplyRollback, matching doUpdateRollback's own ordering.
 	CacheMissing bool `json:"cache_missing"`
+	// Handoffs is each shared path the rollback passes to the next mod in
+	// load order, because the previous version does not ship it (#638).
+	// Additive; absent when there are none.
+	Handoffs []HandOff `json:"handoffs,omitempty"`
+	// CachePrune is what the prune that follows the rollback frees
+	// (#678): the mod's old cached versions beyond
+	// cache.keep_previous_versions, once the rolled-away-from version is
+	// the one it rolls back to. Absent when it frees nothing.
+	CachePrune *CachePruneSummary `json:"cache_prune,omitempty"`
 	// snapshot is the installed-mod set this plan was computed against
 	// (Ruling 5): ApplyRollback re-derives it under beginOp and returns
 	// ErrStalePlan when it no longer matches. Unexported and outside the
@@ -130,7 +139,18 @@ func (s *Service) PlanRollback(ctx context.Context, game *domain.Game, profileNa
 		plan.Refusal = lockedRefUnlockOnlyMessage(mod.Mod, profileName, ref)
 	}
 
-	plan.CacheMissing = !s.GetGameCache(game).Exists(game.ID, mod.SourceID, mod.ID, mod.PreviousVersion)
+	// #639: an entry refilled by another set of the version's files is not
+	// the rollback's tree: missing, as far as a rollback goes.
+	plan.CacheMissing = !s.rollbackTargetHolds(ctx, game, mod)
+	if !plan.CacheMissing {
+		plan.Handoffs = s.planRollbackHandOffs(ctx, game, mod)
+	}
+	if !plan.CacheMissing && !plan.Locked {
+		plan.CachePrune = s.predictCachePrune(ctx, game, []pruneChange{{
+			GameID: game.ID, Profile: profileName, SourceID: mod.SourceID, ModID: mod.ID,
+			Version: mod.PreviousVersion, Previous: mod.Version,
+		}})
+	}
 
 	return plan, nil
 }
@@ -213,6 +233,9 @@ type RollbackResult struct {
 	Reason      string              `json:"reason,omitempty"`
 	Warnings    []string            `json:"warnings,omitempty"`
 	Notes       []string            `json:"notes,omitempty"`
+	// CachePruned is what the prune after the rollback removed (#678).
+	// Absent when it removed nothing.
+	CachePruned *CachePruneSummary `json:"cache_pruned,omitempty"`
 }
 
 // ApplyRollback rolls plan.Mod back to its PreviousVersion, following
@@ -329,7 +352,7 @@ func (s *Service) applyRollback(ctx context.Context, game *domain.Game, plan *Ro
 		return result, fmt.Errorf("no previous version available for rollback")
 	}
 
-	if !s.GetGameCache(game).Exists(game.ID, mod.SourceID, mod.ID, mod.PreviousVersion) {
+	if !s.rollbackTargetHolds(ctx, game, &mod) {
 		return result, fmt.Errorf("previous version %s not found in cache", mod.PreviousVersion)
 	}
 
@@ -366,7 +389,7 @@ func (s *Service) applyRollback(ctx context.Context, game *domain.Game, plan *Ro
 	installer := s.newInstallerWithLinker(game, s.getLinker(linkMethod))
 
 	prevMod := mod.Mod
-	prevMod.Version = mod.PreviousVersion
+	prevMod.Version, prevMod.Variant = mod.PreviousVersion, mod.PreviousVariant
 
 	hookCtx.ModID, hookCtx.ModName, hookCtx.ModVersion = prevMod.ID, prevMod.Name, prevMod.Version
 	if err := runHook(ctx, opts.SkipHooks, runner, &hookCtx, "install.before_each", hooks.GetInstallBeforeEach()); err != nil {
@@ -400,7 +423,16 @@ func (s *Service) applyRollback(ctx context.Context, game *domain.Game, plan *Ro
 		emit(WarningEvent{Scope: scope, Phase: UpdateWarning, Message: msg})
 	}
 
-	if err := s.rollbackModVersion(ctx, mod.SourceID, mod.ID, game.ID, profileName); err != nil {
+	// #614: the choices the rolled-away-from version was installed with,
+	// read before the swap: they become previous_fomod, and the row's
+	// previous_fomod becomes the profile's choices again.
+	var currentFomod domain.FomodRecord
+	if cur := s.recordedRef(ctx, game.ID, profileName, mod.SourceID, mod.ID); cur != nil {
+		currentFomod = cur.FomodRecord()
+	}
+
+	restoredFomod, err := s.rollbackModVersion(ctx, mod.SourceID, mod.ID, game.ID, profileName, currentFomod)
+	if err != nil {
 		// recovery must not inherit the caller's cancellation (v2 Phase 1 Task 3 C1 class)
 		if rerr := installer.ReplaceForUpdate(context.WithoutCancel(ctx), game, &prevMod, &mod.Mod, profileName, mod.PreviousFileIDs, mod.FileIDs); rerr != nil {
 			s.logger().Warn("rollback after failed install also failed", "step", "replace_for_update", "err", rerr)
@@ -426,10 +458,19 @@ func (s *Service) applyRollback(ctx context.Context, game *domain.Game, plan *Ro
 		Version:  rolledBackMod.Version,
 		FileIDs:  rolledBackMod.FileIDs,
 	}
-	if err := pm.UpsertMod(ctx, game.ID, profileName, restoredRef); err != nil {
+	// The swap moved the restored version's choices out of previous_fomod
+	// (and the current ones in), in its own transaction: the profile takes
+	// them now, and a failed profile write swaps every column back.
+	restoredRec := fomodRecord{op: fomodClear}
+	if !restoredFomod.IsZero() {
+		restoredRec = fomodRecord{op: fomodSet, rec: restoredFomod}
+	}
+	// #613: a rollback is the user choosing this version, so the entry is
+	// theirs from now on (from_collection cleared in the same write).
+	if err := pm.upsertModByUser(ctx, game.ID, profileName, restoredRef, restoredRec); err != nil {
 		// recovery must not inherit the caller's cancellation (v2 Phase 1 Task 3 C1 class)
 		rctx := context.WithoutCancel(ctx)
-		if rerr := s.rollbackModVersion(rctx, mod.SourceID, mod.ID, game.ID, profileName); rerr != nil {
+		if _, rerr := s.rollbackModVersion(rctx, mod.SourceID, mod.ID, game.ID, profileName, restoredFomod); rerr != nil {
 			s.logger().Warn("rollback after failed install also failed", "step", "rollback_mod_version", "err", rerr)
 		}
 		if rerr := installer.ReplaceForUpdate(rctx, game, &prevMod, &mod.Mod, profileName, mod.PreviousFileIDs, mod.FileIDs); rerr != nil {
@@ -471,6 +512,11 @@ func (s *Service) applyRollback(ctx context.Context, game *domain.Game, plan *Ro
 	// rollback is a job with an event stream). Drained here exactly as
 	// applyUpdate does it.
 	s.takeCaptureWarnings(game.ID, OpRollback, UpdateWarning, &result.Warnings, emit)
+
+	// #678: the mod's old versions beyond the setting go. Never fatal.
+	pruned, pruneWarnings := s.pruneAfterFlow(ctx, game, []domain.ModReference{{SourceID: mod.SourceID, ModID: mod.ID}}, Scope{Op: OpRollback}, EventSink(emit))
+	result.CachePruned = pruned
+	result.Warnings = append(result.Warnings, pruneWarnings...)
 
 	return result, nil
 }

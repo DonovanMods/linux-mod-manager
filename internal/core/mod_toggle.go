@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 )
 
 // recordProfileDisabled writes #431's per-profile off marker onto the
@@ -181,7 +182,7 @@ func (s *Service) enableMod(ctx context.Context, game *domain.Game, profileName,
 		return result, nil
 	}
 
-	if !s.GetGameCache(game).Exists(game.ID, sourceID, modID, mod.Version) {
+	if !s.GetGameCache(game).Exists(cache.Key{GameID: game.ID, SourceID: sourceID, ModID: modID, Version: mod.Version, Variant: mod.Variant}) {
 		return nil, fmt.Errorf("mod not found in cache - try reinstalling with 'lmm install --id %s'", modID)
 	}
 
@@ -274,6 +275,13 @@ func (s *Service) disableMod(ctx context.Context, game *domain.Game, profileName
 		return nil, err
 	}
 
+	// #636: refused up front, before anything is marked - an undeploy
+	// failure below is only a note, and the mod's files recorded in an
+	// unresolved prefix would stay there under a "disabled" flag.
+	if err := s.refuseModPrefixRecords(ctx, game, &mod.Mod, profileName); err != nil {
+		return nil, err
+	}
+
 	live, recordedOnly, err := s.profileScope(ctx, game.ID, profileName)
 	if err != nil {
 		return nil, err
@@ -310,7 +318,8 @@ func (s *Service) disableMod(ctx context.Context, game *domain.Game, profileName
 	if err != nil {
 		return nil, err
 	}
-	if err := installer.Uninstall(ctx, game, &mod.Mod, profileName); err != nil {
+	// #633: a shared path passes to the next mod in load order.
+	if err := installer.uninstallHandingOff(ctx, game, &mod.Mod, profileName, nil); err != nil {
 		// Non-fatal — see doc comment. Historical "Warning: " prefix baked
 		// into the text itself, matching UninstallResult's own convention.
 		result.Notes = append(result.Notes, fmt.Sprintf("Warning: failed to undeploy some files: %v", err))
@@ -361,7 +370,7 @@ func (s *Service) disableRecorded(ctx context.Context, game *domain.Game, mod *d
 			wasOff = ref.Disabled
 		}
 	}
-	all := func(string) bool { return true }
+	all := func(domain.DeployPath) bool { return true }
 	cleared, err := s.clearRecorded(ctx, game, profileName, live, recordedClearOptions{
 		only:    modKeySet(mod.SourceID, mod.ID),
 		approve: all,
@@ -370,7 +379,7 @@ func (s *Service) disableRecorded(ctx context.Context, game *domain.Game, mod *d
 		warn:    func(msg string) { result.Warnings = append(result.Warnings, msg) },
 	})
 	if cleared != nil {
-		result.Removed = cleared.removed
+		result.Removed = displayStrings(cleared.removed)
 		result.Kept = append(result.Kept, cleared.kept...)
 	}
 	if err != nil {

@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,27 @@ const SourceLocal = "local"
 // table merge). Follows the SourceLocal precedent: a reserved sentinel
 // string, not a real ModSource registration.
 const SourceMerged = "lmm-merged"
+
+// SourceCollection is the source ID of a bundled collection item (#623):
+// an author's own files carried inside a `.lmmc` container's files/<item>/
+// tree, rather than fetched from a mod source. Like SourceMerged it is a
+// reserved sentinel, not a registered source a user configures: core
+// serves it from the containers it keeps (docs/collection-format.md,
+// "Bundled files"). A mod of this source has the id
+// "<collection id>.<item>" and its version is its files' digest.
+const SourceCollection = "lmm-collection"
+
+// IsReservedSourceID reports whether id is one of lmm's own source ids -
+// SourceLocal, SourceMerged, SourceCollection - which name no source a user
+// configures: a game's sources, a custom source definition and a login
+// refuse them (#623 review B2).
+func IsReservedSourceID(id string) bool {
+	switch id {
+	case SourceLocal, SourceMerged, SourceCollection:
+		return true
+	}
+	return false
+}
 
 // UpdatePolicy determines how a mod handles updates
 type UpdatePolicy int
@@ -89,6 +111,12 @@ type DownloadableFile struct {
 	Category    string `json:"category,omitempty"`    // Category: "MAIN", "OPTIONAL", "UPDATE", etc.
 	Description string `json:"description,omitempty"` // File description
 	SHA256      string `json:"sha256,omitempty"`      // Expected SHA-256 of the download (hex); empty = source declares no checksum
+	// MD5 and SHA1 are the other checksums a source may declare for the
+	// file (lowercase hex; CurseForge's hashes), empty when it declares
+	// none (#680). They identify an archive in hand among files that share
+	// its name; a download is verified against SHA256 alone.
+	MD5  string `json:"md5,omitempty"`
+	SHA1 string `json:"sha1,omitempty"`
 	// UploadedAt is when the source published this file (or, for a source
 	// whose "files" are versions, that version), for the install picker's
 	// date column (#433). Zero when the source reports none; omitzero, so
@@ -97,24 +125,61 @@ type DownloadableFile struct {
 }
 
 // EffectiveInstalledVersion resolves the version string that describes what
-// the selected files actually are: the primary selected file's Version when
-// it carries one, else the first selected file with a non-empty Version,
-// else modVersion (the mod-level version). Install-recording flows stamp
-// this onto the mod before downloading so the DB row, the profile
-// ModReference, and the cache directory key all describe the bytes on disk
-// (issue #94) instead of the mod-level latest.
+// the selected files actually are: a main file's Version, the primary one's
+// first, else the primary selected file's Version when it carries one, else
+// the first selected file with a non-empty Version, else modVersion (the
+// mod-level version). Install-recording flows stamp this onto the mod
+// before downloading so the DB row, the profile ModReference, and the cache
+// directory key all describe the bytes on disk (issue #94) instead of the
+// mod-level latest.
+//
+// A main file names the version first (#662): an optional, update or
+// miscellaneous file (IsSecondaryFileCategory) may carry its own version
+// beside any main file - a 1.2 patch for a 4.3 main file - and the mod is
+// still at 4.3, whichever of the two its source lists first.
 func EffectiveInstalledVersion(modVersion string, selected []*DownloadableFile) string {
-	for _, f := range selected {
-		if f != nil && f.IsPrimary && f.Version != "" {
-			return f.Version
-		}
+	if v := firstFileVersion(selected, true); v != "" {
+		return v
 	}
-	for _, f := range selected {
-		if f != nil && f.Version != "" {
-			return f.Version
-		}
+	if v := firstFileVersion(selected, false); v != "" {
+		return v
 	}
 	return modVersion
+}
+
+// firstFileVersion is the version of the primary selected file that carries
+// one, else of the first that does - among the main files only when
+// mainOnly.
+func firstFileVersion(selected []*DownloadableFile, mainOnly bool) string {
+	fits := func(f *DownloadableFile) bool {
+		return f != nil && f.Version != "" && (!mainOnly || !IsSecondaryFileCategory(f.Category))
+	}
+	for _, f := range selected {
+		if fits(f) && f.IsPrimary {
+			return f.Version
+		}
+	}
+	for _, f := range selected {
+		if fits(f) {
+			return f.Version
+		}
+	}
+	return ""
+}
+
+// IsSecondaryFileCategory reports whether a source's file category names a
+// file that goes beside a main one - OPTIONAL, UPDATE or MISCELLANEOUS, in
+// any case - rather than a main file (#662). Every other category counts as
+// main: an empty one (a source that does not classify its files), one lmm
+// does not know, and the archived ones (ARCHIVED, OLD_VERSION, DELETED),
+// where a source moves a file of any role, so an old main file there is
+// still a main file.
+func IsSecondaryFileCategory(category string) bool {
+	switch strings.ToUpper(category) {
+	case "OPTIONAL", "UPDATE", "MISCELLANEOUS":
+		return true
+	}
+	return false
 }
 
 // ModReference is a pointer to a mod (used in profiles, dependencies)
@@ -165,6 +230,105 @@ type ModReference struct {
 	// both tags omit the empty string, so every profile file and document
 	// written before the field existed is byte-identical.
 	Category string `yaml:"category,omitempty" json:"category,omitempty"`
+
+	// Fomod is the mod's recorded FOMOD installer choices (#614), user
+	// intent like Disabled and Category: it lives in the profile document
+	// and travels with export/import/duplicate/copy. The zero value means
+	// none are recorded, and both encodings omit it (FomodChoices.IsZero),
+	// so every profile file and document written before the field existed is
+	// byte-identical. An older lmm drops the key when it rewrites the file.
+	Fomod FomodChoices `yaml:"fomod,omitempty" json:"fomod,omitzero"`
+
+	// FomodFiles is the mod's recorded FOMOD choices PER FILE (#634), keyed
+	// by file id: the form a mod whose pinned files each carry their own
+	// installer records instead of Fomod (a mod with one installer keeps
+	// Fomod, written exactly as before). Profile state like Fomod, and
+	// omitted when empty, so every document without it is byte-identical.
+	// An older lmm ignores the key: it reads the mod as having no recorded
+	// choices, and a collection document that carries it requires the
+	// fomod_multi_file feature, which an older lmm refuses.
+	FomodFiles FomodFiles `yaml:"fomod_files,omitempty" json:"fomod_files,omitempty"`
+
+	// FomodOrder is the order a FomodFiles mod's files layer in its one
+	// cache entry, as file ids (#634): a later file's tree wins a path an
+	// earlier one also writes. Only an order something chose is recorded -
+	// a NexusMods collection's before/after rules between the mod's own
+	// files - and the files it does not name follow it by file id; absent,
+	// every file layers by file id. Part of the tree, so of its variant.
+	// Omitted when empty, and never written without FomodFiles.
+	FomodOrder []string `yaml:"fomod_order,omitempty" json:"fomod_order,omitempty"`
+
+	// FileList is the mod's exact file lists (#610, a NexusMods
+	// collection's replicate-mode `hashes`), keyed by file id: installing a
+	// file with one extracts only the listed paths and checks each one's
+	// md5. Patches is the mod's binary patches (#610), keyed by file id:
+	// each is applied to its file when the file's CRC32 is the recorded
+	// baseline, and refuses the install when it is not. Both change the
+	// tree a file installs to, so both are inputs of its cache variant.
+	// Profile state like Fomod: they travel with export/import/duplicate/
+	// copy, and both encodings omit them when empty, so every document
+	// without them is byte-identical. An older lmm ignores the keys; a
+	// collection document that carries them requires file_list or patches,
+	// which an older lmm refuses.
+	FileList FileLists   `yaml:"file_list,omitempty" json:"file_list,omitempty"`
+	Patches  FilePatches `yaml:"patches,omitempty" json:"patches,omitempty"`
+
+	// ModType is the mod's STATED type (#607): where the game deploys the
+	// whole mod, as a NexusMods collection records it (Vortex's
+	// details.type - "dinput" for a script extender, deployed to the game's
+	// install folder rather than its mod_path). The game's adapter maps it
+	// to a deploy root (adapter.RootForModType); a type the adapter does not
+	// know refuses the deploy rather than putting the files where they do
+	// nothing. Profile state, like Fomod: it travels with export/import/
+	// duplicate/copy, and the installed row keeps a copy (Mod.ModType) for
+	// the deploy to read. Empty - the game's default, per-file routing - for
+	// every mod but a collection's typed ones, and both encodings omit it,
+	// so every document written before the field existed is byte-identical.
+	ModType string `yaml:"mod_type,omitempty" json:"mod_type,omitempty"`
+
+	// FromCollection marks an entry the profile's collection brought in
+	// (#613, design §1 "Per-file pinning and locks"): a collection update
+	// moves such an entry to the new revision's pin, locked or not, through
+	// a sync-only bypass of the lock (the lock is the collection's). A user
+	// who locks, unlocks or otherwise edits the entry by hand clears it,
+	// and the entry is theirs from then on: an update that changes it is a
+	// conflict the user's version wins by default. It is this machine's
+	// record, like the import address: the profile file carries it
+	// (`from_collection: true`, config.ModReferenceConfig), an export or a
+	// collection document never does (yaml "-"), and a collection import
+	// sets it itself. omitzero in JSON, so every document for an entry
+	// without it is byte-identical.
+	FromCollection bool `yaml:"-" json:"from_collection,omitzero"`
+
+	// SubstitutedFor records that the collection pinned a file its source
+	// no longer offered, and the import installed the mod's current file
+	// instead (#657): the pin it stands in for. A collection update then
+	// knows the entry is not the user's edit - a new revision pinning the
+	// same gone file leaves it as it is, and one pinning another file is
+	// offered as the collection's change. This machine's record, like
+	// FromCollection: the profile file carries it, no export or document
+	// does (yaml "-"), and a user who takes the entry over clears both.
+	// nil for every other entry, and omitted.
+	SubstitutedFor *CollectionPin `yaml:"-" json:"substituted_for,omitempty"`
+
+	// Todo records why a collection item is not installed and what
+	// resolves it (#660): the import installs every item it can and leaves
+	// each one it could not in the profile, in its place, with this
+	// record. This machine's record, like SubstitutedFor: the profile file
+	// carries it (`todo:`), no export or document does (yaml "-"), and a
+	// successful install of the item clears it. nil for every other entry,
+	// and omitted.
+	Todo *CollectionTodo `yaml:"-" json:"todo,omitempty"`
+
+	// PendingInstall records that a profile import saved the entry without
+	// installing it (#687): `profile import --no-install`, a manual
+	// download, an install that failed. The entry is meant to be there with
+	// no install under the profile - `lmm profile apply` installs it - so
+	// verify does not report it as listed but not installed. This
+	// machine's record, like Todo: the profile file carries it
+	// (`pending_install: true`), no export or document does (yaml "-"),
+	// and any install of the mod under the profile clears it. omitzero.
+	PendingInstall bool `yaml:"-" json:"pending_install,omitzero"`
 
 	// External and UpdatedAt are DISPLAY facts a plan document carries so a
 	// renderer never has to print Version raw (#365, part of #269).
@@ -246,6 +410,29 @@ type Mod struct {
 	// the from-file install that follows. omitzero, so every document for a
 	// mod its source serves is byte-identical to what it was before.
 	ManualOnly bool `json:"manual_only,omitzero"`
+	// Distributable is the source's own explicit word on whether it serves
+	// this mod's files through its API (#627): non-nil only when the source
+	// said so either way (CurseForge's allowModDistribution, set only when
+	// the response carries the field). ManualOnly cannot carry it, because
+	// its false means both "the source serves it" and "the source said
+	// nothing". Core clears its manual-only record of a mod on an explicit
+	// true, and on nothing else: nil leaves the record as it is. Not on the
+	// wire - it is the source's report to core, not something a frontend
+	// shows (ManualOnly is).
+	Distributable *bool `json:"-"`
+	// Variant names which tree of Version's files this is, when the tree
+	// depends on more than the source file (#614: FOMOD installer choices,
+	// later an exact file list or applied patches). It is the cache key's
+	// Variant and the installed_mods.variant column, and it is NEVER part
+	// of Version: update checks, locks and version comparisons see the
+	// source's version only. Empty - the plain tree - for every mod whose
+	// files are just the source's. Not on the wire: it is a cache detail,
+	// not something a frontend shows or sends.
+	Variant string `json:"-"`
+	// ModType is the installed row's copy of its reference's stated mod type
+	// (ModReference.ModType, #607): the installed_mods.mod_type column, which
+	// every deploy of the row routes by. Not on the wire.
+	ModType string `json:"-"`
 }
 
 // InstalledMod tracks a mod installed in a profile
@@ -260,13 +447,28 @@ type InstalledMod struct {
 	// from file, a relink to another version, Steam updating a Workshop item
 	// it owns. InstalledAt never moves after the insert. Not UpdatedAt,
 	// which is when the SOURCE published the installed version.
-	LastUpdatedAt   time.Time  `json:"last_updated_at,omitzero"`
-	Enabled         bool       `json:"enabled"`                     // User intent: wants this mod active
-	Deployed        bool       `json:"deployed"`                    // Current state: files are in game directory
-	PreviousVersion string     `json:"previous_version,omitempty"`  // Version before last update (for rollback)
-	PreviousFileIDs []string   `json:"previous_file_ids,omitempty"` // File IDs before last update (for rollback)
-	LinkMethod      LinkMethod `json:"link_method"`                 // How the mod was deployed (symlink, hardlink, copy)
-	FileIDs         []string   `json:"file_ids,omitempty"`          // Source-specific file IDs that were downloaded
+	LastUpdatedAt   time.Time `json:"last_updated_at,omitzero"`
+	Enabled         bool      `json:"enabled"`                     // User intent: wants this mod active
+	Deployed        bool      `json:"deployed"`                    // Current state: files are in game directory
+	PreviousVersion string    `json:"previous_version,omitempty"`  // Version before last update (for rollback)
+	PreviousFileIDs []string  `json:"previous_file_ids,omitempty"` // File IDs before last update (for rollback)
+	// PreviousVariant is the Variant of PreviousVersion's tree (#614), so a
+	// rollback restores the right cache entry. Moves with PreviousVersion;
+	// not on the wire, like Variant.
+	PreviousVariant string `json:"-"`
+	// PreviousFomod is the FOMOD installer choices PreviousVersion was
+	// installed with (#614), restored to the profile by a rollback. Not on
+	// the wire.
+	PreviousFomod FomodChoices `json:"-"`
+	// PreviousFomodFiles is PreviousFomod's per-file form (#634), for a
+	// mod whose previous version was installed with several installers.
+	// Not on the wire.
+	PreviousFomodFiles FomodFiles `json:"-"`
+	// PreviousFomodOrder is PreviousFomodFiles' layer-order hint (#634).
+	// Not on the wire.
+	PreviousFomodOrder []string   `json:"-"`
+	LinkMethod         LinkMethod `json:"link_method"`        // How the mod was deployed (symlink, hardlink, copy)
+	FileIDs            []string   `json:"file_ids,omitempty"` // Source-specific file IDs that were downloaded
 	// AdoptedInPlace marks a mod `lmm import` scan mode adopted where it
 	// sat in the game directory (#516): lmm never downloaded it, so on a
 	// game not in copy mode it has no cache entry, and verify neither calls
@@ -302,6 +504,20 @@ type InstalledMod struct {
 	// meaningful when External; recorded at adopt time so no flow needs to
 	// re-scan Steam's libraries just to report where a mod lives.
 	ExternalPath string `json:"external_path,omitempty"`
+	// ManagedElsewhere marks a mod the user handed to another program
+	// (#684): something other than lmm - an addon's own updater, a game
+	// launcher, a self-updating tool - installs and updates its files, so
+	// lmm tracks and shows the mod and leaves its files alone. Such a row
+	// is External too: External is "lmm does not own these files", and
+	// this is the second kind of it, beside the Steam Workshop item a
+	// source's own client owns (SourceExternal). Unlike that kind it is
+	// per profile, applies to a mod from any source, can be turned off,
+	// and still takes part in conflict detection. omitzero.
+	ManagedElsewhere bool `json:"managed_elsewhere,omitzero"`
+	// ManagedBy is the user's free-text note naming that program, e.g.
+	// "TradeSkillMaster app"; empty when the user named none. Only
+	// meaningful when ManagedElsewhere. omitempty.
+	ManagedBy string `json:"managed_by,omitempty"`
 	// SkippedVersion is the pending update the user chose to skip (#542),
 	// without pinning the mod: an update check leaves out any offer that is
 	// not newer than it, so the skip lasts until the source publishes
@@ -309,6 +525,22 @@ type InstalledMod struct {
 	// UpdatePolicy and never written to a profile; an applied update clears
 	// it. Empty when nothing is skipped.
 	SkippedVersion string `json:"skipped_version,omitempty"`
+}
+
+// SourceExternal reports whether the mod is external because its source's
+// own client owns its files - a Steam Workshop item (#269) - rather than
+// because the user handed it to another program (ManagedElsewhere, #684).
+// The Steam-specific behaviour (revision tracking, the revision-date
+// version display, game-global scope) is this kind's alone.
+func (m InstalledMod) SourceExternal() bool { return m.External && !m.ManagedElsewhere }
+
+// ManagedByLabel is how a surface names the program that manages a
+// managed-elsewhere mod: the user's note, else "another program".
+func (m InstalledMod) ManagedByLabel() string {
+	if m.ManagedBy != "" {
+		return m.ManagedBy
+	}
+	return "another program"
 }
 
 // Update represents an available update for an installed mod
@@ -340,6 +572,31 @@ type Update struct {
 	// may differ from InstalledMod.Version.
 	Locked        bool   `json:"locked,omitempty"`
 	LockedVersion string `json:"locked_version,omitempty"`
+}
+
+// FomodRecord is the reference's recorded FOMOD choices in either form
+// (#634).
+func (r ModReference) FomodRecord() FomodRecord {
+	return FomodRecord{Choices: r.Fomod, Files: r.FomodFiles, Order: r.FomodOrder}
+}
+
+// SetFomodRecord records rec on the reference: the per-file form clears the
+// single one and the other way round, so the reference never carries both.
+func (r *ModReference) SetFomodRecord(rec FomodRecord) {
+	if rec.PerFile() {
+		r.Fomod, r.FomodFiles, r.FomodOrder = FomodChoices{}, rec.Files.Clone(), slices.Clone(rec.Order)
+		if len(r.FomodOrder) == 0 {
+			r.FomodOrder = nil
+		}
+		return
+	}
+	r.Fomod, r.FomodFiles, r.FomodOrder = rec.Choices, nil, nil
+}
+
+// PreviousFomodRecord is the row's previous FOMOD choices in either form
+// (#634).
+func (m InstalledMod) PreviousFomodRecord() FomodRecord {
+	return FomodRecord{Choices: m.PreviousFomod, Files: m.PreviousFomodFiles, Order: m.PreviousFomodOrder}
 }
 
 // ModKey returns a unique lookup key for a mod: "sourceID:modID".

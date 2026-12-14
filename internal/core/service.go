@@ -21,6 +21,7 @@ import (
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/larian"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/linker"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
@@ -96,6 +97,10 @@ type ServiceConfig struct {
 type DownloadModResult struct {
 	FilesExtracted int    `json:"files_extracted"` // Number of files extracted
 	Checksum       string `json:"checksum"`        // MD5 hash of downloaded archive
+
+	// fomod is the FOMOD resolve step's outcome when the file was an
+	// installer (#614), for the flow to record; nil otherwise.
+	fomod *fomodResolved
 }
 
 // Service is the application facade every frontend talks to.
@@ -114,10 +119,13 @@ type DownloadModResult struct {
 // serialized through this semaphore; Phase 2 lifts those flows into
 // serialized Service methods.
 type Service struct {
-	config   *config.Config
-	db       *db.DB
-	cache    *cache.Cache
-	registry *source.Registry
+	config *config.Config
+	db     *db.DB
+	// fileLists is the file-list store's in-memory half (#676,
+	// mod_file_lists.go).
+	fileLists fileListState
+	cache     *cache.Cache
+	registry  *source.Registry
 	// adapters is the game-adapter registry (#353). Never nil: NewService
 	// substitutes adapter.NewRegistry() for a nil ServiceConfig.Adapters,
 	// so AdapterFor always has at least the built-in identity to resolve.
@@ -141,10 +149,19 @@ type Service struct {
 	// composition root calls SetLauncher. Atomic: it is set once at
 	// startup and read by concurrent queries (GameStatus).
 	launcherPtr atomic.Pointer[Launcher]
+	// knownGames reads lmm's curated game catalog (#606), nil until the
+	// composition root calls SetKnownGames. Atomic for launcherPtr's
+	// reason.
+	knownGames atomic.Pointer[func() []KnownGame]
 	// gameProbePtr is how this Service tells a running game (#587), nil
 	// until the composition root calls SetGameProbe. Atomic for the same
 	// reason as launcherPtr.
 	gameProbePtr atomic.Pointer[GameProbe]
+	// steamLibrariesPtr lists every Steam library on the machine, for the
+	// compatdata probe a game's prefix is derived by (#605); nil until the
+	// composition root calls SetSteamLibraries, which leaves only an
+	// explicit `prefix:` resolvable. Atomic for launcherPtr's reason.
+	steamLibrariesPtr atomic.Pointer[func() []string]
 	// launchMu guards launchMethods, the launch methods registered after
 	// the built-in ones (RegisterLaunchMethod).
 	launchMu      sync.Mutex
@@ -160,10 +177,21 @@ type Service struct {
 	verifyMemoMu sync.Mutex
 	verifyMemo   map[string]verifyMemoEntry
 	opGen        uint64
-	downloader   *Downloader
-	extractor    *Extractor
-	log          *slog.Logger     // Diagnostics logger; nil means discard (see logger()).
-	nowFunc      func() time.Time // ServiceConfig.Now; nil means time.Now (see now()).
+	// overrideMemo caches the drift summary's override count per (game,
+	// profile), keyed on overrideFingerprint (#641): the status the web UI
+	// polls does not walk the deployed tree again while nothing changed.
+	overrideMemoMu sync.Mutex
+	overrideMemo   map[string]overrideMemoEntry
+
+	// snapshotNames keeps each snapshot file's mod names (#686,
+	// drift_names.go) until the file changes: the drift summary names a
+	// mod no profile has from them, on every status poll.
+	snapshotNamesMu sync.Mutex
+	snapshotNames   map[string]snapshotNamesEntry
+	downloader      *Downloader
+	extractor       *Extractor
+	log             *slog.Logger     // Diagnostics logger; nil means discard (see logger()).
+	nowFunc         func() time.Time // ServiceConfig.Now; nil means time.Now (see now()).
 
 	configDir string
 	dataDir   string
@@ -175,6 +203,37 @@ type Service struct {
 	// originalsStoreFor's own comment for why sharing matters.
 	originalsMu     sync.Mutex
 	originalsStores map[string]*originalsStore
+
+	// heirFlows is the running mutation's heirFlow per game (#633): what
+	// its removals know about the mods that may take a shared path. Ended
+	// with the mutation (beginOp).
+	heirFlowsMu sync.Mutex
+	heirFlows   map[string]*heirFlow
+
+	// recipePins are the collection recipes the running mutation read for
+	// a FOMOD replay's md5 pin (#609), by game and collection revision:
+	// each is read - or fails - at most once per flow. beginOp's release
+	// forgets them.
+	recipePinsMu sync.Mutex
+	recipePins   map[string]*recipePin
+	// collectionRevisions keeps each collection's latest-revision answer
+	// for collectionRevisionTTL (#673 review), by source, game and slug, so
+	// every page open is not a request; a refresh bypasses it and a
+	// collection update forgets it (collection_revision.go).
+	collectionRevisionsMu sync.Mutex
+	collectionRevisions   map[string]collectionRevisionEntry
+	// prefixRoots remembers, per game, the prefix withPrefixRoot last
+	// resolved (#636), so GetGame and ListGames do not scan every Steam
+	// library on every call. An entry is used only while it is fresh, the
+	// game's prefix settings are the ones it was resolved for, and its
+	// user directory still checks out (prefixRootMemo).
+	prefixRootsMu sync.Mutex
+	prefixRoots   map[string]prefixRootMemo
+	// pakMeta caches the modules a Baldur's Gate 3 .pak declares (#646),
+	// by the file's identity, size and modification time (pakModules):
+	// every deploy reads them for the game's mod list.
+	pakMetaMu sync.Mutex
+	pakMeta   map[pakMetaKey][]larian.Module
 	// opLockPath is ServiceConfig.OpLockPath: the advisory lock file
 	// beginOp takes around every mutation, or "" for no cross-process lock.
 	opLockPath string
@@ -186,6 +245,10 @@ type Service struct {
 	// returns, so a false here stays false - which is what lets beginOp and
 	// every enable skip the backfill with one atomic load.
 	backfillPending atomic.Bool
+	// schemaRefused is CheckSchema's remembered refusal (#648): set once
+	// another, newer lmm has migrated the database under this Service, and
+	// never cleared, since a schema never goes back down.
+	schemaRefused atomic.Pointer[SchemaUpgradedError]
 
 	// beforeProfileBackfillScan, when non-nil, runs once the backfill holds
 	// the mutation slot, immediately before it reads its rows. Test-only
@@ -219,6 +282,12 @@ type Service struct {
 	// production.
 	beforeInstallReplace func()
 
+	// importSwitchPlanned, when non-nil, runs between an import's switch
+	// plan and its apply (#666), inside their one mutation slot. Test-only
+	// seam (export_test.go's SetImportSwitchPlannedForTest); always nil in
+	// production.
+	importSwitchPlanned func()
+
 	// afterInstallSave, when non-nil, runs immediately after a successful
 	// SaveInstalledMod call in the BATCH install engine (applyInstallBatchMod)
 	// - the only point between the DB row landing and ensureProfileExists's
@@ -228,6 +297,21 @@ type Service struct {
 	// completeProfileWrite. Test-only seam (export_test.go's
 	// SetAfterInstallSaveForTest); always nil in production.
 	afterInstallSave func()
+	// reinstallTxnOpened, when non-nil, is told the key of every
+	// same-version reinstall transaction fillPrimaryCache opens (#614):
+	// tests pin that a reinstall takes that branch. Always nil in
+	// production.
+	reinstallTxnOpened func(cache.Key)
+
+	// refBatchItems, when positive, replaces refBatchItems as the size of
+	// every profileRefBatch this Service makes (#661). Test-only seam
+	// (export_test.go's SetRefBatchItemsForTest); always 0 in production.
+	refBatchItems int
+	// profileSaves counts the profile saves of every ProfileManager this
+	// Service hands out (#661): the ratchet that holds an import's profile
+	// writes to its batches reads it (export_test.go's
+	// ProfileSavesForTest). Counting is all it does.
+	profileSaves atomic.Int64
 
 	// afterDeployLink, when non-nil, runs after the Installer has placed a
 	// file in the game directory and before it records the deployed_files
@@ -243,6 +327,13 @@ type Service struct {
 	// was classified (#413 fix round 4). Test-only seam (export_test.go's
 	// SetNestedTreeHookForTest); always nil in production.
 	nestedTreeHook func(stage string)
+
+	// afterExtract, when non-nil, runs with the archive's base name just
+	// after an acquire extracts it into its pristine tree and before the
+	// FOMOD resolve and the adapter's layout - where a test stands in for
+	// an extractor or a layout that panics (#628). Test-only seam
+	// (export_test.go's SetAfterExtractForTest); always nil in production.
+	afterExtract func(archive string)
 }
 
 // NewService creates a new core service instance
@@ -262,7 +353,8 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	dbPath := filepath.Join(cfg.DataDir, "lmm.db")
 	database, err := db.OpenWithOptions(dbPath, db.Options{Logger: log, KeyPath: cfg.KeyPath, WarnWriter: cfg.WarnWriter})
 	if err != nil {
-		return nil, fmt.Errorf("opening database: %w", err)
+		// #648 review: a too-new database carries its details as data.
+		return nil, openRefusal(err)
 	}
 
 	// Load games. The fingerprint is taken BEFORE the read on purpose: a
@@ -320,6 +412,9 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	// ReadDir of a directory that is usually absent, so it costs an open
 	// nothing measurable.
 	svc.sweepRetainedDownloads()
+	svc.sweepFomodImages()
+	// #644: and the staged import trees a killed lmm left behind.
+	svc.sweepStaleImportEntries()
 
 	return svc, nil
 }
@@ -593,6 +688,10 @@ func (s *Service) RegisterSource(src source.ModSource) {
 }
 
 // GetSource retrieves a source by ID
+//
+// Registered sources only: the lmm-collection source (#623) is not one, so
+// it can never be configured as a game's source, logged in to, or indexed.
+// The install paths reach it through sourceByID.
 func (s *Service) GetSource(id string) (source.ModSource, error) {
 	return s.registry.Get(id)
 }
@@ -607,9 +706,16 @@ func (s *Service) sourceDisplayName(id string) string {
 	return id
 }
 
-// ValidateInstallFileSelection rejects an install selection that mixes a
-// merge-compiling game's exmodz variant with any other file (#211): the two
-// are alternate forms of the same mod, and installing both double-applies
+// ValidateInstallFileSelection rejects an install selection that cannot be
+// installed as one mod. Two rules, in this order:
+//
+//   - Files of more than one version of the mod (#647):
+//     *MixedVersionSelectionError. A file with no version is compatible with
+//     any one version. ApplyInstall runs this on its final selection, so a
+//     frontend calling it first (the CLI's --file) only refuses earlier.
+//   - A merge-compiling game's exmodz variant with any other file (#211).
+//
+// The second rule in full: the exmodz variant and its pak sibling are alternate forms of the same mod, and installing both double-applies
 // its table edits (the pak deploys standalone while the exmodz joins the
 // merged pak). A game with no compile capability is never restricted, and
 // single-file selections are always fine.
@@ -625,6 +731,9 @@ func (s *Service) sourceDisplayName(id string) string {
 func (s *Service) ValidateInstallFileSelection(game *domain.Game, files []domain.DownloadableFile) error {
 	if len(files) < 2 {
 		return nil
+	}
+	if err := mixedVersionSelection(files); err != nil {
+		return err
 	}
 	mc, ok := s.optionalCompiler(game)
 	if !ok {
@@ -1462,7 +1571,7 @@ func rankAggregate(mods []domain.Mod, query string) {
 
 // GetMod retrieves a specific mod from a source
 func (s *Service) GetMod(ctx context.Context, sourceID, gameID, modID string) (*domain.Mod, error) {
-	src, err := s.registry.Get(sourceID)
+	src, err := s.sourceByID(sourceID)
 	if err != nil {
 		return nil, err
 	}
@@ -1493,14 +1602,13 @@ func (s *Service) GetMod(ctx context.Context, sourceID, gameID, modID string) (*
 // configured game the files are for, nil for none: a source may offer a game
 // only the files it accepts (source.WithGame, #544), so a frontend listing
 // files to choose from passes the game it will install into.
+//
+// #676: for a source with a change signal, the list is answered from the
+// last one it gave while the source vouches the mod unchanged since
+// (mod_file_lists.go); modFilesWanting is the same for a flow that knows
+// which file IDs it needs.
 func (s *Service) GetModFiles(ctx context.Context, game *domain.Game, sourceID string, mod *domain.Mod) ([]domain.DownloadableFile, error) {
-	src, err := s.registry.Get(sourceID)
-	if err != nil {
-		return nil, err
-	}
-
-	files, err := src.GetModFiles(source.WithGame(ctx, game), mod)
-	return sanitizeSourceFiles(files), err // #594
+	return s.modFilesWanting(ctx, game, sourceID, mod, nil)
 }
 
 // gameOrNil is the configured game id names, nil when there is none.
@@ -1514,12 +1622,18 @@ func (s *Service) gameOrNil(id string) *domain.Game {
 // ResolveModVersion fetches mod's raw file list from sourceID and resolves
 // version against it via ResolveVersionFiles (#96). The list is deliberately
 // unfiltered - archived files are exactly what a version pin usually names.
+//
+// #676: a version that does not resolve in a stored list is looked for
+// once more in the source's own, before it is an error.
 func (s *Service) ResolveModVersion(ctx context.Context, game *domain.Game, sourceID string, mod *domain.Mod, version string) ([]domain.DownloadableFile, error) {
-	files, err := s.GetModFiles(ctx, game, sourceID, mod)
+	files, stored, err := s.modFilesFrom(ctx, game, sourceID, mod, nil)
 	if err != nil {
 		return nil, fmt.Errorf("listing files for version resolution: %w", err)
 	}
-	return ResolveVersionFiles(sourceID, files, version)
+	_, resolved, err := reselectFresh(ctx, s, game, sourceID, mod, nil, files, stored, func(files []domain.DownloadableFile) ([]domain.DownloadableFile, error) {
+		return ResolveVersionFiles(sourceID, files, version)
+	})
+	return resolved, err
 }
 
 // ErrSourceVersionsUnsupported is source.ErrNotSupported, re-exported so a
@@ -1575,344 +1689,70 @@ func (s *Service) SourceCapabilities(sourceID string) (source.Capabilities, erro
 // (verify_test.go) now seeds the same "cached, no checksum" state through
 // PlanInstall/ApplyInstall with InstallOptions.SkipVerify; internal/core's
 // own fixtures use the DownloadModForTest shim (export_test.go).
-func (s *Service) downloadMod(ctx context.Context, sourceID string, game *domain.Game, mod *domain.Mod, file *domain.DownloadableFile, sink EventSink) (result *DownloadModResult, err error) {
-	return s.downloadModToCache(ctx, s.GetGameCache(game), sourceID, game, mod, file, sink)
-}
-
-// downloadModToCache fetches file into gameCache. Any failure comes back as a
-// *DownloadError carrying the mod's page (#513), with the failure's own text.
-func (s *Service) downloadModToCache(ctx context.Context, gameCache *cache.Cache, sourceID string, game *domain.Game, mod *domain.Mod, file *domain.DownloadableFile, sink EventSink) (*DownloadModResult, error) {
-	result, err := s.fetchFileToCache(ctx, gameCache, sourceID, game, mod, file, sink)
-	if game != nil {
-		s.noteDownloadOutcome(ctx, game.ID, sourceID, mod, err) // #543
-	}
-	if err != nil {
-		return nil, asDownloadError(err, sourceID, mod, file)
-	}
-	return result, nil
-}
-
-func (s *Service) fetchFileToCache(ctx context.Context, gameCache *cache.Cache, sourceID string, game *domain.Game, mod *domain.Mod, file *domain.DownloadableFile, sink EventSink) (result *DownloadModResult, err error) {
-
-	// Note: We intentionally do NOT check if cache exists here.
-	// A mod can have multiple downloadable files (e.g., main mod + optional patches),
-	// and each file should be downloaded and extracted to the cache.
-	// The cache directory may already exist from a previous file download.
-
-	// Get the source so we can gate the local-ingest branch below to sources
-	// that are actually allowed to serve local files.
-	src, err := s.registry.Get(sourceID)
-	if err != nil {
-		return nil, fmt.Errorf("getting source: %w", err)
-	}
-
-	url, err := src.GetDownloadURL(ctx, mod, file.ID)
-	if err != nil {
-		// A source that cannot serve a URL at all may still be able to
-		// FETCH the file itself (#269 Tier 3: a steamcmd shell-out is a
-		// subprocess, not a URL). The fallback is gated on the source
-		// saying exactly that - ErrNotSupported - so a real failure from a
-		// source that also implements Fetcher (a 500, a bad key) still
-		// fails here instead of quietly taking a different route.
-		fetcher, isFetcher := src.(source.Fetcher)
-		if !isFetcher || !errors.Is(err, source.ErrNotSupported) {
-			return nil, fmt.Errorf("getting download URL: %w", err)
-		}
-		return s.fetchModToCache(ctx, gameCache, fetcher, sourceID, game, mod, file, sink)
-	}
-
-	if localPath, ok := strings.CutPrefix(url, "file://"); ok {
-		// Only a source.LocalFileServer is allowed to serve local files. A
-		// remote source (NexusMods, CurseForge, a compromised custom
-		// API/manifest source, ...) returning file:// must never be trusted
-		// to read arbitrary paths off disk into the cache.
-		lfs, servesLocal := src.(source.LocalFileServer)
-		if !servesLocal || !lfs.ServesLocalFiles() {
-			return nil, fmt.Errorf("source %q returned a local file:// URL but is not a directory source", sourceID)
-		}
-		return s.ingestLocalToCache(ctx, gameCache, game, mod, file, localPath, sink)
-	}
-
-	// Stage the download under the data dir, not $TMPDIR — see newStagingDir.
-	tempDir, err := newStagingDir(s.stagingRoot(), "lmm-download-*")
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if cerr := os.RemoveAll(tempDir); err == nil && cerr != nil {
-			err = fmt.Errorf("removing temp directory: %w", cerr)
-		}
-	}()
-
-	// Download the file. safeFileName sanitizes file.FileName - a
-	// SOURCE-CONTROLLED value (NexusMods/CurseForge/Icarus/a custom source's
-	// own declared filename) - before it is ever used as a path component:
-	// an entry like "../../evil" would otherwise let a malicious or buggy
-	// source escape tempDir/stagePath (#196 review). Used for every
-	// path-construction use of the filename below; file.FileName itself is
-	// left untouched for display purposes (the SHA256 mismatch message).
-	safeFileName := filepath.Base(file.FileName)
-	archivePath := filepath.Join(tempDir, safeFileName)
-
-	// An earlier ingest of this exact file may have been refused for a
-	// reason the user answers by reconfiguring the GAME (#359's loader
-	// precondition), in which case the bytes were kept and there is nothing
-	// to fetch (retained_download.go). Everything below runs unchanged
-	// either way - but note WHAT the checks below then check: a reuse
-	// rebuilds DownloadResult from the retention's sidecar, so the SHA256
-	// and exact-size comparisons are against the values the original
-	// download RECORDED, not a re-hash of the retained file. That is
-	// deliberate rather than an oversight: the sidecar is written last
-	// (storeRetainedDownload), so a retention interrupted mid-move has no
-	// sidecar at all and reuseRetainedDownload rejects it outright instead
-	// of trusting a truncated archive.
-	// Whichever branch below reaches the cache, the retained copy is dead
-	// weight once it does - so the drop is deferred on success rather than
-	// written after one of the three commits. Written after the extract
-	// commit alone, it left a retention behind whenever the same file was
-	// later ingested through the compile or copy branch.
-	defer func() {
-		if err == nil {
-			s.dropRetainedDownload(sourceID, mod.ID, file.ID)
-		}
-	}()
-
-	retainedPath, downloadResult, reused := s.reuseRetainedDownload(sourceID, mod.ID, file.ID)
-	if !reused {
-		var headers map[string]string
-		if hp, ok := src.(source.DownloadHeaderProvider); ok {
-			headers = hp.DownloadHeaders(url)
-		}
-		downloadResult, err = s.downloader.DownloadWithHeaders(ctx, url, archivePath, headers, sink)
-		if err != nil {
-			return nil, fmt.Errorf("downloading mod: %w", err)
-		}
-	} else {
-		archivePath = retainedPath
-	}
-
-	if file.SHA256 != "" && !strings.EqualFold(downloadResult.SHA256, file.SHA256) {
-		return nil, fmt.Errorf("verifying download of %s: sha256 mismatch: source declares %s, downloaded file is %s",
-			file.FileName, file.SHA256, downloadResult.SHA256)
-	}
-
-	// A source.ExactFileSizer declares its sizes to the byte, so a body
-	// that does not match one is a truncated or wrong file - the only
-	// integrity check available on a CDN that publishes no checksum (#269
-	// Tier 3's legacy file_url items). The partial is removed here rather
-	// than left for the deferred staging teardown, so the failure itself
-	// leaves nothing behind.
-	if es, ok := src.(source.ExactFileSizer); ok && es.ExactFileSizes() && file.Size > 0 && downloadResult.Size != file.Size {
-		_ = os.Remove(downloadResult.Path)
-		return nil, fmt.Errorf("verifying download of %s: size mismatch: source declares %d bytes, downloaded file is %d",
-			file.FileName, file.Size, downloadResult.Size)
-	}
-
-	// Extract to cache location
-	cachePath, stagePath, err := prepareStaging(ctx, gameCache, game, mod)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if rmErr := os.RemoveAll(stagePath); rmErr != nil {
-			s.logger().Debug("removing staging directory failed", "path", stagePath, "err", rmErr)
-		}
-	}()
-
-	// convertEligiblePak requires BOTH the game's own eligibility (deploy
-	// mode + ConvertPaks) AND a compile-capable ADAPTER (#221 I1 fix, as
-	// U2/#412 rephrases it): the game flags alone don't decide, so a raw
-	// pak for a game whose adapter cannot compile must fall through to the
-	// legacy extract/copy path below - exactly as it did before #221 -
-	// rather than hard-erroring the whole download. Unlike a .exmodz file,
-	// which has no other valid interpretation and so still hard-errors
-	// (see the !ok check below).
-	//
-	// The question used to be asked of the SOURCE, which is what made an
-	// Icarus .pak from NexusMods un-compilable while the identical file
-	// from Project Daedalus compiled. One game, one adapter, one answer.
-	mc, isMergeCompiler := s.optionalCompiler(game)
-	convertEligiblePak := isMergeCompiler && isConvertEligibleArtifact(game, mc, safeFileName)
-	if game.DeployMode == domain.DeployCompile && (s.isNativeMergeFile(game, mc, safeFileName) || convertEligiblePak) {
-		if !isMergeCompiler {
-			return nil, fmt.Errorf("game %q requires DeployCompile but its adapter %q cannot compile (file %q from source %q)", game.ID, s.AdapterName(game), safeFileName, src.ID())
-		}
-		if err := mc.ValidateSource(archivePath); err != nil {
-			return nil, fmt.Errorf("validating %s: %w", safeFileName, err)
-		}
-		// Unlike copyFileStreaming (which mkdirs its destination itself),
-		// the retained-source write below needs stagePath to exist first.
-		if err := os.MkdirAll(stagePath, 0755); err != nil {
-			return nil, fmt.Errorf("preparing staging: %w", err)
-		}
-		retainedPath := filepath.Join(stagePath, cache.RetainedSourceName(file.ID))
-		if err := copyFileStreaming(archivePath, retainedPath); err != nil {
-			return nil, fmt.Errorf("retaining %s: %w", safeFileName, err)
-		}
-		// exmodz: members nil (#197) - the merged pak is the only artifact.
-		// pak (#221): ALSO keep a deployable copy as the sole member, so the
-		// default state is raw-deploy (today's behavior); the first
-		// successful merge flips the manifest to nil (syncMergedPak's
-		// reconcile) and the merged pak takes over.
-		var members []string
-		if convertEligiblePak {
-			deployablePath := filepath.Join(stagePath, safeFileName)
-			if err := copyFileStreaming(archivePath, deployablePath); err != nil {
-				return nil, fmt.Errorf("staging deployable pak %s: %w", safeFileName, err)
-			}
-			members = []string{safeFileName}
-		}
-		if err := commitStagedCacheWithMarker(cachePath, stagePath, file.ID, members); err != nil {
-			return nil, err
-		}
-		return &DownloadModResult{FilesExtracted: len(members), Checksum: downloadResult.Checksum}, nil
-	}
-
-	if game.DeployMode == domain.DeployCopy || !s.extractor.CanExtract(archivePath) {
-		// Copy mode: game wants files as-is (e.g., Hytale .zip mods)
-		// Or not an archive - just copy to cache. copyFileStreaming mkdirs
-		// stagePath itself (importer.go), so no MkdirAll needed here.
-		destPath := filepath.Join(stagePath, safeFileName)
-		if err := copyFileStreaming(archivePath, destPath); err != nil {
-			return nil, fmt.Errorf("copying to cache: %w", err)
-		}
-		if err := commitStagedCacheWithMarker(cachePath, stagePath, file.ID, []string{safeFileName}); err != nil {
-			return nil, err
-		}
-		return &DownloadModResult{
-			FilesExtracted: 1,
-			Checksum:       downloadResult.Checksum,
-		}, nil
-	}
-
-	members, err := s.extractIntoStaging(ctx, game, mod, archivePath, cachePath, stagePath, sink)
-	if err != nil {
-		s.retainRefusedDownload(err, sourceID, mod.ID, file.ID, archivePath, downloadResult)
-		return nil, fmt.Errorf("extracting mod: %w", err)
-	}
-	if err := commitStagedCacheWithMarker(cachePath, stagePath, file.ID, members); err != nil {
-		return nil, err
-	}
-
-	// Count extracted files
-	files, err := gameCache.ListFiles(game.ID, mod.SourceID, mod.ID, mod.Version)
-	if err != nil {
-		return nil, err
-	}
-
-	return &DownloadModResult{
-		FilesExtracted: len(files),
-		Checksum:       downloadResult.Checksum,
-	}, nil
-}
-
-// ingestLocalToCache copies a local mod (directory or archive) into the cache
-// using the same staging/commit flow as downloaded mods. Local ingests have no
-// HTTP download checksum, so DownloadModResult.Checksum is computed from the
-// SOURCE instead (#164): the MD5 of the local file for file/archive ingests
-// (the same fingerprint the download path records for a fetched archive), or
-// a deterministic digest over the member set for directory ingests
-// (digestDirectoryMembers). Both are pure functions of the source content, so
-// a later re-ingest of an unchanged source reproduces the stored value and
-// install/verify --fix converge instead of looping on NO CHECKSUM. A
-// directory with no regular files yields an empty checksum - nothing to
-// fingerprint - and callers must report that honestly.
 //
-// sink receives the archive's download-time warnings (#425) - the same
-// DownloadWarning events a fetched archive raises - and may be nil.
+// fx is what a FOMOD installer in the file is installed with (#614). When
+// the file is one, mod.Variant becomes the resolved tree's variant, so a
+// mod's later files commit into the same entry and the caller's row names
+// it; the result carries the choices to record.
+func (s *Service) downloadMod(ctx context.Context, sourceID string, game *domain.Game, mod *domain.Mod, file *domain.DownloadableFile, fx fomodInput, sink EventSink) (result *DownloadModResult, err error) {
+	return s.downloadModToCache(ctx, s.GetGameCache(game), sourceID, game, mod, file, fx, sink)
+}
+
+// downloadModToCache fetches file into gameCache: acquire then commit, back
+// to back (acquire.go). Any failure comes back as a *DownloadError carrying
+// the mod's page (#513), with the failure's own text.
+func (s *Service) downloadModToCache(ctx context.Context, gameCache *cache.Cache, sourceID string, game *domain.Game, mod *domain.Mod, file *domain.DownloadableFile, fx fomodInput, sink EventSink) (*DownloadModResult, error) {
+	a, err := s.acquireFile(ctx, gameCache, sourceID, game, mod, file, fx, sink)
+	if err != nil {
+		return nil, err
+	}
+	defer a.release()
+	res, err := s.commitAcquired(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	if a.fomod != nil {
+		res.fomod = a.fomod
+	}
+	if a.fomod != nil || !a.treeInputs.IsZero() {
+		// #610: a file list or patches name the entry as choices do.
+		mod.Variant = a.mod.Variant
+	}
+	return res, nil
+}
+
+// rebuildModFile is downloadMod for a repair of ONE file of an installed
+// row's own cache entry (#614): the file commits into variant's entry only
+// when it resolves to that variant - a FOMOD file whose recorded choices
+// now build another tree is refused with ReasonFomodReanswer before
+// anything is committed - and it commits seeded, beside the row's other
+// files. A row in a file-set entry (#639) - variant the file-set variant
+// of the resolved tree and rowFileIDs - is that tree too.
+func (s *Service) rebuildModFile(ctx context.Context, sourceID string, game *domain.Game, mod *domain.Mod, file *domain.DownloadableFile, fx fomodInput, variant string, rowFileIDs []string, sink EventSink) (*DownloadModResult, error) {
+	mod.Variant = variant
+	a, err := s.acquireFile(ctx, s.GetGameCache(game), sourceID, game, mod, file, fx, sink)
+	if err != nil {
+		return nil, err
+	}
+	defer a.release()
+	if a.fomod != nil && !isTreeOf(variant, a.mod.Variant, rowFileIDs) {
+		return nil, &FomodInstallError{SourceID: mod.SourceID, ModID: mod.ID, Name: mod.Name, Reason: ReasonFomodReanswer}
+	}
+	a.mod.Variant = variant
+	return s.commitAcquired(ctx, a)
+}
+
+// ingestLocalToCache copies a local mod (directory or archive) into the
+// cache through the same acquire/commit pair as a download - see
+// acquireLocal for the checksum each kind records. sink receives the
+// archive's download-time warnings (#425) and may be nil.
 func (s *Service) ingestLocalToCache(ctx context.Context, gameCache *cache.Cache, game *domain.Game, mod *domain.Mod, file *domain.DownloadableFile, localPath string, sink EventSink) (*DownloadModResult, error) {
-	info, err := os.Stat(localPath)
-	if err != nil {
-		return nil, fmt.Errorf("local mod path: %w", err)
-	}
-
-	// #166: a directory ingest REPLACES the cache entry instead of overlaying
-	// it, so it stages UNSEEDED - seeding from the existing entry would let
-	// members deleted from the source survive every re-ingest (verify --fix,
-	// a re-download into a retained entry) and stay deployed indefinitely,
-	// since copyDir below overlays without deleting. Safe because directory
-	// sources declare exactly ONE synthetic file ID ("main" - see
-	// custom.Directory.GetModFiles), so the seed can never carry sibling
-	// files' members or markers worth preserving. File/archive ingests keep
-	// the seed: their sources may serve multiple file IDs into one entry.
-	var cachePath, stagePath string
-	if info.IsDir() {
-		cachePath, stagePath, err = prepareUnseededStaging(gameCache, game, mod)
-	} else {
-		cachePath, stagePath, err = prepareStaging(ctx, gameCache, game, mod)
-	}
+	a, err := s.acquireLocal(ctx, gameCache, game, mod, file, localPath, fomodInput{}, sink)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if rmErr := os.RemoveAll(stagePath); rmErr != nil {
-			s.logger().Debug("removing staging directory failed", "path", stagePath, "err", rmErr)
-		}
-	}()
-
-	var members []string
-	var checksum string
-	switch {
-	case info.IsDir():
-		if err := copyDir(ctx, localPath, stagePath); err != nil {
-			return nil, fmt.Errorf("copying mod directory: %w", err)
-		}
-		// Attribute the STAGED copies, not localPath's own listing: staging
-		// holds exactly what the commit below publishes (it was cleared
-		// above, so every file in it is this ingest's), and copyDir
-		// DEREFERENCES in-root symlinks into regular files that a walk of
-		// the source would skip - those files are cached, listed, and
-		// deployed (cache.ListFiles), so the manifest and digest must cover
-		// them too or the member-set views drift apart (#166).
-		if members, err = relativeFileMembers(stagePath); err != nil {
-			return nil, fmt.Errorf("listing staged mod directory: %w", err)
-		}
-		// Digest the STAGED copies, not localPath: staging holds the exact
-		// bytes the commit below publishes, while the live source directory
-		// can change mid-ingest - hashing it here could persist a checksum
-		// for content that was never cached (review finding on #164).
-		if checksum, err = digestDirectoryMembers(stagePath, members); err != nil {
-			return nil, fmt.Errorf("fingerprinting mod directory: %w", err)
-		}
-	case game.DeployMode == domain.DeployCopy || !s.extractor.CanExtract(localPath):
-		// file.FileName is the declared name for this mod file - use it so
-		// the cached file matches what the source/caller advertised (#52
-		// item 12); localPath's own basename is often just a temp file name
-		// and falls back only when the caller left FileName unset.
-		// copyFileStreaming mkdirs stagePath itself (importer.go), so no
-		// MkdirAll needed here. filepath.Base sanitizes whichever name was
-		// chosen: file.FileName is SOURCE-CONTROLLED (#196 review) and must
-		// not be trusted as a path component verbatim (e.g. "../../evil").
-		destName := file.FileName
-		if destName == "" {
-			destName = filepath.Base(localPath)
-		}
-		destName = filepath.Base(destName)
-		if err := copyFileStreaming(localPath, filepath.Join(stagePath, destName)); err != nil {
-			return nil, fmt.Errorf("copying to cache: %w", err)
-		}
-		members = []string{destName}
-		if checksum, err = md5File(localPath); err != nil {
-			return nil, fmt.Errorf("hashing local mod file: %w", err)
-		}
-	default:
-		if members, err = s.extractIntoStaging(ctx, game, mod, localPath, cachePath, stagePath, sink); err != nil {
-			return nil, fmt.Errorf("extracting mod: %w", err)
-		}
-		if checksum, err = md5File(localPath); err != nil {
-			return nil, fmt.Errorf("hashing local mod archive: %w", err)
-		}
-	}
-
-	if err := commitStagedCacheWithMarker(cachePath, stagePath, file.ID, members); err != nil {
-		return nil, err
-	}
-
-	files, err := gameCache.ListFiles(game.ID, mod.SourceID, mod.ID, mod.Version)
-	if err != nil {
-		return nil, err
-	}
-	return &DownloadModResult{FilesExtracted: len(files), Checksum: checksum}, nil
+	defer a.release()
+	return s.commitAcquiredRaw(ctx, a)
 }
 
 // md5File returns the hex MD5 of the file at path - the same fingerprint the
@@ -1982,26 +1822,78 @@ func digestDirectoryMembers(root string, members []string) (string, error) {
 // this call, matching the pre-extraction behavior where the caller's own
 // defer was armed BEFORE the copy step (see
 // TestPrepareStagingCleansPartialStagingOnCopyFailure). A cancelled ctx
-// aborts the seed copy per entry (copyDir) and takes that same
+// aborts the seed copy per entry (seedFromCache) and takes that same
 // error-with-no-debris path.
-func prepareStaging(ctx context.Context, gameCache *cache.Cache, game *domain.Game, mod *domain.Mod) (cachePath, stagePath string, err error) {
+//
+// The seed copies the entry's regular files and directories only (#658).
+// Nothing lmm writes into a cache entry is a link, but an extraction from
+// before #658 could leave one there (a .7z or .rar symlink member), and
+// one in staging would let a later member be written through it. Such an
+// entry - or a special file - is left out of the seed, so the commit drops
+// it from the entry; dropped names each, entry-relative, for the caller to
+// warn about.
+func prepareStaging(ctx context.Context, gameCache *cache.Cache, game *domain.Game, mod *domain.Mod) (cachePath, stagePath string, dropped []string, err error) {
 	cachePath, stagePath, err = prepareUnseededStaging(gameCache, game, mod)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
-	if gameCache.Exists(game.ID, mod.SourceID, mod.ID, mod.Version) {
-		if err := copyDir(ctx, cachePath, stagePath); err != nil {
+	if gameCache.Exists(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}) {
+		if dropped, err = seedFromCache(ctx, cachePath, stagePath); err != nil {
 			// Best-effort: restore the "no debris" guarantee even though
-			// copyDir itself already failed. A cleanup failure here isn't
+			// the seed itself already failed. A cleanup failure here isn't
 			// worth surfacing over the original error - it's the same
 			// filesystem that just failed on us, and the .staging path will
 			// simply be cleared again (os.RemoveAll above) on the next
 			// attempt for this exact (SourceID, ID, Version) either way.
 			_ = os.RemoveAll(stagePath)
-			return "", "", fmt.Errorf("staging existing cache: %w", err)
+			return "", "", nil, fmt.Errorf("staging existing cache: %w", err)
 		}
 	}
-	return cachePath, stagePath, nil
+	return cachePath, stagePath, dropped, nil
+}
+
+// seedFromCache copies the cache entry at src into dst for prepareStaging:
+// its directories and regular files, never following a link below src
+// (src itself may sit under a linked data directory, so it is resolved
+// first). Every other entry - a symlink, a FIFO, a device - is left out
+// and returned, src-relative and slash-separated. ctx is honoured per
+// entry.
+func seedFromCache(ctx context.Context, src, dst string) ([]string, error) {
+	root, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return nil, fmt.Errorf("resolving %s: %w", src, err)
+	}
+	var dropped []string
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		switch {
+		case d.IsDir():
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			return os.MkdirAll(target, info.Mode().Perm())
+		case d.Type().IsRegular():
+			return copyFileStreaming(path, target)
+		default:
+			dropped = append(dropped, filepath.ToSlash(rel))
+			return nil
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return dropped, nil
 }
 
 // prepareUnseededStaging is prepareStaging WITHOUT the existing-entry seed:
@@ -2014,7 +1906,7 @@ func prepareStaging(ctx context.Context, gameCache *cache.Cache, game *domain.Ga
 // cleanup (defer os.RemoveAll immediately after) - but unlike prepareStaging,
 // on a nil error stagePath NEVER exists yet; the first writer creates it.
 func prepareUnseededStaging(gameCache *cache.Cache, game *domain.Game, mod *domain.Mod) (cachePath, stagePath string, err error) {
-	cachePath = gameCache.ModPath(game.ID, mod.SourceID, mod.ID, mod.Version)
+	cachePath = gameCache.ModPath(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant})
 	stagePath = cachePath + ".staging"
 	if err := os.RemoveAll(stagePath); err != nil {
 		return "", "", fmt.Errorf("clearing staging cache: %w", err)
@@ -2045,11 +1937,14 @@ func prepareUnseededStaging(gameCache *cache.Cache, game *domain.Game, mod *doma
 // members.
 //
 // prepareStaging seeds stagePath from the existing cache entry when one is
-// present, and copyDir copies dotfiles, so markers written by a mod's earlier
+// present, and seedFromCache copies dotfiles, so markers written by a mod's earlier
 // files survive into every later file's commit. (Directory ingests stage
 // UNSEEDED instead - prepareUnseededStaging, #166 - their single synthetic
 // file ID means there are no earlier files' markers to carry forward.)
-func commitStagedCacheWithMarker(cachePath, stagePath, fileID string, members []string) error {
+//
+// k is the entry's key: commitStagedCache stamps it and refuses a
+// directory that is another key's entry (#614).
+func commitStagedCacheWithMarker(k cache.Key, cachePath, stagePath, fileID string, members []string) error {
 	if err := cache.MarkFileCompleteWithMembers(stagePath, fileID, members); err != nil {
 		return err
 	}
@@ -2067,99 +1962,7 @@ func commitStagedCacheWithMarker(cachePath, stagePath, fileID string, members []
 			return err
 		}
 	}
-	return commitStagedCache(cachePath, stagePath)
-}
-
-// extractIntoStaging extracts archivePath into a PRISTINE sibling directory of
-// the cache entry, records the exact member set the archive produced, and then
-// merges those members into stagePath (new members overwrite same-named seeded
-// ones, exactly as extracting straight into the seeded stagePath used to).
-//
-// The pristine intermediate exists for attribution (#144 item 4): stagePath is
-// pre-seeded by prepareStaging with the existing cache entry, so extracting
-// into it directly cannot tell this archive's members apart from earlier
-// files' - and a before/after diff would silently misattribute a member the
-// archive OVERWRITES (one also shipped by an earlier file), breaking the
-// shared-member-survives rule. The extractor's own untrusted-archive guards
-// (zip-slip, reserved-namespace rejection) run against the pristine dir, where
-// "preexisting reserved entries" is correctly empty.
-//
-// Returned members are extractDir-relative paths of regular files only,
-// matching cache.ListFiles semantics (directories and symlinks are never
-// listed, deployed, or undeployed).
-func (s *Service) extractIntoStaging(ctx context.Context, game *domain.Game, mod *domain.Mod, archivePath, cachePath, stagePath string, sink EventSink) ([]string, error) {
-	extractPath := cachePath + ".extract"
-	if err := os.RemoveAll(extractPath); err != nil {
-		return nil, fmt.Errorf("clearing extraction dir: %w", err)
-	}
-	defer os.RemoveAll(extractPath) //nolint:errcheck
-
-	if err := s.extractor.Extract(ctx, archivePath, extractPath); err != nil {
-		return nil, err
-	}
-
-	// #353: the game's adapter gets its say on the archive's layout HERE,
-	// against the PRISTINE intermediate rather than on stagePath - exactly
-	// the attribution property that intermediate exists for, and the only
-	// point at which "what did this archive contribute" is still an
-	// answerable question. A mod downloaded from NexusMods and one imported
-	// from a local archive therefore reach the cache in the same layout,
-	// which is what lets a BepInEx plugin deploy correctly with no source
-	// work at all (spike §5).
-	//
-	// The refusal it makes first (#359/#413) is one a downloaded archive
-	// cannot answer any earlier: its shape is not knowable until it is
-	// extracted, which is why PlanInstall cannot ask. It lands before the
-	// staged entry is committed, so nothing is deployed and nothing is
-	// recorded - a cache fill is not a mutation of managed state (Ruling 1),
-	// the same standing a declined ConflictError leaves behind.
-	layout, err := s.layoutStagedExtract(game, mod.Name, extractPath)
-	if err != nil {
-		return nil, err
-	}
-	// A download has no plan to carry the adapter's warnings: its shape is
-	// not knowable until it is extracted, which is this function. So they
-	// ride the flow's own event sink as ordinary WarningEvents - the wire
-	// type every warning in every flow already uses - under the one phase
-	// every flow forwards (DownloadWarning, #425), and the log keeps the
-	// record for a caller that passed no sink.
-	for _, w := range layout.Warnings {
-		s.logger().Warn(w, "mod", mod.Name, "game", game.ID)
-		if sink != nil {
-			sink(WarningEvent{
-				Scope:   Scope{Op: OpInstall, ModName: mod.Name, Mod: &domain.ModReference{SourceID: mod.SourceID, ModID: mod.ID}},
-				Phase:   DownloadWarning,
-				Message: w,
-			})
-		}
-	}
-
-	var members []string
-	err = filepath.WalkDir(extractPath, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(extractPath, path)
-		if err != nil {
-			return err
-		}
-		dest := filepath.Join(stagePath, rel)
-		if d.IsDir() {
-			// Preserve (possibly empty) directories, as direct extraction did.
-			return os.MkdirAll(dest, 0755)
-		}
-		if err := os.Rename(path, dest); err != nil {
-			return err
-		}
-		if d.Type().IsRegular() {
-			members = append(members, rel)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("staging extracted members: %w", err)
-	}
-	return members, nil
+	return commitStagedCache(k, cachePath, stagePath)
 }
 
 // relativeFileMembers lists root-relative paths of the regular files under
@@ -2196,7 +1999,33 @@ func relativeFileMembers(root string) ([]string, error) {
 	return members, nil
 }
 
-func commitStagedCache(cachePath, stagePath string) error {
+// commitStagedCache swaps stagePath into place as k's entry at cachePath,
+// with k's identity marker (cache.KeyMarkerName) stamped into it, so every
+// committed entry - plain or variant - says whose it is. An existing
+// directory at cachePath that is ANOTHER key's entry is refused with
+// *cache.KeyCollisionError before anything moves (#614): k's spelling is
+// not injective, and a plain version "1.0@abc" must never replace variant
+// "abc" of version "1.0", nor the other way round.
+func commitStagedCache(k cache.Key, cachePath, stagePath string) error {
+	if _, err := os.Lstat(cachePath); err == nil {
+		if err := cache.CheckKey(cachePath, k); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("checking existing cache: %w", err)
+	}
+	if err := os.MkdirAll(stagePath, 0755); err != nil {
+		return fmt.Errorf("preparing staged cache: %w", err)
+	}
+	if err := cache.StampKey(stagePath, k); err != nil {
+		return err
+	}
+	// #678: the entry's first commit time stands across every later
+	// commit to it, so the cache prune ranks versions by when they were
+	// cached, not by when an entry was last touched.
+	if err := cache.CarryCommitted(stagePath, cachePath, time.Now()); err != nil {
+		return err
+	}
 	parentDir := filepath.Dir(cachePath)
 	if err := os.MkdirAll(parentDir, 0755); err != nil {
 		return fmt.Errorf("creating cache parent directory: %w", err)
@@ -2270,18 +2099,23 @@ func isConvertEligibleArtifact(game *domain.Game, mc adapter.MergeCompiler, file
 		mc.IsConvertibleArtifact(fileName)
 }
 
-// GetGame retrieves a game by ID
+// GetGame retrieves a game by ID: a copy the caller owns, carrying its
+// resolved prefix when its files may live there (#636, PrefixRoot).
 func (s *Service) GetGame(gameID string) (*domain.Game, error) {
 	game, ok := s.game(gameID)
 	if !ok {
 		return nil, domain.ErrGameNotFound
 	}
-	return copyGame(game), nil
+	return s.withPrefixRoot(context.Background(), copyGame(game)), nil
 }
 
-// ListGames returns all configured games
+// ListGames returns all configured games, each as GetGame returns it.
 func (s *Service) ListGames() []*domain.Game {
-	return s.gamesSnapshot()
+	games := s.gamesSnapshot()
+	for _, g := range games {
+		s.withPrefixRoot(context.Background(), g)
+	}
+	return games
 }
 
 // LoadGamesFromDisk re-reads games.yaml directly from disk, unlike ListGames
@@ -2438,6 +2272,8 @@ func (s *Service) saveGame(ctx context.Context, game *domain.Game) error {
 	// The caller may reuse or edit game after this call. Never publish its
 	// pointer (or its nested mutable fields) into the Service's snapshot.
 	owned := copyGame(game)
+	// #636: the resolved prefix is runtime state of a copy, never stored.
+	owned.PrefixRoot = nil
 	s.gamesMu.Lock()
 	defer s.gamesMu.Unlock()
 	if err := config.SaveGame(s.configDir, owned); err != nil {
@@ -2472,6 +2308,10 @@ func copyGame(game *domain.Game) *domain.Game {
 		launch := *game.Launch
 		launch.Command = append([]string(nil), game.Launch.Command...)
 		copy.Launch = &launch
+	}
+	if game.PrefixRoot != nil {
+		prefix := *game.PrefixRoot
+		copy.PrefixRoot = &prefix
 	}
 	return &copy
 }
@@ -2625,6 +2465,12 @@ func (s *Service) newInstallerWithLinker(game *domain.Game, lnk linker.Linker) *
 	installer.otherGames = s.otherGamesRecording
 	// #466 review F1: a link into the game's cache is lmm's.
 	installer.cacheRoots = s.cacheRoots(game)
+	// #630: and every one places a file the profile overrides as the
+	// overridden copy.
+	installer.overridden = s.readOverriddenModFiles
+	// #633: and every removal that takes a mod away for good hands a
+	// shared path to the next mod in the profile's load order.
+	installer.heirs = s.pathHeirsFor("", nil, nil)
 	installer.afterLink = s.afterDeployLink
 	// #353: and every Installer routes its deployable files through the
 	// game's adapter. A resolution failure is reported by the flow's own
@@ -2657,6 +2503,7 @@ func (s *Service) newInstallerWithLinker(game *domain.Game, lnk linker.Linker) *
 func (s *Service) NewProfileManager() *ProfileManager {
 	pm := NewProfileManager(s.configDir, s.db)
 	pm.warn = s.warnWriter
+	pm.saves = &s.profileSaves
 	return pm
 }
 
@@ -2666,7 +2513,11 @@ func (s *Service) NewProfileManager() *ProfileManager {
 // exported as a serve-facing query (Phase 3 Ruling 10) - a frontend running
 // its own update check needs the same wiring.
 func (s *Service) NewUpdater() *Updater {
-	return NewUpdater(s.registry)
+	u := NewUpdater(s.registry)
+	if s.db != nil {
+		u.checks = s.db // #672: the per-mod check record
+	}
+	return u
 }
 
 // GetGameCachePath returns the effective cache path for a game.
@@ -2826,14 +2677,19 @@ func (s *Service) IsSourceAuthenticated(ctx context.Context, sourceID string) bo
 // #3): zero production callers - the only exported form's beginOp gate ever
 // added is now provided by UpdateModVersionForTest for core's own tests.
 func (s *Service) updateModVersion(ctx context.Context, sourceID, modID, gameID, profileName, newVersion string) error {
-	return s.db.UpdateModVersion(ctx, sourceID, modID, gameID, profileName, newVersion)
+	return s.db.UpdateModVersion(ctx, sourceID, modID, gameID, profileName, newVersion, "")
 }
 
 // applyModUpdate updates version and file IDs atomically, preserving
 // rollback state. Unexported (phase-2-close review Important #3): zero
 // production callers - see updateModVersion's doc comment.
-func (s *Service) applyModUpdate(ctx context.Context, sourceID, modID, gameID, profileName, newVersion string, fileIDs []string) error {
-	return s.db.ApplyModUpdate(ctx, sourceID, modID, gameID, profileName, newVersion, fileIDs)
+//
+// newVariant is the new version's tree (#614), never part of newVersion.
+//
+// previousFomod is the choices the replaced version was installed with, in
+// either form (#634), recorded in the same transaction (#614).
+func (s *Service) applyModUpdate(ctx context.Context, sourceID, modID, gameID, profileName, newVersion, newVariant string, previousFomod domain.FomodRecord, fileIDs []string) error {
+	return s.db.ApplyModUpdate(ctx, sourceID, modID, gameID, profileName, newVersion, newVariant, previousFomod, fileIDs)
 }
 
 // rollbackModVersion reverts a mod to its previous version. Unexported
@@ -2842,8 +2698,11 @@ func (s *Service) applyModUpdate(ctx context.Context, sourceID, modID, gameID, p
 // directly, already inside their own beginOp - and its DB-level behavior
 // (including the "no previous version" failure) is pinned independently by
 // internal/storage/db's own TestSwapModVersions/TestSwapModVersions_NoPreviousVersion.
-func (s *Service) rollbackModVersion(ctx context.Context, sourceID, modID, gameID, profileName string) error {
-	return s.db.SwapModVersions(ctx, sourceID, modID, gameID, profileName)
+//
+// currentFomod becomes the row's previous_fomod in the same transaction
+// (#614); the choices the restored version was installed with are returned.
+func (s *Service) rollbackModVersion(ctx context.Context, sourceID, modID, gameID, profileName string, currentFomod domain.FomodRecord) (domain.FomodRecord, error) {
+	return s.db.SwapModVersions(ctx, sourceID, modID, gameID, profileName, currentFomod)
 }
 
 // SetModLinkMethod sets the deployment method for an installed mod.
@@ -2979,14 +2838,24 @@ func (s *Service) deleteInstalledMod(ctx context.Context, sourceID, modID, gameI
 	return s.db.DeleteInstalledMod(ctx, sourceID, modID, gameID, profileName)
 }
 
-// GetDeployedFilesForMod returns the relative paths the given mod has deployed
-// in the named profile.
+// GetDeployedFilesForMod returns the paths the given mod has deployed in the
+// named profile, each as domain.DeployPath's String spells it: a mod_path
+// file by its relative path, a game-root file (#629) as "<game root>/...".
+// Core's own flows read the typed records instead.
 //
 // No cmd/app caller today (converge/deploy/ModFiles call it internally);
 // kept exported as a serve-facing query (Phase 3 Ruling 10) - a frontend
 // inspecting one mod's deployed files needs the same lookup.
 func (s *Service) GetDeployedFilesForMod(ctx context.Context, gameID, profileName, sourceID, modID string) ([]string, error) {
-	return s.db.GetDeployedFilesForMod(ctx, gameID, profileName, sourceID, modID)
+	paths, err := s.db.GetDeployedFilesForMod(ctx, gameID, profileName, sourceID, modID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = p.String()
+	}
+	return out, nil
 }
 
 // getLastDeployTime returns the timestamp of the most recent deploy for the
@@ -3000,14 +2869,21 @@ func (s *Service) getLastDeployTime(ctx context.Context, gameID, profileName str
 	return s.db.GetLastDeployTime(ctx, gameID, profileName)
 }
 
-// GetFileOwner reports which mod currently owns a deployed file. The bool is
-// false when no record exists; err is non-nil only on storage errors.
+// GetFileOwner reports which mod currently owns a deployed file under the
+// game's mod_path (relativePath is relative to it; fileOwner asks about any
+// deployed path). The bool is false when no record exists; err is non-nil
+// only on storage errors.
 //
 // No cmd/app caller today (Conflicts calls it internally); kept exported as
 // a serve-facing query (Phase 3 Ruling 10) - a frontend resolving one file's
 // ownership needs the same lookup.
 func (s *Service) GetFileOwner(ctx context.Context, gameID, profileName, relativePath string) (sourceID, modID string, found bool, err error) {
-	owner, err := s.db.GetFileOwner(ctx, gameID, profileName, relativePath)
+	return s.fileOwner(ctx, gameID, profileName, domain.ModPathFile(relativePath))
+}
+
+// fileOwner is GetFileOwner for any deployed path (#629).
+func (s *Service) fileOwner(ctx context.Context, gameID, profileName string, path domain.DeployPath) (sourceID, modID string, found bool, err error) {
+	owner, err := s.db.GetFileOwner(ctx, gameID, profileName, path)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -3068,7 +2944,7 @@ func (s *Service) saveFileChecksum(ctx context.Context, sourceID, modID, gameID,
 func (s *Service) GetInstalledMod(ctx context.Context, sourceID, modID, gameID, profileName string) (*domain.InstalledMod, error) {
 	row, err := s.db.GetInstalledMod(ctx, sourceID, modID, gameID, profileName)
 	if row != nil {
-		s.stampDisplayVersion(&row.Mod, row.External) // #458
+		s.stampDisplayVersion(&row.Mod, row.SourceExternal()) // #458
 		rows := []domain.InstalledMod{*row}
 		s.stampCachedAuthorNames(rows) // #420
 		row.AuthorName = rows[0].AuthorName

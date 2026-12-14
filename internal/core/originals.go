@@ -66,10 +66,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 )
 
-// OriginalRoot names which of a game's two directories an original's
-// relative path is relative to. It is a wire value (the manifest, and every
+// OriginalRoot names which of a game's directories an original's relative
+// path is relative to. It is a wire value (the manifest, and every
 // snapshot document that carries the originals in force), so it is typed
 // rather than a bare string: a stray "modpath" cannot compile into a switch.
 type OriginalRoot string
@@ -81,6 +83,10 @@ const (
 	// OriginalRootInstallPath means the path is relative to
 	// game.InstallPath - the root a profile override writes under.
 	OriginalRootInstallPath OriginalRoot = "install_path"
+	// OriginalRootPrefix means the path is relative to the game's prefix
+	// user directory (#636, domain.ResolvedPrefix.UserDir) - the root a
+	// .pak mod Baldur's Gate 3 loads from its prefix deploys under.
+	OriginalRootPrefix OriginalRoot = "prefix"
 )
 
 // String returns the root's wire name.
@@ -93,7 +99,7 @@ func (r OriginalRoot) MarshalText() ([]byte, error) { return []byte(r), nil }
 // build does not know rather than carrying it forward as a directory name.
 func (r *OriginalRoot) UnmarshalText(b []byte) error {
 	switch OriginalRoot(b) {
-	case OriginalRootModPath, OriginalRootInstallPath:
+	case OriginalRootModPath, OriginalRootInstallPath, OriginalRootPrefix:
 		*r = OriginalRoot(b)
 		return nil
 	default:
@@ -155,6 +161,58 @@ type originalsManifest struct {
 	// place as the user's file and stopped tracking (#466 review F5), so
 	// the deploy that later sets such a file aside to replace it says so.
 	KeptUser []string `json:"kept_user,omitempty"`
+	// KeptUserGameRoot is KeptUser for files under the game's
+	// install_path (#629), relative to it, in slash form.
+	KeptUserGameRoot []string `json:"kept_user_game_root,omitempty"`
+	// KeptUserPrefix is KeptUser for files under the game's prefix user
+	// directory (#636), relative to it, in slash form.
+	KeptUserPrefix []string `json:"kept_user_prefix,omitempty"`
+	// OverrideWrites is what a profile override last wrote at each file
+	// under the game's install_path that is no mod's own (#631), so a
+	// switch or an apply that takes the override away can tell the file
+	// is still lmm's write before it puts the original back. Additive: an
+	// older lmm ignores it, and drops it when it rewrites the manifest,
+	// which costs only that later restore.
+	OverrideWrites []overrideWrite `json:"override_writes,omitempty"`
+	// OverrideCopies is the mod_path files (slash form) a profile
+	// override replaced with an overridden copy (#630, #631): where a copy
+	// an override left may still be, which under the copy method nothing
+	// on disk tells apart from the mod's own file without hashing it.
+	OverrideCopies []string `json:"override_copies,omitempty"`
+	// OverrideCopiesGameRoot is OverrideCopies for files under the game's
+	// install_path (#629), relative to it, in slash form.
+	OverrideCopiesGameRoot []string `json:"override_copies_game_root,omitempty"`
+	// OverrideCopiesPrefix is OverrideCopies for files under the game's
+	// prefix user directory (#636). No override writes there today; the
+	// list keeps the manifest total over every root.
+	OverrideCopiesPrefix []string `json:"override_copies_prefix,omitempty"`
+	// SetAside is the files lmm set aside before an override replaced
+	// them where the game's original was kept already (#631): the user's
+	// changed file, kept under set-aside/.
+	SetAside []setAsideFile `json:"set_aside,omitempty"`
+}
+
+// overrideCopyList is the manifest's OverrideCopies list rel's root is kept
+// in.
+func (m *originalsManifest) overrideCopyList(rel domain.DeployPath) *[]string {
+	switch rel.Root {
+	case domain.RootInstallPath:
+		return &m.OverrideCopiesGameRoot
+	case domain.RootPrefix:
+		return &m.OverrideCopiesPrefix
+	}
+	return &m.OverrideCopies
+}
+
+// keptUserList is the manifest's KeptUser list rel's root is kept in.
+func (m *originalsManifest) keptUserList(rel domain.DeployPath) *[]string {
+	switch rel.Root {
+	case domain.RootInstallPath:
+		return &m.KeptUserGameRoot
+	case domain.RootPrefix:
+		return &m.KeptUserPrefix
+	}
+	return &m.KeptUser
 }
 
 // originalsStore is one game's originals directory plus its manifest.
@@ -185,11 +243,22 @@ type originalsStore struct {
 	// fingerprint to check them against (#466); a drain reports them as
 	// one line.
 	unverified []unverifiedPath
+	// handOffs is every shared path the running flow's removals handed to
+	// the next mod in load order since the last drain (#633), one entry per
+	// path: handed on again, it keeps the mod that first gave it up and
+	// names the new heir, so a drain reports the final owner alone.
+	handOffs []handedPath
 	// kept is Installer.keptUser for every Installer of the running flow,
 	// cleared by the same drain and at the end of every mutation
 	// (Service.beginOp): a value is the fingerprinted record the path was
 	// judged against and why it was kept.
-	kept map[string]keptFile
+	kept map[domain.DeployPath]keptFile
+	// replaced is every file the running flow kept since the last drain
+	// because it was replaced or changed outside lmm (#683); a drain
+	// reports them as one line per mod, and keeps the grouping in
+	// lastReplaced for the flow's result (takeReplacedReport).
+	replaced     []keptReplaced
+	lastReplaced replacedReport
 }
 
 // snapshotsDirFor returns a game's snapshot directory,
@@ -236,28 +305,67 @@ func (s *originalsStore) note(msg string) {
 	s.mu.Unlock()
 }
 
+// noteReplaced records k on the running flow's grouped report (#683).
+func (s *originalsStore) noteReplaced(k keptReplaced) {
+	s.mu.Lock()
+	s.replaced = append(s.replaced, k)
+	s.mu.Unlock()
+}
+
+// takeReplacedReport is the grouping the last drain reported, cleared.
+func (s *originalsStore) takeReplacedReport() replacedReport {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.lastReplaced
+	s.lastReplaced = replacedReport{}
+	return out
+}
+
 // rememberKept records that a removal left rel as the user's (#466).
-func (s *originalsStore) rememberKept(rel string, kf keptFile) {
+func (s *originalsStore) rememberKept(rel domain.DeployPath, kf keptFile) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.kept == nil {
-		s.kept = make(map[string]keptFile)
+		s.kept = make(map[domain.DeployPath]keptFile)
 	}
 	s.kept[rel] = kf
 }
 
 // keptBefore reports whether a removal in the running flow left rel as the
 // user's, and the record it was judged against.
-func (s *originalsStore) keptBefore(rel string) (keptFile, bool) {
+func (s *originalsStore) keptBefore(rel domain.DeployPath) (keptFile, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	kf, ok := s.kept[rel]
 	return kf, ok
 }
 
+// noteHandOff records that a removal handed h.path on (#633). A path the
+// flow already handed on keeps its first giver and takes the new heir.
+func (s *originalsStore) noteHandOff(h handedPath) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for j := range s.handOffs {
+		if s.handOffs[j].path == h.path && s.handOffs[j].profile == h.profile {
+			s.handOffs[j].heir = h.heir
+			return
+		}
+	}
+	s.handOffs = append(s.handOffs, h)
+}
+
+// takeHandOffs drains the hand-off ledger.
+func (s *originalsStore) takeHandOffs() []handedPath {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.handOffs
+	s.handOffs = nil
+	return out
+}
+
 // noteUnverified records rel as removed without a content check (#466);
 // legacy says its records all predate schema v18.
-func (s *originalsStore) noteUnverified(rel string, legacy bool) {
+func (s *originalsStore) noteUnverified(rel domain.DeployPath, legacy bool) {
 	s.mu.Lock()
 	s.unverified = append(s.unverified, unverifiedPath{rel: rel, legacy: legacy})
 	s.mu.Unlock()
@@ -266,15 +374,20 @@ func (s *originalsStore) noteUnverified(rel string, legacy bool) {
 // markKeptUser records, in the manifest, that a removal left rel in place
 // as the user's file and stopped tracking it (#466 review F5). Best effort:
 // a mark that cannot be written costs only the warning takeKeptUser gives.
-func (s *originalsStore) markKeptUser(rel string) {
+func (s *originalsStore) markKeptUser(path domain.DeployPath) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, err := s.read()
-	if err != nil || slices.Contains(m.KeptUser, rel) {
+	rel := filepath.ToSlash(path.Rel)
+	if err != nil {
 		return
 	}
-	m.KeptUser = append(m.KeptUser, rel)
-	slices.Sort(m.KeptUser)
+	list := m.keptUserList(path)
+	if slices.Contains(*list, rel) {
+		return
+	}
+	*list = append(*list, rel)
+	slices.Sort(*list)
 	if err := s.write(m); err != nil {
 		s.log.Debug("could not record a file lmm left as yours", "path", rel, "err", err)
 	}
@@ -282,18 +395,20 @@ func (s *originalsStore) markKeptUser(rel string) {
 
 // takeKeptUser reports whether rel carries markKeptUser's mark, and clears
 // it.
-func (s *originalsStore) takeKeptUser(rel string) bool {
+func (s *originalsStore) takeKeptUser(path domain.DeployPath) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, err := s.read()
 	if err != nil {
 		return false
 	}
-	i := slices.Index(m.KeptUser, rel)
+	rel := filepath.ToSlash(path.Rel)
+	list := m.keptUserList(path)
+	i := slices.Index(*list, rel)
 	if i < 0 {
 		return false
 	}
-	m.KeptUser = slices.Delete(m.KeptUser, i, i+1)
+	*list = slices.Delete(*list, i, i+1)
 	if err := s.write(m); err != nil {
 		s.log.Debug("could not clear the mark of a file lmm left as yours", "path", rel, "err", err)
 	}
@@ -307,7 +422,8 @@ func (s *originalsStore) takeKeptUser(rel string) bool {
 // that flow's own.
 func (s *originalsStore) forgetKept() {
 	s.mu.Lock()
-	s.kept, s.failures, s.unverified = nil, nil, nil
+	s.kept, s.failures, s.unverified, s.handOffs = nil, nil, nil, nil
+	s.replaced, s.lastReplaced = nil, replacedReport{}
 	s.mu.Unlock()
 }
 
@@ -329,7 +445,13 @@ func (s *originalsStore) takeFailures() []string {
 		}
 	}
 	out = append(out, unverifiedNotes(s.unverified)...)
-	s.failures, s.unverified, s.kept = nil, nil, nil
+	// #683: the files kept because they were replaced outside lmm, one
+	// line per mod rather than one per file.
+	if len(s.replaced) > 0 {
+		s.lastReplaced = groupKeptReplaced(s.replaced)
+		out = append(out, s.lastReplaced.lines()...)
+	}
+	s.failures, s.unverified, s.kept, s.replaced = nil, nil, nil, nil
 	return out
 }
 
@@ -621,7 +743,10 @@ func (s *Service) takeCaptureWarnings(gameID string, op Op, phase DeployPhase, w
 	if store == nil {
 		return
 	}
-	for _, msg := range store.takeFailures() {
+	// #633: and, after them, the shared paths handed to the next mod in
+	// load order, each by its final owner.
+	msgs := append(store.takeFailures(), s.handOffWarnings(gameID, store.takeHandOffs())...)
+	for _, msg := range msgs {
 		*warnings = append(*warnings, msg)
 		if emit != nil {
 			emit(WarningEvent{Scope: Scope{Op: op}, Phase: phase, Message: msg})
@@ -659,6 +784,22 @@ func (s *originalsStore) restore(row OriginalFile, absPath string) error {
 		return fmt.Errorf("the stored original of %s does not match its recorded checksum (%s, expected %s); it is not safe to write back",
 			row.RelativePath, sum, row.SHA256)
 	}
+	// An original under the game's install_path (#629 - a stock d3d11.dll
+	// a game-root mod file replaced, or a file a profile override wrote
+	// over) goes back the way lmm's own game-root files are written:
+	// beneath the install_path only, through the no-follow walk.
+	if row.Root == OriginalRootInstallPath {
+		if base, ok := baseOf(absPath, row.RelativePath); ok {
+			return restoreContained(row, stored, base, absPath)
+		}
+	}
+	// #636: one under the prefix's user directory - a user's own .pak a
+	// mod's replaced - goes back the way lmm's prefix files are written:
+	// the user directory re-checked, then the case-insensitive no-follow
+	// walk beneath it. It never goes back any other way.
+	if row.Root == OriginalRootPrefix {
+		return restorePrefixContained(row, stored, absPath)
+	}
 	if err := os.MkdirAll(filepath.Dir(absPath), 0755); err != nil {
 		return fmt.Errorf("creating the directory for %s: %w", row.RelativePath, err)
 	}
@@ -679,6 +820,105 @@ func (s *originalsStore) restore(row OriginalFile, absPath string) error {
 	// shipped binaries. 0644 remains the fallback for a row written before
 	// the mode was recorded.
 	return applyOriginalMode(absPath, row)
+}
+
+// baseOf is the directory absPath is rel under: absPath with rel's
+// components taken off its end, when they are its end.
+func baseOf(absPath, rel string) (string, bool) {
+	clean, relOS := filepath.Clean(absPath), filepath.Clean(filepath.FromSlash(rel))
+	if relOS == "." || !strings.HasSuffix(clean, string(filepath.Separator)+relOS) {
+		return "", false
+	}
+	return strings.TrimSuffix(clean, string(filepath.Separator)+relOS), true
+}
+
+// restoreContained writes the stored original back at absPath, beneath
+// base, through rootLinker's contained walk: a folder on the way that is a
+// link is refused, and whatever is at absPath (lmm's link into the cache,
+// its copy) is replaced by a rename, never written through.
+//
+// A profile override's original (OriginalOpProfileOverride) goes back by
+// the override write's own rule (rootLinker.followInRoot): a folder that is
+// a link staying inside the install_path is followed, as it was when the
+// override was written and as v2.3.0 restored it. A game-root mod file's
+// original is held to the strict rule.
+func restoreContained(row OriginalFile, stored, base, absPath string) error {
+	rl := rootLinker{root: base, followInRoot: row.Op == OriginalOpProfileOverride}
+	dir, name, err := rl.open(absPath, true)
+	if err != nil {
+		return fmt.Errorf("restoring the original of %s: %w", row.RelativePath, err)
+	}
+	defer func() { _ = dir.Close() }()
+	st, exists, err := lstatAt(dir, name)
+	if err != nil {
+		return err
+	}
+	if exists && !isRegularOrLink(st) {
+		return fmt.Errorf("restoring the original of %s: %w", row.RelativePath, errNotRegularTarget)
+	}
+	mode := fs.FileMode(0644)
+	if row.Mode != 0 {
+		mode = fs.FileMode(row.Mode).Perm()
+	}
+	if err := copyAt(dir, name, stored, mode); err != nil {
+		return fmt.Errorf("restoring the original of %s: %w", row.RelativePath, err)
+	}
+	return nil
+}
+
+// restorePrefixContained writes the stored original of a prefix file back
+// at absPath through a rootLinker held to the prefix user directory absPath
+// is under (#636). The prefix is read back from that directory's own path
+// (prefixOfUserDir), so the restore re-checks the very user directory it
+// writes beneath. absPath is deployTarget's answer, whose directories carry
+// their on-disk spelling, so the original lands beside the name it was
+// captured from.
+func restorePrefixContained(row OriginalFile, stored, absPath string) error {
+	base, ok := prefixBaseOf(absPath, row.RelativePath)
+	if !ok {
+		return fmt.Errorf("restoring the original of %s: %s is not where a prefix file goes", row.RelativePath, absPath)
+	}
+	prefix, ok := prefixOfUserDir(base)
+	if !ok {
+		return fmt.Errorf("restoring the original of %s: %s is not a prefix user directory", row.RelativePath, base)
+	}
+	rl := rootLinker{root: base, prefix: prefix}
+	dir, name, err := rl.open(absPath, true)
+	if err != nil {
+		return fmt.Errorf("restoring the original of %s: %w", row.RelativePath, err)
+	}
+	defer func() { _ = dir.Close() }()
+	st, exists, err := lstatAt(dir, name)
+	if err != nil {
+		return err
+	}
+	if exists && !isRegularOrLink(st) {
+		return fmt.Errorf("restoring the original of %s: %w", row.RelativePath, errNotRegularTarget)
+	}
+	mode := fs.FileMode(0644)
+	if row.Mode != 0 {
+		mode = fs.FileMode(row.Mode).Perm()
+	}
+	if err := copyAt(dir, name, stored, mode); err != nil {
+		return fmt.Errorf("restoring the original of %s: %w", row.RelativePath, err)
+	}
+	return nil
+}
+
+// prefixBaseOf is baseOf for a prefix path, whose directories absPath may
+// spell in another case than rel does (prefixTarget): absPath with as many
+// components taken off its end as rel has.
+func prefixBaseOf(absPath, rel string) (string, bool) {
+	clean := filepath.Clean(absPath)
+	n := len(strings.Split(filepath.ToSlash(filepath.Clean(filepath.FromSlash(rel))), "/"))
+	for range n {
+		parent := filepath.Dir(clean)
+		if parent == clean {
+			return "", false
+		}
+		clean = parent
+	}
+	return clean, true
 }
 
 // applyOriginalMode puts row's recorded permission bits back on absPath,

@@ -7,6 +7,7 @@
 // hooks run, what the merge would produce" - the renderer's whole job is to
 // put those on screen in the order a user decides by.
 
+import { deployedPath } from "../deploypath.js";
 import { html } from "../render.js";
 import {
   PlanAdvanced,
@@ -14,6 +15,8 @@ import {
   PlanSelect,
   ApplyOption,
 } from "./planoptions.js";
+import { PlanOverrides } from "./planoverrides.js";
+import { ReplacedFilesNotes, UnresolvedWarning } from "./planwarnings.js";
 
 /** DeployPlanView renders core.DeployPlan (internal/core/deploy.go). */
 export function DeployPlanView({ plan, modal, state, actions }) {
@@ -30,7 +33,9 @@ export function DeployPlanView({ plan, modal, state, actions }) {
   // exactly as core.ProfileConflict reports it.
   const winnerByPath = new Map(
     (state?.conflicts?.conflicts ?? []).map((c) => [
-      c.path,
+      // The plan's link list spells a game-root file "<game root>/..."
+      // (issue 629), so the join does too.
+      deployedPath(c.path, c.root),
       c.load_order_winner,
     ]),
   );
@@ -41,6 +46,7 @@ export function DeployPlanView({ plan, modal, state, actions }) {
         <p class="plan__note">
           Nothing to deploy: no mod is selected and there is nothing to purge.
         </p>
+        <${UnresolvedWarning} unresolved=${plan.unresolved} />
       </div>
     `;
   }
@@ -50,6 +56,8 @@ export function DeployPlanView({ plan, modal, state, actions }) {
       <p class="plan__summary">
         Deploying into profile <span class="mono">${plan.profile}</span>.
       </p>
+      <${UnresolvedWarning} unresolved=${plan.unresolved} />
+      <${ReplacedFilesNotes} groups=${plan.replaced_files} />
 
       ${
         purge.length > 0 &&
@@ -70,7 +78,7 @@ export function DeployPlanView({ plan, modal, state, actions }) {
             (mod) => html`
               <li
                 key=${`${mod.ref.source_id}/${mod.ref.mod_id}`}
-                class="plan__mod ${mod.skipped || mod.class === "external" ? "plan__mod--skipped" : ""}"
+                class="plan__mod ${mod.skipped || isUntouched(mod) ? "plan__mod--skipped" : ""}"
               >
                 <span class="plan__mod-name">${mod.name}</span>${" "}
                 ${
@@ -91,6 +99,9 @@ export function DeployPlanView({ plan, modal, state, actions }) {
                   // is, so the span is simply omitted for it.
                   mod.ref.version &&
                   mod.class !== "external" &&
+                  // issue 684: a managed row's version is real, but it
+                  // is the version lmm recorded, not the program's.
+                  mod.class !== "managed_elsewhere" &&
                   html`<span class="mono plan__mod-version"
                     >${mod.ref.version}</span
                   >`
@@ -148,6 +159,7 @@ export function DeployPlanView({ plan, modal, state, actions }) {
           </section>
         `
       }
+      <${PlanOverrides} changes=${plan.overrides} testID="deploy-overrides" />
       ${
         hooks.length > 0 &&
         html`
@@ -174,7 +186,7 @@ export function DeployPlanView({ plan, modal, state, actions }) {
               // present-and-refused is what this frontend avoids everywhere
               // else it touches a Steam-owned item.
               ...mods
-                .filter((m) => m.class !== "external")
+                .filter((m) => !isUntouched(m))
                 .map((m) => ({
                   value: `${m.ref.source_id}/${m.ref.mod_id}`,
                   label: m.name,
@@ -249,6 +261,13 @@ function mergedSummary(merged) {
   return raw > 0 ? `${carried}, ${raw} deployed raw.` : `${carried}.`;
 }
 
+/** isUntouched is a row lmm never deploys because something else owns its
+ * files: a Steam Workshop item (issue 269) or a mod another program manages
+ * (issue 684). */
+function isUntouched(mod) {
+  return mod.class === "external" || mod.class === "managed_elsewhere";
+}
+
 /** modDetail is one plan row's own status line: why it will not deploy, or
  * how it will. The states are mutually exclusive in the document
  * (DeployPlanMod: class "external", Skipped, Redownload, or a plain link
@@ -259,6 +278,9 @@ function mergedSummary(merged) {
  * must not read as though lmm merely found nothing to do. */
 function modDetail(mod) {
   if (mod.class === "external") return "tracked from Steam — not deployed";
+  // issue 684: a mod another program manages, named by its note.
+  if (mod.class === "managed_elsewhere")
+    return `managed by ${mod.managed_by || "another program"} — not deployed`;
   if (mod.skipped) return `skipped — ${mod.skipped}`;
   if (mod.redownload) return "cache missing — will re-download first";
   const count = (mod.link ?? []).length;

@@ -18,6 +18,7 @@
 // for that, and it is already here.
 
 import { html, useCallback, useRef, useState } from "../render.js";
+import { describe } from "../describe.js";
 import { navigate } from "../router.js";
 import { currentTheme, cycleTheme } from "../theme.js";
 import { useDismissOnOutsideOrEscape } from "../dismiss.js";
@@ -72,7 +73,7 @@ export function AwayBar({ state, route, home, onThemeChange, actions }) {
         type="button"
         class="button button--quiet button--icon"
         data-action="shortcuts"
-        title="Keyboard shortcuts"
+        ...${describe("Lists every keyboard shortcut this page answers to.")}
         aria-label="Keyboard shortcuts"
         onClick=${() => actions.openShortcutsModal()}
       >

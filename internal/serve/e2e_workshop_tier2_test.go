@@ -293,7 +293,7 @@ func TestE2E_WorkshopTier2_TheCollectionPlanRendersItsOwnDocument(t *testing.T) 
 		chromedp.WaitVisible(`[data-testid="collection-items"]`, chromedp.ByQuery),
 		textContent(`.modal[data-kind="profile_import"]`, &modal),
 		textContent(`[data-testid="collection-header"]`, &header),
-		chromedp.Evaluate(`Array.from(document.querySelectorAll('.modal[data-kind="profile_import"] .plan__control')).filter((l) => l.textContent.includes("Download and install")).length;`, &installControls),
+		chromedp.Evaluate(`Array.from(document.querySelectorAll('.modal[data-kind="profile_import"] .form-check')).filter((l) => l.textContent.includes("Download and install")).length;`, &installControls),
 		chromedp.Evaluate(`document.querySelectorAll('.modal[data-kind="profile_import"] .plan__advanced').length;`, &advanced),
 		chromedp.Evaluate(`document.querySelectorAll('[data-testid="collection-items"] a[href*="steamcommunity.com"]').length;`, &links),
 	)
@@ -311,6 +311,11 @@ func TestE2E_WorkshopTier2_TheCollectionPlanRendersItsOwnDocument(t *testing.T) 
 		"a control core would silently override must not be offered")
 	assert.Equal(t, 0, advanced, `and neither may the advanced "Never install"`)
 	assert.Positive(t, links, "each item links to its Workshop page")
+	// #666 review: the switch offered after the import deploys none of a
+	// Workshop collection's items, and its note says so, as the CLI does.
+	assert.Contains(t, modal, "Switch to this profile when the import finishes")
+	assert.Contains(t, modal, "switching deploys none of them")
+	assert.NotContains(t, modal, "in their place")
 	assert.Empty(t, f.BrowserErrors())
 }
 

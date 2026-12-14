@@ -16,7 +16,11 @@ import (
 )
 
 var (
-	verifyFix     bool
+	verifyFix bool
+	// verifyRefresh is --refresh (#672): ask every mod's source about its
+	// version again, even one verify already confirmed that has not
+	// changed since.
+	verifyRefresh bool
 	verifyProfile string
 )
 
@@ -165,8 +169,10 @@ being silently folded into the OK case - this is never counted in issues
 or warnings.
 
 --json emits {game_id, profile, result: {findings: [{mod_id, mod_name,
-file_id, status, note, recorded, effective, version, external}], issues,
-warnings, checked, has_files, mods, external, unverified}}; each finding
+file_id, root, status, note, recorded, effective, version, external}],
+issues, warnings, checked, has_files, mods, external, unverified}}; root is
+"install_path" on a row about a file deployed in the game folder rather
+than the mod folder, whose file_id is relative to it; each finding
 key is omitted when unset (a row only carries the fields its status needs -
 e.g. "version_mismatch" carries recorded/effective, "missing" carries
 version, most statuses carry neither). checked is the number of files/mods
@@ -182,22 +188,56 @@ Steam Workshop items among them - each checked for presence and named by
 a row: "ok" with external true while Steam still has it, "external_missing"
 once it does not - and unverified the others lmm has no recorded files for
 (a mod imported from disk), which it cannot compare against anything.
-status is one of "ok", "missing", "no_checksum",
+status is one of "ok", "missing", "cache_incomplete" (the mod's cache
+entry is there but lost a file's content - note names what is gone - and
+--fix re-downloads it; until it is whole, verify never removes the
+deployed copy as stale. For a mod lmm cannot download again - imported
+from an archive - a copied or hard-linked file whose cache member is gone
+is kept as the only copy left, and its row names that deployed path and is
+not fixable), "cache_link" (a symbolic link or special file inside the
+mod's cache entry - file_id is its path relative to the entry, never
+followed - a warning --fix removes; when it stood where one of the mod's
+files belongs, the same run reports and re-downloads that file as
+"cache_incomplete") and "fixed_cache_link", "no_checksum",
 "file_count_mismatch", "skipped", "version_mismatch",
 "version_unverifiable", "stale_compile", "stale_deployment",
-"fixed_stale_deployment", "conversion_failed", "needs_reingest",
-"fixed_needs_reingest", "external_missing", "external_stale" (Steam has
-updated a tracked Workshop item since lmm recorded its revision - recorded
-and effective carry the two content ids, and --fix records Steam's) and
-"fixed_external_stale", "mod_path_missing" (the
+"fixed_stale_deployment", "conversion_failed",
+"needs_reingest", "fixed_needs_reingest", "external_missing",
+"external_stale" (Steam has updated a tracked Workshop item since lmm
+recorded its revision - recorded and effective carry the two content ids,
+and --fix records Steam's) and "fixed_external_stale",
+"plugin_order_cycle", "plugin_missing_master",
+"plugin_limit_exceeded" and "plugin_list_unwritable" (issues: the game's
+plugin list cannot be sorted, needs a master that is not active, holds
+more active plugins than the game loads, or could not be written),
+"plugin_name_unencodable", "plugin_header_unreadable" and
+"plugin_requirement_missing" (warnings), "plugin_drift" (a plugin lmm
+deployed that the game's Plugins.txt has dropped, deactivated or moved
+since - a warning --fix rewrites) and "fixed_plugin_drift",
+"load_order_unwritable" and "load_order_list_deployed" (issues: the game's
+load-order list, Cyberpunk 2077's modlist.txt, cannot be written, or a mod
+ships its own), "load_order_name_unencodable" (a warning), "load_order_drift"
+(an archive lmm deployed that modlist.txt has dropped or moved since lmm
+wrote it, or a list that is gone - a warning --fix rewrites) and
+"fixed_load_order_drift", "mod_path_missing" (the
 game's mod_path is not a directory while it has mods to deploy, or is not
 the one lmm deployed files under - a warning whose note names the repair),
-"deployed_modified" (a copied or hard-linked file whose content changed
-after lmm deployed it - a warning --fix leaves alone, since the file is
-yours), "orphaned_record" and "fixed_orphaned_record" (deployed-file records
+"deployed_modified" (a mod's deployed files that were replaced or changed
+outside lmm - by you or another program, such as an addon's own updater -
+one row per mod with every path in "paths": a warning --fix leaves alone;
+'lmm mod restore' puts the mod's own files back, after asking), "deployed_overridden" (a mod's file the profile's overrides replace,
+deployed as a copy holding the override - neither an issue nor a warning,
+and --fix leaves it), "override_stale" and "fixed_override_stale" (such a
+copy left behind after the override was taken out of the profile - --fix
+puts the mod's own file back), "orphaned_record" and "fixed_orphaned_record" (deployed-file records
 of a mod the profile has no installed row for; --fix drops the active
 profile's, leaving the files), "missing_cache" (an installed mod with no
-recorded file whose cache entry is gone), or one of the loader tier's own rows -
+recorded file whose cache entry is gone), "listed_not_installed" (a mod
+the profile lists, switched on, with no install under it and nothing it is
+waiting for - not a collection's item, nor one 'lmm profile import' saved
+without installing; source_id names its source. A warning --fix never
+acts on: 'lmm install' installs that mod, and 'lmm profile remove-entry'
+removes that one entry), or one of the loader tier's own rows -
 "loader_missing", "loader_version_mismatch", "loader_bootstrap_incomplete",
 "loader_never_ran", "loader_stale_log", "loader_plugin_unlinked",
 "fixed_loader_plugin_unlinked", "loader_deployed_outside_loader",
@@ -217,8 +257,8 @@ stale-deployment row's reason (populated on both "stale_deployment" and
 "fixed_stale_deployment"), a pak's conversion-failure reason
 ("conversion_failed"), or why/whether a pak needed re-ingesting
 (populated on both "needs_reingest" and "fixed_needs_reingest") - and is
-omitted otherwise. result.issues counts MISSING files and VERSION
-MISMATCH rows (a successful --fix repair of either decrements it back
+omitted otherwise. result.issues counts MISSING and CACHE INCOMPLETE
+files and VERSION MISMATCH rows (a successful --fix repair of either decrements it back
 out; a locked VERSION MISMATCH stays counted since --fix refuses it);
 result.warnings counts everything else that isn't OK, including
 "stale_deployment", "conversion_failed", and "needs_reingest" rows (never
@@ -237,6 +277,7 @@ Examples:
 
 func init() {
 	verifyCmd.Flags().BoolVar(&verifyFix, "fix", false, "re-download missing files, fill missing checksums, repair version records, remove stale lmm-deployed files")
+	verifyCmd.Flags().BoolVar(&verifyRefresh, "refresh", false, "check every mod's recorded version against its source, including mods unchanged since the last check")
 	verifyCmd.Flags().StringVarP(&verifyProfile, "profile", "p", "", "profile to verify (default: active profile)")
 
 	rootCmd.AddCommand(verifyCmd)
@@ -298,7 +339,7 @@ func doVerify(ctx context.Context, svc *core.Service, game *domain.Game, args []
 	// it never answers from core's unchanged-installation memo (#336) - not
 	// even for the shape that would otherwise qualify. The memo exists for
 	// the web UI's repeated hydrates, not for a typed command.
-	opts := core.VerifyOptions{Tier: core.VerifyFull, Fix: verifyFix, ModFilter: modFilter, Force: true}
+	opts := core.VerifyOptions{Tier: core.VerifyFull, Fix: verifyFix, ModFilter: modFilter, Force: true, Refresh: verifyRefresh}
 	verifyAuthEnvVars = nil
 	if !jsonOutput {
 		if auth, authErr := app.AuthStatus(ctx, svc); authErr == nil {
@@ -345,6 +386,8 @@ func doVerify(ctx context.Context, svc *core.Service, game *domain.Game, args []
 		if result.Mods > 0 {
 			fmt.Println()
 			printUnverified(result)
+			printCollectionLocked(result)
+			printUnchanged(result.VersionUnchanged, "lmm verify --refresh") // #672
 		}
 		if result.Issues > 0 || result.Warnings > 0 {
 			if result.Mods == 0 {
@@ -359,6 +402,8 @@ func doVerify(ctx context.Context, svc *core.Service, game *domain.Game, args []
 
 	fmt.Println()
 	printUnverified(result)
+	printCollectionLocked(result)
+	printUnchanged(result.VersionUnchanged, "lmm verify --refresh") // #672
 
 	if result.Checked == 0 && modFilter != "" && result.Mods == 0 {
 		// #429: Checked stays 0 for a filter that matched an external
@@ -387,6 +432,15 @@ func doVerify(ctx context.Context, svc *core.Service, game *domain.Game, args []
 func printUnverified(result *core.VerifyResult) {
 	if result.Unverified > 0 {
 		fmt.Printf("%d mod(s) have no recorded files for lmm to check (imported from disk, or installed before lmm recorded them)\n", result.Unverified)
+	}
+}
+
+// printCollectionLocked says how many mods the full tier's version check
+// left to the profile's collection (#671), so a clean run over a collection
+// is not read as "every mod was checked against NexusMods".
+func printCollectionLocked(result *core.VerifyResult) {
+	if result.CollectionLocked > 0 {
+		fmt.Printf("%d mod(s) the collection locks were not checked against their source (the collection pins their files; lmm profile sync --collection updates them)\n", result.CollectionLocked)
 	}
 }
 
@@ -532,8 +586,35 @@ func renderVerifyEvent(ev core.VerifyEvent) {
 		}
 
 	case core.VerifyEvProgress:
-		// Not rendered by the CLI (#224).
+		// #677: -v says which pass the run is in as each starts - a pass's
+		// first tick is its Index 1, or 0 for one with no position. Every
+		// later tick is the web UI's (#224).
+		if verbose && ev.Index <= 1 {
+			if line := verifyPhaseLine(ev); line != "" {
+				fmt.Printf("  (verbose) %s\n", line)
+			}
+		}
 	}
+}
+
+// verifyPhaseLine is what `lmm verify -v` says as a verify pass starts
+// (#677), or "" for a tick that names no phase.
+func verifyPhaseLine(ev core.VerifyEvent) string {
+	switch ev.Phase {
+	case core.VerifyPhaseVersions:
+		return fmt.Sprintf("Checking %d mod(s) against their sources...", ev.Total)
+	case core.VerifyPhaseFiles:
+		return fmt.Sprintf("Checking %d downloaded file(s) against the cache...", ev.Total)
+	case core.VerifyPhaseDeployed:
+		return fmt.Sprintf("Checking %d deployed file(s)...", ev.Total)
+	case core.VerifyPhaseBlocked:
+		return fmt.Sprintf("Checking %d mod(s) for paths lmm could not deploy...", ev.Total)
+	case core.VerifyPhaseRecords:
+		return "Checking the profile's deployment records..."
+	case core.VerifyPhaseConvergence:
+		return "Checking for stale deployed files..."
+	}
+	return ""
 }
 
 // renderVerifyFinding prints ev.Finding's main line, keyed on
@@ -554,6 +635,12 @@ func renderVerifyFinding(ev core.VerifyEvent) {
 		fmt.Printf("%s %s (%s) - NEEDS REINGEST (%s)\n", colorYellow("?"), f.ModName, f.FileID, f.Note)
 
 	case "missing":
+		if f.FileID == "" && f.Note != "" {
+			// #644: a mod imported from an archive its source does not
+			// list records no file; the note says what is gone and why.
+			fmt.Printf("%s %s - MISSING (%s)\n", colorRed("X"), f.ModName, f.Note)
+			break
+		}
 		if f.DisplayVersion != "" {
 			// #458: a Workshop item's version is its revision date.
 			fmt.Printf("%s %s (%s) - MISSING (revision of %s not in cache)\n", colorRed("X"), f.ModName, f.FileID, f.DisplayVersion)
@@ -563,6 +650,32 @@ func renderVerifyFinding(ev core.VerifyEvent) {
 
 	case "no_checksum":
 		fmt.Printf("%s %s (%s) - NO CHECKSUM\n", colorYellow("?"), f.ModName, f.FileID)
+
+	case core.VerifyStatusCacheIncomplete:
+		// #642: the cache entry is there but lost this file's content; the
+		// note names what is gone. --fix re-downloads it when it can (its
+		// repair sub-line follows), and the reason says why not when it
+		// cannot.
+		subject := cmp.Or(f.ModName, f.ModID)
+		if f.FileID != "" {
+			// #645: a kept last copy's FileID is its deployed path.
+			subject = fmt.Sprintf("%s (%s)", subject, domain.DisplayDeployPath(f.Root, f.FileID))
+		}
+		fmt.Printf("%s %s - CACHE INCOMPLETE (%s)\n", colorRed("X"), subject, f.Note)
+		if !f.Fixable && f.FixableReason != "" {
+			fmt.Printf("  %s\n", f.FixableReason)
+		}
+
+	case core.VerifyStatusCacheLink:
+		// #659: a link or special file in the mod's cache entry; the note
+		// names the path and what --fix does, or why a removal failed.
+		fmt.Printf("%s %s - LINK IN CACHE (%s)\n", colorYellow("?"), cmp.Or(f.ModName, f.ModID), f.Note)
+		if !f.Fixable && f.FixableReason != "" {
+			fmt.Printf("  %s\n", f.FixableReason)
+		}
+
+	case core.VerifyStatusFixedCacheLink:
+		fmt.Println(colorGreen(fmt.Sprintf("Fixed: %s - %s", cmp.Or(f.ModName, f.ModID), f.Note)))
 
 	case "ok":
 		switch {
@@ -604,17 +717,90 @@ func renderVerifyFinding(ev core.VerifyEvent) {
 	case "stale_deployment":
 		// #168/#212 - FileID carries the deployed path (convergeDeployedFiles
 		// reports per-path, not per-mod-file).
-		fmt.Printf("%s %s - STALE DEPLOYMENT (%s)\n", colorYellow("?"), f.FileID, f.Note)
+		fmt.Printf("%s %s - STALE DEPLOYMENT (%s)\n", colorYellow("?"), domain.DisplayDeployPath(f.Root, f.FileID), f.Note)
 
 	case "mod_path_missing":
 		// #427: the game's mod_path is gone; the note names the repair.
 		fmt.Printf("%s mod_path - %s\n", colorYellow("?"), f.Note)
 
+	case core.VerifyStatusPrefixUnresolved:
+		// #605: a game whose adapter writes into its Wine/Proton prefix,
+		// and lmm cannot find the prefix; the note says what is missing.
+		fmt.Printf("%s prefix - %s\n", colorYellow("?"), f.Note)
+
+	case core.PluginFindingCycle, core.PluginFindingMissingMaster, core.PluginFindingOverLimit, core.PluginFindingUnwritable:
+		// #616: the plugin list's errors - the game will not start, or
+		// ignores the list. The note is a whole sentence with the remedy.
+		fmt.Printf("%s plugins - %s\n", colorRed("X"), f.Note)
+
+	case core.PluginFindingUnencodable, core.PluginFindingUnreadableHeader, core.PluginFindingMissingRequirement:
+		fmt.Printf("%s plugins - %s\n", colorYellow("?"), f.Note)
+
+	case core.VerifyStatusPluginDrift:
+		// #616: one of lmm's own plugins is not where, or as, lmm wrote it.
+		fmt.Printf("%s plugins - %s\n", colorYellow("?"), f.Note)
+		if f.Fixable {
+			fmt.Println("  Run 'lmm verify --fix' (or 'lmm deploy') to write the list in lmm's order.")
+		}
+
+	case core.VerifyStatusFixedPluginDrift:
+		fmt.Println(colorGreen("Fixed: " + f.Note))
+
+	case core.LoadOrderFindingUnwritable, core.LoadOrderFindingDeployed:
+		// #620: the game's load-order list (modlist.txt) cannot be written.
+		fmt.Printf("%s load order - %s\n", colorRed("X"), f.Note)
+
+	case core.LoadOrderFindingUnencodable:
+		fmt.Printf("%s load order - %s\n", colorYellow("?"), f.Note)
+
+	case core.VerifyStatusLoadOrderDrift:
+		// #620: one of lmm's own archives is not where lmm wrote it.
+		fmt.Printf("%s load order - %s\n", colorYellow("?"), f.Note)
+		if f.Fixable {
+			fmt.Println("  Run 'lmm verify --fix' (or 'lmm deploy') to write the list in the profile's order.")
+		}
+
+	case core.VerifyStatusFixedLoadOrderDrift:
+		fmt.Println(colorGreen("Fixed: " + f.Note))
+
 	case core.VerifyStatusDeployedModified:
-		// #466: a copy or hardlink the user changed; the note names it and
-		// the fixable reason says how to take the mod's version back.
+		if len(f.Paths) > 0 {
+			// #683: one row per mod whose files were replaced outside
+			// lmm - the note names a sample, --json lists every path.
+			fmt.Printf("%s %s - REPLACED OUTSIDE LMM (%s)\n", colorYellow("?"), cmp.Or(f.ModName, f.ModID), f.Note)
+			fmt.Printf("  %s\n", f.FixableReason)
+			if len(f.Paths) > 3 && !verbose {
+				fmt.Printf("  all %d files: --verbose, --json, or `lmm mod restore %s -s %s --dry-run`\n", len(f.Paths), f.ModID, f.SourceID)
+			}
+			if verbose {
+				for _, p := range f.Paths {
+					fmt.Printf("    %s\n", p)
+				}
+			}
+			break
+		}
+		// #466: a copy or hardlink whose file could not be judged; the
+		// note names it and the fixable reason says how to take the mod's
+		// version back.
 		fmt.Printf("%s %s - CHANGED SINCE DEPLOY (%s)\n", colorYellow("?"), f.ModName, f.Note)
 		fmt.Printf("  %s\n", f.FixableReason)
+
+	case core.VerifyStatusDeployedOverridden:
+		// #630: a mod file the profile's overrides replace - the profile's
+		// own choice, reported so the copy is no mystery, and no problem.
+		fmt.Printf("~ %s - OVERRIDDEN BY THE PROFILE (%s)\n", cmp.Or(f.ModName, f.ModID), f.Note)
+
+	case core.VerifyStatusOverrideStale:
+		// #630: an overridden copy the profile no longer overrides.
+		fmt.Printf("%s %s - OVERRIDE NO LONGER IN THE PROFILE (%s)\n", colorYellow("?"), cmp.Or(f.ModName, f.ModID), f.Note)
+		if f.Fixable {
+			fmt.Println("  Run 'lmm verify --fix' (or 'lmm deploy') to put the mod's own file back.")
+		} else if f.FixableReason != "" {
+			fmt.Printf("  %s\n", f.FixableReason)
+		}
+
+	case core.VerifyStatusFixedOverrideStale:
+		fmt.Println(colorGreen("Fixed: " + f.Note))
 
 	case core.VerifyStatusDeployedBlocked:
 		// #466: a path the mod ships that lmm left, because what is there
@@ -662,12 +848,37 @@ func renderVerifyFinding(ev core.VerifyEvent) {
 	case "fixed_orphaned_record":
 		fmt.Println(colorGreen("Fixed: " + f.Note))
 
+	case core.VerifyStatusListedNotInstalled:
+		// #687: an entry with no install and nothing it waits for - the
+		// two directions by name, and never --fix's to choose.
+		fmt.Printf("%s %s - %s\n", colorYellow("?"), cmp.Or(f.ModName, domain.ModKey(f.SourceID, f.ModID)), f.Note)
+		fmt.Printf("  %s\n", f.FixableReason)
+
 	case "fixed_stale_deployment":
 		// The WHOLE line is green, keyed on this Status alone (no event
 		// field involved) - unlike a version repair, which prints a plain
 		// main line and a separate green sub-line, a --fix stale-deployment
 		// removal has no main line of its own to have printed first.
-		fmt.Println(colorGreen(fmt.Sprintf("Fixed: removed %s (%s)", f.FileID, f.Note)))
+		fmt.Println(colorGreen(fmt.Sprintf("Fixed: removed %s (%s)", domain.DisplayDeployPath(f.Root, f.FileID), f.Note)))
+
+	case core.VerifyStatusAdapterSuggested, "bethesda_game_unknown":
+		// #606: game-level notes about the game's adapter - core's
+		// suggestion of the catalog's adapter, and the bethesda adapter's
+		// own "cannot tell which game this is". Neither counts towards a
+		// tally; the note is a whole sentence, and the second line says
+		// what to do.
+		fmt.Printf("~ adapter - %s\n", f.Note)
+		if f.FixableReason != "" {
+			fmt.Printf("  %s\n", f.FixableReason)
+		}
+
+	case core.VerifyStatusCatalogUnknown:
+		// #606: a games.yaml `catalog:` naming no catalog entry - ignored,
+		// so a note, with the command that fixes it.
+		fmt.Printf("~ catalog - %s\n", f.Note)
+		if f.FixableReason != "" {
+			fmt.Printf("  %s\n", f.FixableReason)
+		}
 
 	default:
 		renderVerifyLoaderFinding(f)
@@ -760,6 +971,13 @@ func renderVerifySkipped(f core.VerifyFinding) {
 			remedy = "check $" + envVar
 		}
 		fmt.Printf("%s %s - could not check version: %s (%s)\n", colorYellow("?"), f.ModName, f.FixableReason, remedy)
+
+	// versionPass: the check could not be made for now (#671) - the
+	// source rate limited lmm past its retries, or lmm is holding the
+	// source off (a throttle's wait, a spent quota, or its breaker after
+	// repeated failures). FixableReason says which, and when to try again.
+	case strings.HasPrefix(f.Note, "could not check version: ") && f.FixableReason != "":
+		fmt.Printf("%s %s - could not check version (%s)\n", colorYellow("?"), f.ModName, f.FixableReason)
 
 	// versionPass: GetModFiles failed (source unreachable) - text mode
 	// deliberately drops the error detail; --json's Note carries it.

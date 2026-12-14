@@ -11,6 +11,7 @@ import (
 	"fmt"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 )
 
 // UninstallPlan is PlanUninstall's side-effect-free description of what
@@ -90,13 +91,62 @@ type UninstallPlan struct {
 	// removes them under the directory where lmm deployed them (#451, #488).
 	Stranded []PurgeStrandedPath `json:"stranded,omitempty"`
 
+	// Handoffs is each shared path the uninstall passes to the next mod in
+	// the profile's load order that ships it, instead of putting the
+	// original back (#633/#638), computed as Apply computes it. Apply
+	// decides again from live state and reports what it did. Additive;
+	// absent when there are none.
+	Handoffs []HandOff `json:"handoffs,omitempty"`
+
 	// snapshot is Ruling 5's precondition: the installed-mod set this plan
 	// was computed from, re-derived and compared by ApplyUninstall.
 	snapshot installedSnapshot `json:"-"`
 	// remove is every recorded path a RecordedOnly plan approved removing,
 	// the ones already gone included; untrack is the kept paths whose
 	// record it approved dropping.
-	remove, untrack map[string]bool
+	remove, untrack map[domain.DeployPath]bool
+}
+
+// removalSplit is Installer.uninstall's judgement of paths, read-only
+// (#683): which of them, deployed now, the removal of mod takes, and which
+// it leaves and why - a file replaced or changed outside lmm (judged as
+// keepOnRemoval judges it) or one another game records. A file no profile
+// ever deployed is neither: the removal never touches it, so a preview
+// does not name it. So a preview's count is the apply's. others is what
+// the overlapping games record (Installer.otherGamesFor), read once by the
+// caller however many mods it splits.
+func (s *Service) removalSplit(ctx context.Context, installer *Installer, game *domain.Game, profileName string, mod *domain.InstalledMod, paths []domain.DeployPath, others *otherGameRecords) ([]domain.DeployPath, []PurgeKeptPath, error) {
+	jd := installer.judgeFor(game, profileName, others, &cachedMod{cache: installer.cache, game: game, mod: &mod.Mod, method: installer.linker.Method()})
+	var remove []domain.DeployPath
+	var kept []PurgeKeptPath
+	for _, f := range paths {
+		if !isDeployedNow(game, f) {
+			continue
+		}
+		dst := deployTarget(game, f)
+		if installer.foreignFile(ctx, game, profileName, f, dst) {
+			continue
+		}
+		j := jd.judge(ctx, f, dst)
+		if j.verdict == deployedUsers {
+			kept = append(kept, keptPathOf(f, PurgeKeptPath{Reason: PurgeKeptUserFile, Note: j.reason}))
+			continue
+		}
+		if h, ok := heldElsewhere(others, f, dst); ok {
+			kept = append(kept, keptPathOf(f, PurgeKeptPath{Reason: PurgeKeptOtherGame, Games: h.games}))
+			continue
+		}
+		// #469, as Installer.uninstall's last keep: a regular file at a
+		// symlink deployment's path that the judge could not call the
+		// user's is still its replacement of lmm's link, under a purge.
+		ownCopy := j.verdict == deployedOurs && j.regular
+		if installer.keepReplacedLinks && installer.linker.Method() == domain.LinkSymlink && !ownCopy && replacedLink(dst) {
+			kept = append(kept, keptPathOf(f, PurgeKeptPath{Reason: PurgeKeptUserFile, Note: replacedLinkNote}))
+			continue
+		}
+		remove = append(remove, f)
+	}
+	return remove, kept, nil
 }
 
 // uninstallModNotFoundError preserves PlanUninstall's established sentence
@@ -153,6 +203,10 @@ func (s *Service) PlanUninstall(ctx context.Context, game *domain.Game, profileN
 		}
 	}
 
+	// #636: the plan refuses what its Apply would (Installer.uninstall).
+	if err := s.refuseModPrefixRecords(ctx, game, &mod.Mod, profileName); err != nil {
+		return nil, err
+	}
 	live, recordedOnly, err := s.profileScope(ctx, game.ID, profileName)
 	if err != nil {
 		return nil, err
@@ -181,14 +235,31 @@ func (s *Service) PlanUninstall(ctx context.Context, game *domain.Game, profileN
 	default:
 		plan.Hooks = uninstallHookNames(s.resolvedHooksForPlan(ctx, game, profileName), opts.SkipHooks)
 		plan.MergedArtifact = s.mergedArtifactEffectForUninstall(ctx, game, profileName, mod)
-		for _, f := range s.deployedPathsFor(ctx, s.getInstaller(game), game, profileName, mod) {
-			if isDeployedNow(game, f) {
-				plan.Files = append(plan.Files, f)
-			}
+		// #683: the files the apply keeps - replaced outside lmm, or
+		// another game's - are Kept, not counted as removed: the preview
+		// uses the apply's own judgement.
+		installer, ierr := s.getInstallerForProfile(ctx, game, profileName)
+		if ierr != nil {
+			installer = s.getInstaller(game)
+		}
+		others, err := installer.otherGamesFor(ctx, game)
+		if err != nil {
+			return nil, err
+		}
+		remove, kept, err := s.removalSplit(ctx, installer, game, profileName, mod, s.deployedPathsFor(ctx, installer, game, profileName, mod), others)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range remove {
+			plan.Files = append(plan.Files, f.String())
+		}
+		plan.Kept = append(plan.Kept, kept...)
+		if !mod.External {
+			plan.Handoffs = s.planUninstallHandOffs(ctx, game, profileName, &mod.Mod)
 		}
 	}
 	if !opts.KeepCache && !mod.External {
-		usedBy, err := s.cacheEntryUsers(ctx, game, profileName, mod.SourceID, mod.ID, mod.Version)
+		usedBy, err := s.cacheEntryUsers(ctx, game, profileName, modCacheKey(game.ID, mod.Mod))
 		if err != nil {
 			return nil, err
 		}
@@ -211,18 +282,18 @@ func (s *Service) planRecordedUninstall(ctx context.Context, game *domain.Game, 
 	if err != nil {
 		return err
 	}
-	plan.remove = make(map[string]bool, len(remove))
-	plan.untrack = make(map[string]bool, len(kept))
+	plan.remove = make(map[domain.DeployPath]bool, len(remove))
+	plan.untrack = make(map[domain.DeployPath]bool, len(kept))
 	for _, row := range remove {
-		plan.remove[row.RelativePath] = true
-		if isDeployedNow(game, row.RelativePath) {
-			plan.Files = append(plan.Files, row.RelativePath)
+		plan.remove[row.Path] = true
+		if isDeployedNow(game, row.Path) {
+			plan.Files = append(plan.Files, row.Path.String())
 		}
 	}
 	for _, k := range kept {
 		plan.Kept = append(plan.Kept, k.PurgeKeptPath)
 		if k.Reason.DropsRecord() {
-			plan.untrack[k.Path] = true
+			plan.untrack[k.row.Path] = true
 		}
 	}
 	return nil
@@ -262,8 +333,8 @@ func (s *Service) ApplyUninstall(ctx context.Context, game *domain.Game, plan *U
 	}
 	if recordedOnly {
 		return s.uninstallRecorded(ctx, game, plan.Mod.ProfileName, plan.Mod.SourceID, plan.Mod.ID, live, opts,
-			func(path string) bool { return plan.remove[path] },
-			func(path string) bool { return plan.untrack[path] })
+			func(path domain.DeployPath) bool { return plan.remove[path] },
+			func(path domain.DeployPath) bool { return plan.untrack[path] })
 	}
 	return s.uninstallMod(ctx, game, plan.Mod.ProfileName, plan.Mod.SourceID, plan.Mod.ID, opts)
 }
@@ -373,7 +444,7 @@ func (s *Service) UninstallMod(ctx context.Context, game *domain.Game, profileNa
 		return nil, err
 	}
 	if recordedOnly {
-		all := func(string) bool { return true }
+		all := func(domain.DeployPath) bool { return true }
 		return s.uninstallRecorded(ctx, game, profileName, sourceID, modID, live, opts, all, all)
 	}
 	return s.uninstallMod(ctx, game, profileName, sourceID, modID, opts)
@@ -385,14 +456,17 @@ func (s *Service) UninstallMod(ctx context.Context, game *domain.Game, profileNa
 // plan's say - and no hook runs. The record and the profile entry go as
 // they always do; a recorded path that is kept with its record stays with
 // that profile, for `lmm purge -p <profile>`.
-func (s *Service) uninstallRecorded(ctx context.Context, game *domain.Game, profileName, sourceID, modID, live string, opts UninstallOptions, approve, untrack func(string) bool) (*UninstallResult, error) {
+func (s *Service) uninstallRecorded(ctx context.Context, game *domain.Game, profileName, sourceID, modID, live string, opts UninstallOptions, approve, untrack func(domain.DeployPath) bool) (*UninstallResult, error) {
 	mod, err := s.GetInstalledMod(ctx, sourceID, modID, game.ID, profileName)
 	if err != nil {
 		return nil, fmt.Errorf("getting installed mod %s: %w", modID, err)
 	}
+	if err := s.refuseModPrefixRecords(ctx, game, &mod.Mod, profileName); err != nil {
+		return nil, err
+	}
 	result := &UninstallResult{RecordedOnly: true, ActiveProfile: live}
 	if mod.External {
-		result.Notes = append(result.Notes, "Note: "+UninstallExternalNote)
+		result.Notes = append(result.Notes, "Note: "+UninstallExternalNoteFor(mod))
 	} else {
 		if result.Stranded, err = s.strandedUninstallPaths(ctx, game, profileName, mod.SourceID, mod.ID); err != nil {
 			return result, err
@@ -405,14 +479,14 @@ func (s *Service) uninstallRecorded(ctx context.Context, game *domain.Game, prof
 			warn:    func(msg string) { result.Warnings = append(result.Warnings, msg) },
 		})
 		if cleared != nil {
-			result.Removed = cleared.removed
+			result.Removed = displayStrings(cleared.removed)
 			result.Kept = append(result.Kept, cleared.kept...)
 		}
 		if err != nil {
 			return result, err
 		}
 		if !opts.KeepCache {
-			usedBy, err := s.removeCacheEntry(ctx, game, profileName, mod.SourceID, modID, mod.Version)
+			usedBy, err := s.removeCacheEntry(ctx, game, profileName, cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: modID, Version: mod.Version, Variant: mod.Variant})
 			if err != nil {
 				result.Notes = append(result.Notes, fmt.Sprintf("Warning: failed to clean cache: %v", err))
 			}
@@ -440,6 +514,11 @@ func (s *Service) uninstallMod(ctx context.Context, game *domain.Game, profileNa
 	mod, err := s.GetInstalledMod(ctx, sourceID, modID, game.ID, profileName)
 	if err != nil {
 		return nil, fmt.Errorf("getting installed mod %s: %w", modID, err)
+	}
+	// #636: before any hook runs or any record goes - an undeploy failure
+	// below is only a note, and the mod's prefix files would be forgotten.
+	if err := s.refuseModPrefixRecords(ctx, game, &mod.Mod, profileName); err != nil {
+		return nil, err
 	}
 
 	result := &UninstallResult{}
@@ -482,7 +561,8 @@ func (s *Service) uninstallMod(ctx context.Context, game *domain.Game, profileNa
 		if err != nil {
 			return result, err
 		}
-		if err := installer.Uninstall(ctx, game, &mod.Mod, profileName); err != nil {
+		// #633: a shared path passes to the next mod in load order.
+		if err := installer.uninstallHandingOff(ctx, game, &mod.Mod, profileName, nil); err != nil {
 			// Non-fatal - files may have been manually removed. Always
 			// recorded; the historical "Warning: " prefix is baked into the
 			// text itself (see UninstallResult's doc comment).
@@ -491,14 +571,14 @@ func (s *Service) uninstallMod(ctx context.Context, game *domain.Game, profileNa
 
 		if !opts.KeepCache {
 			// #445 gate 2, G2-2: not while another row still uses it.
-			usedBy, err := s.removeCacheEntry(ctx, game, profileName, mod.SourceID, modID, mod.Version)
+			usedBy, err := s.removeCacheEntry(ctx, game, profileName, cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: modID, Version: mod.Version, Variant: mod.Variant})
 			if err != nil {
 				result.Notes = append(result.Notes, fmt.Sprintf("Warning: failed to clean cache: %v", err))
 			}
 			result.CacheUsedBy = usedBy
 		}
 	} else {
-		result.Notes = append(result.Notes, "Note: "+UninstallExternalNote)
+		result.Notes = append(result.Notes, "Note: "+UninstallExternalNoteFor(mod))
 	}
 
 	if err := s.deleteInstalledMod(ctx, mod.SourceID, modID, game.ID, profileName); err != nil {
@@ -522,6 +602,11 @@ func (s *Service) uninstallMod(ctx context.Context, game *domain.Game, profileNa
 	if err := runHook(ctx, opts.SkipHooks, runner, &hookCtx, "uninstall.after_each", hooks.GetUninstallAfterEach()); err != nil {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("uninstall.after_each hook failed: %v", err))
 	}
+
+	// #616: the game's plugin list is written before uninstall.after_all,
+	// as it is before install.after_all, so the hook sees the final
+	// Plugins.txt; syncMergedPak below reports it.
+	ctx = s.syncPluginListBeforeHooks(ctx, game, profileName)
 
 	hookCtx.ModID = ""
 	hookCtx.ModName = ""
@@ -566,7 +651,8 @@ func (s *Service) strandedUninstallPaths(ctx context.Context, game *domain.Game,
 	var stranded []PurgeStrandedPath
 	for _, row := range rows {
 		if row.SourceID == sourceID && row.ModID == modID && !underCurrentRoot(game, row.ModPath) {
-			stranded = append(stranded, PurgeStrandedPath{Path: row.RelativePath, ModPath: row.ModPath})
+			stranded = append(stranded, PurgeStrandedPath{Path: relOf(row.Path), Root: rootOf(row.Path), ModPath: row.ModPath})
+
 		}
 	}
 	return stranded, nil

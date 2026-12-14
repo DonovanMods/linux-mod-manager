@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -284,7 +285,7 @@ func doModSetUpdate(ctx context.Context, service *core.Service, game *domain.Gam
 	// #269: a pin's target is the installed version, which for a Workshop
 	// item is the 19-digit content id - so an external mod is reported as
 	// pinned and nothing more (version_display.go).
-	if pinTarget := displayLockTarget(workshopVersioned(service, &result.Mod.Mod, result.Mod.External), result.Mod.Version); modSetPin && pinTarget != "" {
+	if pinTarget := displayLockTarget(workshopVersioned(service, &result.Mod.Mod, result.Mod.SourceExternal()), result.Mod.Version); modSetPin && pinTarget != "" {
 		fmt.Printf(" (%s)", pinTarget)
 	}
 	fmt.Println()
@@ -477,7 +478,7 @@ func doModLock(ctx context.Context, service *core.Service, game *domain.Game, mo
 	// Workshop item today - the capability gate above refuses it, since the
 	// source reports Versions:false - and spelled once here anyway so a
 	// source that later CAN resolve versions cannot reintroduce the shape.
-	if lockTarget := displayLockTarget(workshopVersioned(service, &result.Mod.Mod, result.Mod.External), target); lockTarget != "" {
+	if lockTarget := displayLockTarget(workshopVersioned(service, &result.Mod.Mod, result.Mod.SourceExternal()), target); lockTarget != "" {
 		fmt.Printf("%s %s locked at %s\n", colorGreen("✓"), result.Mod.Name, lockTarget)
 		// Locking is a metadata write, not a deploy (design decision): when
 		// the target differs from what is actually installed, the game
@@ -527,6 +528,10 @@ func doModUnlock(ctx context.Context, service *core.Service, game *domain.Game, 
 	}
 
 	fmt.Printf("%s %s unlocked (update policy: %s)\n", colorGreen("✓"), result.Mod.Name, policyToString(result.Mod.UpdatePolicy))
+	if result.LeftCollection {
+		// #667: the lock was the collection's; the mod is the user's now.
+		fmt.Println("  The collection no longer manages its version; 'lmm update' checks it again.")
+	}
 	return nil
 }
 
@@ -757,7 +762,7 @@ func doModFiles(ctx context.Context, svc *core.Service, game *domain.Game, modID
 	}
 
 	for _, f := range report.Files {
-		fmt.Printf("  %s\n", f.Path)
+		fmt.Printf("  %s\n", domain.DisplayDeployPath(f.Root, f.Path))
 	}
 	fmt.Printf("\nTotal: %d file(s)\n", len(report.Files))
 
@@ -812,7 +817,7 @@ func doModShow(ctx context.Context, svc *core.Service, game *domain.Game, modID 
 	// belongs, and it is the ONLY place it appears.
 	headerVersion := core.VersionText(mod)
 	switch {
-	case installedInfo != nil && workshopVersioned(svc, &domain.Mod{SourceID: mod.SourceID, DisplayVersion: installedInfo.DisplayVersion}, installedInfo.External):
+	case installedInfo != nil && workshopVersioned(svc, &domain.Mod{SourceID: mod.SourceID, DisplayVersion: installedInfo.DisplayVersion}, installedInfo.External && !installedInfo.ManagedElsewhere):
 		headerVersion = displayRevision(installedInfo.UpdatedAt)
 	case (mod.DisplayVersion != "" || sourceIsWorkshop(svc, mod.SourceID)) && !mod.UpdatedAt.IsZero():
 		// Not adopted: there is no installed row to carry External, and no
@@ -891,7 +896,7 @@ func doModShow(ctx context.Context, svc *core.Service, game *domain.Game, modID 
 		fmt.Println()
 		// #428: an item lmm downloaded from the Workshop itself is not
 		// external, and its Version is the same content id.
-		installedContentID := workshopVersioned(svc, &domain.Mod{SourceID: mod.SourceID, DisplayVersion: installedInfo.DisplayVersion}, installedInfo.External)
+		installedContentID := workshopVersioned(svc, &domain.Mod{SourceID: mod.SourceID, DisplayVersion: installedInfo.DisplayVersion}, installedInfo.External && !installedInfo.ManagedElsewhere)
 		if installedContentID {
 			// #269: for an external mod the installed line is a DATE - the
 			// Version field holds Steam's 19-digit content id, which is the
@@ -919,10 +924,21 @@ func doModShow(ctx context.Context, svc *core.Service, game *domain.Game, modID 
 			policyDisplay = colorGreen(policyDisplay)
 		}
 		fmt.Printf("  Update policy: %s\n", policyDisplay)
+		// #615: a FOMOD mod says how its installer was answered, and how to
+		// change it - or that it was installed before lmm ran installers.
+		switch {
+		case installedInfo.FomodNotRun:
+			fmt.Printf("  Installer: not run - installed before lmm ran FOMOD installers, so every option is deployed; 'lmm mod fomod %s' runs it\n", modID)
+		case len(installedInfo.FomodFiles) > 1:
+			// #634: one installer per file.
+			fmt.Printf("  Installer: FOMOD, one per file (%d files) - 'lmm mod fomod %s --file <file-id>' changes one file's choices\n", len(installedInfo.FomodFiles), modID)
+		case installedInfo.Fomod != nil:
+			fmt.Printf("  Installer: FOMOD - 'lmm mod fomod %s' changes its choices\n", modID)
+		}
 		if installedInfo.SkippedVersion != "" {
 			// #542
 			fmt.Printf("  Skipped update: %s — 'lmm mod unskip-update %s' to show it again\n",
-				skippedTarget(svc, domain.InstalledMod{Mod: domain.Mod{SourceID: mod.SourceID, DisplayVersion: installedInfo.DisplayVersion}, External: installedInfo.External}, installedInfo.SkippedVersion), modID)
+				skippedTarget(svc, domain.InstalledMod{Mod: domain.Mod{SourceID: mod.SourceID, DisplayVersion: installedInfo.DisplayVersion}, External: installedInfo.External && !installedInfo.ManagedElsewhere}, installedInfo.SkippedVersion), modID)
 		}
 		if installedInfo.Locked {
 			// #269: an external mod's lock TARGET is the content id, so the
@@ -960,7 +976,14 @@ func doModShow(ctx context.Context, svc *core.Service, game *domain.Game, modID 
 			}
 			fmt.Printf("  Pak conversion: %s\n", convertState)
 		}
-		if installedInfo.External {
+		if installedInfo.ManagedElsewhere {
+			// #684: the same place and shape as the Steam block below.
+			fmt.Println()
+			fmt.Printf("Managed by: %s\n", domain.SanitizeLine(cmp.Or(installedInfo.ManagedBy, "another program")))
+			fmt.Println("  lmm tracks this mod and leaves its files alone: it does not deploy,")
+			fmt.Println("  update or check its content, and enable/disable and rollback are not")
+			fmt.Printf("  available. 'lmm mod set-managed %s --unset' makes lmm manage it again.\n", modID)
+		} else if installedInfo.External {
 			// #269: last, after the settings that DO apply, so the block
 			// reads as the qualification on everything above it.
 			fmt.Println()

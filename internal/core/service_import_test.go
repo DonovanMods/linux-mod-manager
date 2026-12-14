@@ -1,7 +1,6 @@
 package core_test
 
 import (
-	"archive/zip"
 	"context"
 	"os"
 	"path/filepath"
@@ -14,28 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// createImportTestZip creates a simple zip archive for testing
-func createImportTestZip(t *testing.T, path string, files map[string]string) {
-	t.Helper()
-	f, err := os.Create(path)
-	require.NoError(t, err)
-	defer func() {
-		require.NoError(t, f.Close())
-	}()
-
-	w := zip.NewWriter(f)
-	defer func() {
-		require.NoError(t, w.Close())
-	}()
-
-	for name, content := range files {
-		fw, err := w.Create(name)
-		require.NoError(t, err)
-		_, err = fw.Write([]byte(content))
-		require.NoError(t, err)
-	}
-}
 
 func TestImportMod_LocalArchive(t *testing.T) {
 	// Setup temp directories
@@ -76,7 +53,7 @@ func TestImportMod_LocalArchive(t *testing.T) {
 	assert.False(t, result.AutoDetected)
 
 	// Verify files are in cache
-	assert.True(t, modCache.Exists(game.ID, domain.SourceLocal, result.Mod.ID, result.Mod.Version))
+	assert.True(t, modCache.Exists(cache.Key{GameID: game.ID, SourceID: domain.SourceLocal, ModID: result.Mod.ID, Version: result.Mod.Version}))
 }
 
 func TestImportMod_NexusModsFilename(t *testing.T) {
@@ -227,7 +204,7 @@ func TestImportMod_ReimportOverwritesCache(t *testing.T) {
 	assert.Equal(t, 2, result2.FilesExtracted)
 
 	// Verify old file is gone and new files exist
-	files, err := modCache.ListFiles(game.ID, domain.SourceLocal, "test-mod-123", result2.Mod.Version)
+	files, err := modCache.ListFiles(cache.Key{GameID: game.ID, SourceID: domain.SourceLocal, ModID: "test-mod-123", Version: result2.Mod.Version})
 	require.NoError(t, err)
 	assert.Equal(t, 2, len(files))
 }

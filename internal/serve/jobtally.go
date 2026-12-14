@@ -28,15 +28,30 @@ import "github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 //     Skipped and Warnings. Skipped is the flow's own documented default
 //     (the plan's "Download and install" left unchecked), not anything
 //     that went wrong.
+//   - "profile_fill" (core.ProfileFillResult, #608): Installed (or, into
+//     a profile that is not the active one, recorded), Failed, Skipped -
+//     the pins still pending, which the fill had no file for - and
+//     Warnings.
+//   - "collection_update" (core.CollectionUpdateResult, #660): only for
+//     an update that left items to do - its import's counts and Todos.
+//   - "collection_finish" (core.CollectionFinishResult, #660): Installed
+//     (or recorded), Failed - the items that failed again - Skipped (the
+//     items skipped), and Todos/Total, the list left.
 //   - "catalog_relink" (core.AutoRelinkResult, #590): Applied counts the
 //     re-links made, Failed the ones that failed, and Notes says each
 //     re-link in words.
+//   - "adopt" (core.AdoptResult, #685): Applied counts the entries
+//     adopted, Skipped and SkippedNotes the ones skipped and why (a
+//     duplicate of an installed mod), Failed and Notes the ones that
+//     failed and why - so an entry the user picked is never dropped
+//     without a word.
 //
 // The shape-specific counts are omitzero, so a client reads an absent one
 // as zero; Failed and Skipped are common to both and always present.
 type jobTally struct {
-	// Kind is the result shape: "updates", "profile_import" or
-	// "catalog_relink".
+	// Kind is the result shape: "updates", "profile_import",
+	// "profile_fill", "collection_update", "collection_finish",
+	// "catalog_relink" or "adopt".
 	Kind string `json:"kind"`
 
 	// Applied counts an update batch's completed items.
@@ -58,9 +73,17 @@ type jobTally struct {
 	// honest.
 	SkippedNotes []string `json:"skipped_notes,omitempty"`
 
+	// Todos counts a collection import's (or a collection finish's) items
+	// left to do (#660), and Total the items its profile lists: "imported
+	// Total-Todos of Total". A job with Todos is one that needs the user -
+	// the web UI shows it as needing attention, never as a plain success.
+	Todos int `json:"todos,omitzero"`
+	Total int `json:"total,omitzero"`
+
 	// Notes is one sentence per item a "catalog_relink" job re-linked
 	// (#590): "<name> moved to a new ID in <source>; re-linked (<old> ->
-	// <new>)", core.CatalogRelinked's Message.
+	// <new>)", core.CatalogRelinked's Message - or, for "adopt" (#685), one
+	// per entry that failed: "<entry> — failed: <reason>".
 	Notes []string `json:"notes,omitempty"`
 }
 
@@ -98,8 +121,31 @@ func tallyOfResult(result any) *jobTally {
 			tally.Notes = append(tally.Notes, done.Message)
 		}
 		return tally
+	case *core.AdoptResult:
+		if r == nil || r.Adopted+r.Skipped+r.Failed == 0 {
+			return nil
+		}
+		tally := &jobTally{Kind: "adopt", Applied: r.Adopted, Failed: r.Failed, Skipped: r.Skipped}
+		for _, item := range r.SkippedEntries {
+			tally.SkippedNotes = append(tally.SkippedNotes, item.Name+" — "+item.Reason)
+		}
+		for _, item := range r.Failures {
+			tally.Notes = append(tally.Notes, item.Name+" — failed: "+item.Reason)
+		}
+		return tally
+	case *core.ProfileFillResult:
+		if r == nil || r.Installed+r.Recorded+r.Failed+r.Remaining == 0 {
+			return nil
+		}
+		return &jobTally{
+			Kind:      "profile_fill",
+			Installed: r.Installed + r.Recorded,
+			Failed:    r.Failed,
+			Skipped:   r.Remaining,
+			Warnings:  len(r.Warnings),
+		}
 	case *core.ProfileImportResult:
-		if r == nil || r.Installed+r.Failed+r.Skipped == 0 {
+		if r == nil || r.Installed+r.Failed+r.Skipped+len(r.Todos) == 0 {
 			return nil
 		}
 		return &jobTally{
@@ -108,6 +154,36 @@ func tallyOfResult(result any) *jobTally {
 			Failed:    r.Failed,
 			Skipped:   r.Skipped,
 			Warnings:  len(r.Warnings),
+			Todos:     len(r.Todos),
+			Total:     r.Total,
+		}
+	case *core.CollectionUpdateResult:
+		// #660: only an update that left items to do has a tally to show:
+		// what it installed, and the list left.
+		if r == nil || r.Import == nil || len(r.Import.Todos) == 0 {
+			return nil
+		}
+		return &jobTally{
+			Kind:      "collection_update",
+			Installed: r.Import.Installed,
+			Failed:    r.Import.Failed,
+			Skipped:   r.Import.Skipped,
+			Warnings:  len(r.Import.Warnings),
+			Todos:     len(r.Import.Todos),
+			Total:     r.Import.Total,
+		}
+	case *core.CollectionFinishResult:
+		if r == nil {
+			return nil
+		}
+		return &jobTally{
+			Kind:      "collection_finish",
+			Installed: r.Installed + r.Recorded,
+			Failed:    r.Failed,
+			Skipped:   len(r.Skipped),
+			Warnings:  len(r.Warnings),
+			Todos:     len(r.Todos),
+			Total:     r.Total,
 		}
 	}
 	return nil

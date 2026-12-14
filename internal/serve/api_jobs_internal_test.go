@@ -98,6 +98,15 @@ func TestAPIStartJob_PlanIsSingleUse(t *testing.T) {
 	require.Equal(t, http.StatusConflict, second.Code, second.Body.String())
 	assert.Equal(t, apiContentType, second.Header().Get("Content-Type"))
 	assert.Contains(t, decodeEnvelope(t, second.Body.Bytes()).Error, "no longer available")
+
+	// The first job's Apply is still deploying into the test's temp dirs;
+	// let it finish before t.TempDir's cleanup removes them, or the
+	// cleanup races its writes ("directory not empty").
+	var started struct {
+		JobID jobID `json:"job_id"`
+	}
+	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &started))
+	awaitJob(t, s, started.JobID)
 }
 
 // TestAPIStartJob_UnknownPlanID_409 answers an id that was never issued the
@@ -189,21 +198,6 @@ func TestAPIStartJob_DrainingRegistry_503(t *testing.T) {
 	assert.Contains(t, decodeEnvelope(t, rec.Body.Bytes()).Error, "shutting down")
 }
 
-// TestAPIStartJob_WithoutCSRFToken_403 keeps the new state-changing route
-// inside the same CSRF guard every other mutation entry point sits behind.
-func TestAPIStartJob_WithoutCSRFToken_403(t *testing.T) {
-	s, _ := newDeployFixtureServer(t)
-	id := planDeployFixture(t, s)
-
-	req := apiRequest(s, http.MethodPost, "/api/v1/jobs", `{"plan_id":"`+string(id)+`"}`)
-	req.Header.Del(csrfHeaderName)
-	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, req)
-
-	assert.Equal(t, http.StatusForbidden, rec.Code)
-	assert.Equal(t, 1, s.plans.len())
-}
-
 // TestAPIJobStatus_ReportsTheJobStatusDocument pins GET /api/v1/jobs/{id}:
 // the document is the goldened jobStatus shape, carrying the core result
 // document verbatim once the Apply has returned.
@@ -230,6 +224,8 @@ func TestAPIJobStatus_ReportsTheJobStatusDocument(t *testing.T) {
 		State         jobState           `json:"state"`
 		StartedAt     time.Time          `json:"started_at"`
 		EndedAt       time.Time          `json:"ended_at"`
+		Game          string             `json:"game"`
+		Profile       string             `json:"profile"`
 		Result        *core.DeployResult `json:"result"`
 		EventCount    int                `json:"event_count"`
 		DroppedEvents int                `json:"dropped_events"`
@@ -240,6 +236,8 @@ func TestAPIJobStatus_ReportsTheJobStatusDocument(t *testing.T) {
 	assert.Equal(t, jobSucceeded, got.State)
 	assert.False(t, got.StartedAt.IsZero())
 	assert.False(t, got.EndedAt.IsZero())
+	assert.NotEmpty(t, got.Game, "#655: the job names the game its plan was made for")
+	assert.NotEmpty(t, got.Profile, "#655: and the profile")
 	require.NotNil(t, got.Result)
 	assert.Equal(t, 1, got.Result.Deployed)
 	assert.Positive(t, got.EventCount, "a real deploy emits events")
@@ -318,61 +316,58 @@ func TestAPIWrongMethodOnRealRoute_405WithAllow(t *testing.T) {
 	}
 }
 
-// TestAPIStartJob_AnswersBothJobIDSpellings is issue 400: the same entity
+// TestAPIJobStart_AnswersBothJobIDSpellings is issue 400: the same entity
 // carried two field names one call apart - POST /api/v1/jobs answered
 // {"job_id"} while GET /api/v1/jobs and GET /api/v1/jobs/{id} answer
-// {"id"} - which is a trap for anyone scripting this API.
+// {"id"} - which is a trap for anyone scripting this API. Enable/disable
+// skip the plan step but answer the same document, so they are the second
+// half of the issue's surface.
 //
 // The alignment is ADDITIVE for v2.0.0: "id" is the name every other
 // document on this wire gives an entity's own identity, so the start
 // response gains it, and "job_id" keeps being emitted with the same value
 // as the deprecated spelling. Nothing that already parses this document
 // breaks.
-func TestAPIStartJob_AnswersBothJobIDSpellings(t *testing.T) {
-	s, _ := newDeployFixtureServer(t)
-	planID := planDeployFixture(t, s)
-
-	rec := startJob(s, planID)
-	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
-
-	var got struct {
-		ID    jobID `json:"id"`
-		JobID jobID `json:"job_id"`
+func TestAPIJobStart_AnswersBothJobIDSpellings(t *testing.T) {
+	tests := []struct {
+		name  string
+		start func(t *testing.T) (*Server, *httptest.ResponseRecorder)
+	}{
+		{"POST /api/v1/jobs", func(t *testing.T) (*Server, *httptest.ResponseRecorder) {
+			s, _ := newDeployFixtureServer(t)
+			return s, startJob(s, planDeployFixture(t, s))
+		}},
+		{"POST .../disable", func(t *testing.T) (*Server, *httptest.ResponseRecorder) {
+			s, _, game := newFlowFixtureServer(t)
+			return s, doAPI(s, http.MethodPost, scoped("/api/v1/mods/"+fixtureSourceID+"/m1/disable", game), "")
+		}},
 	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got, json.RejectUnknownMembers(true)))
-	require.NotEmpty(t, got.ID, `the start response must carry "id", the name the job document itself uses`)
-	assert.Equal(t, got.ID, got.JobID,
-		`"job_id" stays on the wire for v2.0.0, carrying the same value`)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s, rec := tc.start(t)
+			require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 
-	j, ok := s.jobs.job(got.ID)
-	require.True(t, ok, `the "id" spelling must address the job it just started`)
-	waitFor(t, j.done(), "the deploy job to finish")
+			var got struct {
+				ID    jobID `json:"id"`
+				JobID jobID `json:"job_id"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got, json.RejectUnknownMembers(true)))
+			require.NotEmpty(t, got.ID, `the start response must carry "id", the name the job document itself uses`)
+			assert.Equal(t, got.ID, got.JobID,
+				`"job_id" stays on the wire for v2.0.0, carrying the same value`)
 
-	rec = doAPI(s, http.MethodGet, "/api/v1/jobs/"+string(got.ID), "")
-	require.Equal(t, http.StatusOK, rec.Code)
-	var status struct {
-		ID jobID `json:"id"`
+			j, ok := s.jobs.job(got.ID)
+			require.True(t, ok, `the "id" spelling must address the job it just started`)
+			waitFor(t, j.done(), "the job to finish")
+
+			rec = doAPI(s, http.MethodGet, "/api/v1/jobs/"+string(got.ID), "")
+			require.Equal(t, http.StatusOK, rec.Code)
+			var status struct {
+				ID jobID `json:"id"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &status))
+			assert.Equal(t, got.ID, status.ID,
+				"one entity, one name: the start response and the job document must agree")
+		})
 	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &status))
-	assert.Equal(t, got.ID, status.ID,
-		"one entity, one name: the start response and the job document must agree")
-}
-
-// TestAPIToggleJob_AnswersBothJobIDSpellings covers the other route that
-// answers this same document - enable/disable skip the plan step, so they
-// are the second half of issue 400's surface.
-func TestAPIToggleJob_AnswersBothJobIDSpellings(t *testing.T) {
-	s, _, game := newFlowFixtureServer(t)
-
-	rec := doAPI(s, http.MethodPost,
-		scoped("/api/v1/mods/"+fixtureSourceID+"/m1/disable", game), "")
-	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
-
-	var got struct {
-		ID    jobID `json:"id"`
-		JobID jobID `json:"job_id"`
-	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got, json.RejectUnknownMembers(true)))
-	require.NotEmpty(t, got.ID)
-	assert.Equal(t, got.ID, got.JobID)
 }

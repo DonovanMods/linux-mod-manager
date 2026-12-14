@@ -78,6 +78,8 @@
   --text-primary: #10151c;
   --text-secondary: #4a5461;
   --text-muted: #5f6874;
+  /* A field's placeholder: muted, and still readable on the sunken fill. */
+  --text-placeholder: #5f6874;
   --text-inverted: #f7f9fb;
 
   /* Lines. */
@@ -128,6 +130,11 @@
   --control-font-size: 0.9375rem;
   --control-font-size-sm: 0.8125rem;
   --control-line-height: 1.25;
+  /* Form rhythm (issue 653): the space between the parts of a form - its
+   * heading, fields, actions and hint - and between a field's label, its
+   * control and its hint. */
+  --form-gap: var(--space-3);
+  --form-field-gap: var(--space-1);
 
   /* Motion (issue 334, owner demo 1: "mild UI animations for the slide-over
    * and a consistent motion language app-wide").
@@ -183,6 +190,7 @@
     --text-primary: #e8edf4;
     --text-secondary: #a8b3c1;
     --text-muted: #7c8896;
+    --text-placeholder: #7c8896;
     --text-inverted: #0b0f14;
 
     --border-subtle: #223044;
@@ -212,6 +220,7 @@
   --text-primary: #e8edf4;
   --text-secondary: #a8b3c1;
   --text-muted: #7c8896;
+  --text-placeholder: #7c8896;
   --text-inverted: #0b0f14;
 
   --border-subtle: #223044;
@@ -353,17 +362,21 @@ pre,
 
 /* @control-system begin */
 /* ---------------------------------------------------------------------- */
-/* The control system (issue 518) - every button, select and text input.  */
+/* The control system (issues 518, 653) - every control and every form.   */
+/* docs/control-system.md says which class to use for what.               */
 /* ---------------------------------------------------------------------- */
 
 /*
  * One system draws every control in this application, so that controls
  * sharing a row line up and a control's look says what it does. The rules
- * below are the ONLY place a button's height, padding, border, radius or
- * type size is set (control_system_test.go's TestNoControlStylingOutside
+ * below are the ONLY place a button's or a field's height, padding,
+ * border, radius or type size is set (control_system_test.go's
+ * TestNoControlStylingOutsideTheControlBlock and TestNoFieldStylingOutside
  * TheControlBlock); an element class may still place a control - margin,
- * position, flex, colour - but never reshape it. Every <button> carries
- * "button" or "menu-item" (TestEveryButtonUsesTheControlSystem).
+ * position, flex, width, colour - but never reshape it. Every <button>
+ * carries "button" or "menu-item" (TestEveryButtonUsesTheControlSystem);
+ * every form, fieldset and label carries a form-layout class, defined at
+ * the end of the block (TestEveryFormUsesTheFormLayout).
  *
  * Variants (one per button; default is the secondary action):
  *   .button                  secondary: bordered, on the raised surface
@@ -411,6 +424,10 @@ pre,
  *
  * select and the text-like inputs share the default height, border and
  * type size, so a Filter select sits level with the buttons beside it.
+ * The input types are listed one by one (an unlisted type is drawn by the
+ * browser, small and grey, as issue 652's URL field was); input_types_test.go fails on
+ * any <input> in the SPA whose type is neither listed here nor a deliberate
+ * non-text input (checkbox, radio, file, hidden).
  * box-sizing is border-box everywhere (the universal rule above), which is
  * what makes a min-height of --control-height the control's exact height.
  */
@@ -421,6 +438,10 @@ select,
 textarea,
 input[type="search"],
 input[type="text"],
+input[type="url"],
+input[type="number"],
+input[type="email"],
+input[type="tel"],
 input[type="password"] {
   border-radius: var(--control-radius);
   font-family: inherit;
@@ -465,7 +486,7 @@ input[type="password"] {
   font-weight: 700;
 }
 
-.button--primary:hover:not(:disabled) {
+.button--primary:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--accent-hover);
 }
 
@@ -613,11 +634,15 @@ input[type="password"] {
  * and positioned fixed from the measured trigger, so a table cell or a
  * scrolling container never clips it. It is the inverse of the page - the
  * primary text colour as its fill, the inverted one as its text, a pair
- * contrast_test.go holds to 4.5:1 in both themes. It never takes the
- * pointer (a tooltip is not something to click) and is hidden, not removed,
- * between uses. --tooltip-gutter is the gap kept to the viewport edge. */
+ * contrast_test.go holds to 4.5:1 in both themes. It is hidden, not
+ * removed, between uses. --tooltip-gutter is the gap kept to the viewport
+ * edge. A visible tooltip takes the pointer (issue 686, WCAG 1.4.13:
+ * hoverable), so the pointer can move onto it and stay; its ::before
+ * bridges the gap to the trigger (tooltip.js's GAP_PX), above and below,
+ * so crossing it does not take the tooltip down. */
 .tooltip {
   --tooltip-gutter: var(--space-2);
+  --tooltip-bridge: 6px;
 
   position: fixed;
   z-index: 70;
@@ -637,6 +662,13 @@ input[type="password"] {
 
 .tooltip[data-visible="true"] {
   visibility: visible;
+  pointer-events: auto;
+}
+
+.tooltip::before {
+  position: absolute;
+  inset: calc(-1 * var(--tooltip-bridge)) 0;
+  content: "";
 }
 
 .menu-item {
@@ -656,7 +688,7 @@ input[type="password"] {
   cursor: pointer;
 }
 
-.menu-item:hover:not(:disabled) {
+.menu-item:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--surface-sunken);
 }
 
@@ -664,12 +696,14 @@ input[type="password"] {
    text on the sunken surface, a quiet border - rather than faded to half
    strength, so no rule anywhere paints at partial opacity
    (TestPartialOpacityIsAllowListed's allow-list is empty). A native
-   checkbox or radio keeps the browser's own disabled rendering. The
-   borderless variants stay borderless: only their text dims. */
+   checkbox or radio keeps the browser's own disabled rendering (a switch
+   has its own, below). The borderless variants stay borderless: only their
+   text dims. */
 .button:disabled,
 .button[aria-disabled="true"],
-input:disabled,
-select:disabled {
+input:not([type="checkbox"]):not([type="radio"]):disabled,
+select:disabled,
+textarea:disabled {
   border-color: var(--border-subtle);
   background: var(--surface-sunken);
   color: var(--text-muted);
@@ -679,7 +713,8 @@ select:disabled {
 .button--quiet:disabled,
 .button--link:disabled,
 .button--tab:disabled,
-.menu-item:disabled {
+.menu-item:disabled,
+.menu-item[aria-disabled="true"] {
   border-color: transparent;
   background: transparent;
   color: var(--text-muted);
@@ -701,12 +736,23 @@ input:focus-visible {
   outline-offset: -2px;
 }
 
+/*
+ * Fields (issue 653). A text field, a select and a textarea are one look:
+ * the sunken fill, the strong border, the control type size. A one-line
+ * field (a select or a text-entry input) is exactly --control-height, the
+ * height of the .button beside it, so a field and its button line up in a
+ * .form-row. A textarea is the same field, three control heights tall at
+ * least, growing downwards.
+ */
 select,
+textarea,
 input[type="search"],
 input[type="text"],
+input[type="url"],
+input[type="number"],
+input[type="email"],
+input[type="tel"],
 input[type="password"] {
-  height: var(--control-height);
-  padding: 0 var(--space-2);
   /* --border-strong, not --border-subtle (issue 334's a11y pass): a control
    * whose fill barely differs from the page behind it has only its border
    * to identify it as a control, which WCAG 2.1 SC 1.4.11 holds to 3:1.
@@ -717,6 +763,159 @@ input[type="password"] {
   color: var(--text-primary);
 }
 
+select,
+input[type="search"],
+input[type="text"],
+input[type="url"],
+input[type="number"],
+input[type="email"],
+input[type="tel"],
+input[type="password"] {
+  height: var(--control-height);
+  padding: 0 var(--space-2);
+}
+
+textarea {
+  min-height: calc(3 * var(--control-height));
+  padding: var(--space-2);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+/* A field whose value is a path, an id or source text: the monospace face
+ * at the control's own size (the .mono utility would shrink it). */
+.field--mono {
+  font-family: var(--font-mono);
+}
+
+/* A code editor's textarea (the custom-source YAML editor): flush inside
+ * its own framed editor (.source-editor__frame wears the border and the
+ * focus ring), on the raised surface, at the gutter's type size so the
+ * line numbers beside it stay level with its lines. */
+.field--code {
+  min-height: 16rem;
+  border: 0;
+  border-radius: 0;
+  background: var(--surface-raised);
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  line-height: 1.5;
+}
+
+.source-editor__frame > .field--code:focus-visible {
+  outline: none;
+}
+
+/* A placeholder is an example, not a value: the muted placeholder token,
+ * at full strength (contrast_test.go holds it to 4.5:1 on the field's
+ * sunken fill). */
+::placeholder {
+  color: var(--text-placeholder);
+  opacity: 1;
+}
+
+/* Inline validation: a field the form refuses carries aria-invalid="true"
+ * (which a screen reader announces) and is drawn in the danger colour; the
+ * sentence saying why is a .form-error beside it. */
+[aria-invalid="true"]:is(select, textarea, input) {
+  border-color: var(--danger);
+}
+
+/*
+ * Checkboxes and radios: the browser's own box, one rem square, in the
+ * accent colour when checked. A box never shrinks in a flex row, and it
+ * sits on its label's first line (.form-check).
+ */
+input[type="checkbox"],
+input[type="radio"] {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+input[type="checkbox"]:disabled,
+input[type="radio"]:disabled {
+  cursor: not-allowed;
+}
+
+/* A switch: a checkbox with role="switch" (an on/off setting that takes
+ * effect at once, like Setup's automatic updates). A track with a knob -
+ * the knob is a background circle, since an <input> has no pseudo-elements
+ * to draw one with - at the start when off, at the end on the accent when
+ * on. */
+input[type="checkbox"][role="switch"] {
+  appearance: none;
+  width: 2rem;
+  height: 1.125rem;
+  border: var(--control-border-width) solid var(--border-strong);
+  border-radius: 1rem;
+  background-color: var(--surface-sunken);
+  background-image: radial-gradient(
+    circle,
+    var(--border-strong) 0 0.3rem,
+    transparent 0.3125rem
+  );
+  background-repeat: no-repeat;
+  background-position: left center;
+  background-size: 1rem 1rem;
+  transition: background-position var(--motion-fast) var(--motion-ease);
+}
+
+input[type="checkbox"][role="switch"]:checked {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  background-image: radial-gradient(
+    circle,
+    var(--accent-contrast) 0 0.3rem,
+    transparent 0.3125rem
+  );
+  background-position: right center;
+}
+
+input[type="checkbox"][role="switch"]:disabled {
+  border-color: var(--border-subtle);
+  background-color: var(--surface-sunken);
+  background-image: radial-gradient(
+    circle,
+    var(--border-subtle) 0 0.3rem,
+    transparent 0.3125rem
+  );
+}
+
+/* The file picker: a native file input is never drawn. A .button opens it
+ * (input.click()), so the picker is focused, sized and labelled like every
+ * other button - a <label> dressed as one was not focusable at all
+ * (issue 652). components/filepicker.js is the one place that pairs them. */
+input[type="file"] {
+  display: none;
+}
+
+/* Fieldset and legend: a group of fields named by its legend, with none of
+ * the browser's own frame. A legend reads like a .form-field's label. */
+fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+legend {
+  margin: 0 0 var(--space-1);
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 0.85em;
+}
+
+/* A rendered legend is not one of its fieldset's flex items, so the
+ * section's gap does not reach it: a section's legend keeps the gap a
+ * heading would. */
+fieldset.form-section > legend {
+  margin-bottom: var(--form-gap);
+}
+
 /* A search field carries this application's own clear control
  * (.omnibar__clear), which also resets what the search fanned out; the
  * browser's built-in cancel only empties the field, and drawing both put
@@ -725,6 +924,171 @@ input[type="search"]::-webkit-search-cancel-button,
 input[type="search"]::-webkit-search-decoration {
   display: none;
   appearance: none;
+}
+
+/*
+ * Form layout (issue 653). Every form, dialog section and Setup panel is
+ * built from these, not from a layout of its own:
+ *
+ *   .form-section   one titled unit: its heading (.form-section__heading,
+ *                   or a <legend> when the section is a <fieldset>), its
+ *                   fields, its actions, then its hint - a column whose
+ *                   fields run its width and whose buttons keep theirs. A
+ *                   <form> is one; a section may hold sections.
+ *   .form-field     a label over its control (.form-field--inline: beside
+ *                   it, as in a toolbar): the <label> wrapping the
+ *                   label text and one field, which fills the field's width
+ *                   - or, for a control that cannot sit inside a <label>
+ *                   (a path field with its Browse… button), a <div> holding
+ *                   a <label class="form-field__label" for=…>, the control,
+ *                   and the field's hint and error
+ *   .form-check     a checkbox, radio or switch beside its label text, the
+ *                   box on the text's first line
+ *   .form-row       a field and its button inline, bottoms aligned: the
+ *                   field takes the room, the button keeps its width
+ *                   (.form-row--top: fields of unequal height, tops
+ *                   aligned)
+ *   .form-actions   a form's buttons, in one wrapping row
+ *   .form-hint      the muted sentence under a field or section
+ *   .form-error     the sentence saying why a field or form was refused
+ *
+ * A section's fields run its full width; .form-section--measure holds every
+ * field in it to a reading measure where the section is a whole page
+ * column (Setup).
+ */
+.form-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--form-gap);
+  min-width: 0;
+}
+
+/* A disclosure in a form: its <details> holds a .form-section, set off
+ * from the summary that opens it. */
+summary + .form-section {
+  margin-top: var(--form-gap);
+}
+
+.form-section + .form-section {
+  margin-top: var(--space-4);
+}
+
+/* A button in a section is its own width, not a bar across the column. */
+.form-section > .button {
+  align-self: flex-start;
+}
+
+.form-section--measure > :is(input, select, textarea, .form-row),
+.form-section--measure .form-field {
+  max-width: 60ch;
+}
+
+.form-section__heading {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--form-field-gap);
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 0.85em;
+}
+
+.form-field > :is(input, select, textarea, .form-row) {
+  width: 100%;
+}
+
+.form-field__label {
+  color: var(--text-secondary);
+}
+
+/* A label beside its control rather than over it: a toolbar's Filter and
+ * Sort, a slide-over's one-line setting. */
+.form-field--inline {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.form-field--inline > :is(input, select, textarea) {
+  width: auto;
+}
+
+.form-check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: 0.9em;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+/* The box sits centred on the label's first line however the text wraps. */
+.form-check > :is(input[type="checkbox"], input[type="radio"]) {
+  margin-top: calc((1.5em - 1rem) / 2);
+}
+
+.form-check > input[role="switch"] {
+  margin-top: calc((1.5em - 1.125rem) / 2);
+}
+
+.form-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.form-row > :is(input, select, textarea, .form-field, .form-section) {
+  flex: 1 1 12rem;
+  width: auto;
+  min-width: 0;
+}
+
+/* Fields of different heights side by side (a select beside a checklist):
+ * tops aligned instead. */
+.form-row--top {
+  align-items: flex-start;
+}
+
+/* A section inside a row: its own top margin would push it below its
+ * neighbours. */
+.form-row > .form-section + .form-section {
+  margin-top: 0;
+}
+
+.form-row > .button {
+  flex: none;
+}
+
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.form-hint,
+.form-error {
+  margin: 0;
+  font-size: 0.8125rem;
+}
+
+.form-hint {
+  color: var(--text-muted);
+}
+
+.form-error {
+  color: var(--danger);
 }
 /* @control-system end */
 
@@ -981,6 +1345,11 @@ input[type="search"]::-webkit-search-decoration {
   color: var(--warn);
 }
 
+/* issue 660: a collection with items left to finish needs the user. */
+.tray__state--attention {
+  color: var(--warn);
+}
+
 /* ---------------------------------------------------------------------- */
 /* Attention cards.                                                       */
 /* ---------------------------------------------------------------------- */
@@ -1001,12 +1370,30 @@ input[type="search"]::-webkit-search-decoration {
  * across, from about 1330px three, and from about 1760px - which includes
  * the 1080p baseline - all four. Below one card's minimum a card takes the
  * full width (the min() with 100%) rather than overflowing the page.
+ *
+ * The grid holds only cards (issue 682). The quiet one-liners under them
+ * (skipped updates, known conflicts, the unchanged line, the quiet
+ * collection note) are a sibling after it: as full-row grid items
+ * (grid-column: 1 / -1) they kept every auto-fit track alive, so a lone
+ * card beside one got a single track instead of the row.
  */
 .attention-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin-bottom: var(--space-6);
+}
+
+.attention-cards__grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(26rem, 100%), 1fr));
   gap: var(--space-4);
-  margin-bottom: var(--space-6);
+}
+
+.attention-cards__quiet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
 }
 
 /* Issue 583: Mission Control's slow reads, named while they are out
@@ -1097,6 +1484,22 @@ input[type="search"]::-webkit-search-decoration {
   font-size: 0.85em;
 }
 
+/* The Profile card's explanation of its two directions (issue 686): what
+ * Apply and Update do to the mods the card names, in the card's own text,
+ * between its rows and its buttons. */
+.profile-choices {
+  margin: 0 0 var(--space-3);
+  font-size: 0.9em;
+}
+
+.profile-choices__line {
+  margin: 0;
+}
+
+.profile-choices__line + .profile-choices__line {
+  margin-top: var(--space-1);
+}
+
 /* The card's own select-all row (issue 434), between the title and the
  * list it takes. A <label> around the box, so the words are part of the
  * target rather than a caption beside it. */
@@ -1104,15 +1507,6 @@ input[type="search"]::-webkit-search-decoration {
   display: flex;
   align-items: center;
   margin-bottom: var(--space-2);
-}
-
-.card__select-all {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--text-secondary);
-  font-size: 0.8em;
-  cursor: pointer;
 }
 
 /* The card's list takes the slack so every card in the row ends its
@@ -1225,12 +1619,19 @@ input[type="search"]::-webkit-search-decoration {
   margin-left: auto;
 }
 
+/* issue 687: a row offering two directions (Install, Remove from profile)
+ * keeps them together at its right edge. */
+.card__row-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
 /* issue 542: the quiet "N skipped updates" line under the attention cards.
- * Not a card - nothing in it needs attention - so it spans the whole grid
- * row rather than taking a column, in secondary text, collapsed until
- * opened. */
+ * Not a card - nothing in it needs attention - so it sits after the cards'
+ * grid (issue 682) rather than taking a column, in secondary text,
+ * collapsed until opened. */
 .skipped-updates {
-  grid-column: 1 / -1;
   color: var(--text-secondary);
   font-size: 0.9em;
 }
@@ -1258,6 +1659,47 @@ input[type="search"]::-webkit-search-decoration {
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--text-primary);
+}
+
+/* issue 668: the quiet "N known conflicts" line - conflicts marked as
+ * intended. Like the skipped updates above it is not a card, so it sits
+ * after the cards' grid in secondary text, collapsed until opened. */
+.known-conflicts {
+  color: var(--text-secondary);
+  font-size: 0.9em;
+}
+
+.known-conflicts__summary {
+  cursor: pointer;
+}
+
+.known-conflicts__list {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.known-conflicts__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+}
+
+.known-conflicts__name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+}
+
+.known-conflicts__path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 /* A card whose own fetch failed - I3: never rendered as the all-clear
@@ -1312,6 +1754,12 @@ input[type="search"]::-webkit-search-decoration {
   letter-spacing: 0.04em;
 }
 
+/* issue 668: a mod whose every file conflict is known - marked as
+ * intended - gets the conflict glyph muted, not the danger tone. */
+.badge--muted {
+  color: var(--text-muted);
+}
+
 /* ---------------------------------------------------------------------- */
 /* Library.                                                                */
 /* ---------------------------------------------------------------------- */
@@ -1333,18 +1781,6 @@ input[type="search"]::-webkit-search-decoration {
   margin: 0;
   flex: 1 0 auto;
   white-space: nowrap;
-}
-
-/* A label wrapping its own control (issue 334's spacing pass). Without the
- * flex gap the label text sat flush against the <select> - "FilterAll" and
- * "SortRelevance" - which read as one word at a glance.
- * Shared by the library toolbar and the search page's own sort. */
-.library__control {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--text-secondary);
-  font-size: 0.85em;
 }
 
 .library__table {
@@ -1512,13 +1948,15 @@ input[type="search"]::-webkit-search-decoration {
  * accessible name is set on the input and overrides the word, because
  * "Select" says nothing about what one press is about to take. */
 .library__select-all {
-  display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
+  color: inherit;
   font: inherit;
   letter-spacing: inherit;
   text-transform: inherit;
-  cursor: pointer;
+}
+
+.library__select-all > input {
+  margin-top: 0;
 }
 
 .mod-row:hover {
@@ -1862,6 +2300,34 @@ a.row-menu__item.mod-page-link {
   overflow-wrap: anywhere;
 }
 
+/* issue 655: a failure's per-mod lines - the mod's name, then why - and,
+ * for an import refused with nothing written, how many were held back. */
+.item-failures__summary {
+  margin: var(--space-1) 0 0;
+  color: var(--text-secondary);
+}
+
+.item-failures {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-4);
+  color: var(--text-secondary);
+  font-size: 0.9em;
+}
+
+.item-failures__item {
+  overflow-wrap: anywhere;
+}
+
+.item-failures__name {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.item-failures__more,
+.item-failures__held {
+  color: var(--text-muted);
+}
+
 /* issue 533: a finished update batch's failed items, one entry each - the
  * item's name and the change that was attempted, then why, then its way out.
  * In the job readout's flex row the list takes the full line under the tally
@@ -1908,47 +2374,23 @@ a.row-menu__item.mod-page-link {
   max-width: none;
 }
 
-/* issue 530: the version a plan could not work out, asked for in the
- * confirm modal - the field and its button on one row, wrapping when the
- * modal is narrow. */
-.version-prompt__row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--space-2);
-}
-
 .slide-over__settings {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-4);
   margin: var(--space-3) 0;
   padding: var(--space-3);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
 }
 
-.slide-over__setting {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--text-secondary);
-  font-size: 0.9em;
+/* issue 667: the collection-lock note under the Locked box, on a line of
+ * its own in the wrapping settings row. */
+.slide-over__settings > .form-hint {
+  flex-basis: 100%;
 }
 
 /* The category editor (issue 592): field, Save, Clear on one line, and
  * where the category comes from on its own line under them. */
 .slide-over__category {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
   margin: var(--space-3) 0;
-}
-
-.slide-over__category input {
-  width: 12rem;
 }
 
 .slide-over__category-origin {
@@ -2170,6 +2612,12 @@ a.row-menu__item.mod-page-link {
   border-bottom: none;
 }
 
+/* A plan row's own choice (a collection update's "take this change") sits
+ * under the row's text, not flush against it. */
+.plan__mod > .form-check {
+  margin-top: var(--form-field-gap);
+}
+
 .plan__mod--skipped .plan__mod-name {
   color: var(--text-muted);
   text-decoration: line-through;
@@ -2198,6 +2646,35 @@ a.row-menu__item.mod-page-link {
   margin-left: var(--space-2);
   color: var(--text-secondary);
   font-size: 0.9em;
+}
+
+/* Issue 654: a plan's text wraps inside the modal - a long mod name, a
+ * curator's note, a link - rather than running off its right edge. */
+.plan__summary,
+.plan__note,
+.plan__mod,
+.plan__paths {
+  overflow-wrap: anywhere;
+}
+
+/* A plan row that IS a choice (a collection's optional mod, issue 654):
+ * its checkbox leads the row, and what follows lines up with the label's
+ * text, not the box. */
+.plan__mod--choice > .form-check {
+  margin-top: 0;
+}
+
+.plan__choice-detail {
+  margin-left: calc(1rem + var(--space-2));
+}
+
+.plan__choice-detail > .plan__note {
+  margin: var(--space-1) 0 0;
+}
+
+.plan__choice-detail > .plan__choice-link {
+  display: inline-block;
+  margin: var(--space-1) 0 0;
 }
 
 /* The list reset for .plan__paths is above, with the plan's own layout;
@@ -2239,29 +2716,94 @@ a.row-menu__item.mod-page-link {
   cursor: pointer;
 }
 
-.plan__advanced-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  margin-top: var(--space-3);
+/* A plan section's list behind a disclosure (issue 611: a collection's
+   plugin load order), closed by default. */
+.plan__disclosure {
+  margin-top: var(--space-2);
 }
 
-.plan__option {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
+.plan__disclosure-summary {
   color: var(--text-secondary);
-  font-size: 0.9em;
+  font-size: 0.85rem;
+  cursor: pointer;
 }
 
-.plan__option--select {
-  flex-wrap: wrap;
+.plan__advanced-body {
+  margin-top: var(--space-3);
 }
 
 .plan__option-hint {
   display: block;
   color: var(--text-muted);
   font-size: 0.85em;
+}
+
+/* The FOMOD installer wizard (issue 615): one step per page, a fieldset
+   per group, each option with its type, description and image. */
+.fomod__mod {
+  margin: 0 0 var(--space-2);
+  color: var(--text-secondary);
+}
+
+.fomod__shortcut {
+  margin: 0 0 var(--space-3);
+}
+
+.fomod__step {
+  margin: 0 0 var(--space-3);
+  color: var(--text-primary);
+  font-size: 1rem;
+}
+
+/* A FOMOD group's name is the question being asked, so it keeps the body's
+ * type size rather than a field label's. */
+.fomod__legend {
+  color: var(--text-primary);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.fomod__rule {
+  margin-left: var(--space-2);
+  color: var(--text-muted);
+  font-size: 0.85em;
+  font-weight: 400;
+}
+
+.fomod__option {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.fomod__option-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.fomod__option-name {
+  color: var(--text-primary);
+}
+
+.fomod__option-type {
+  color: var(--text-muted);
+  font-size: 0.85em;
+}
+
+.fomod__description {
+  color: var(--text-secondary);
+  font-size: 0.9em;
+  white-space: pre-line;
+}
+
+.fomod__image {
+  flex: none;
+  max-width: 12rem;
+  max-height: 8rem;
+  border-radius: var(--radius);
+  object-fit: contain;
 }
 
 /* The game-source mapping editor (C-4), shared by the Games table's own
@@ -2281,12 +2823,7 @@ a.row-menu__item.mod-page-link {
 }
 
 .sources-map__toggle {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
   min-width: 16rem;
-  color: var(--text-secondary);
-  font-size: 0.9em;
 }
 
 .sources-map__identifier {
@@ -2296,9 +2833,6 @@ a.row-menu__item.mod-page-link {
 /* The inline form a plan renderer draws when the mutation needs an answer
    before it has anything to preview (C-3: mod re-link). */
 .plan__form {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-4);
   margin-top: var(--space-4);
 }
 
@@ -2312,31 +2846,11 @@ a.row-menu__item.mod-page-link {
 
 /* The type-the-name gate on a destructive plan (C-3: purge). */
 .plan__confirm-name {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
   margin-top: var(--space-4);
-  color: var(--text-secondary);
-  font-size: 0.9em;
 }
 
 .plan__heading--warn {
   color: var(--warn);
-}
-
-/* install's version/file picker (issue 331, plan_install.js) - the one plan
- * renderer with something to CHOOSE rather than only read. */
-.plan__section--picker {
-  display: flex;
-  gap: var(--space-4);
-}
-
-.plan__control {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  color: var(--text-secondary);
-  font-size: 0.85em;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -2562,6 +3076,15 @@ a.row-menu__item.mod-page-link {
   margin-top: var(--space-4);
 }
 
+/* The Mods / Collections tab pair (issue 651), laid out as the reorder
+ * modal's load-order tabs are. */
+.search-page__tabs {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
 /* The generic document renderer (a plan with no bespoke view yet, and a
  * failure envelope's typed details). */
 .doc__pairs {
@@ -2677,6 +3200,11 @@ a.row-menu__item.mod-page-link {
   color: var(--warn);
 }
 
+/* issue 660: a collection's items left to finish need the user. */
+.job-progress--attention .job-progress__text {
+  color: var(--warn);
+}
+
 .job-progress__dismiss {
   color: var(--text-muted);
 }
@@ -2767,6 +3295,13 @@ a.row-menu__item.mod-page-link {
   margin: 0;
 }
 
+/* Issue 648: a newer lmm upgraded the database under this server. Not a
+ * notice to dismiss but a stop - nothing works until a restart - so it
+ * carries the danger edge and no close button. */
+.release-banner--alert {
+  border-left: 4px solid var(--danger);
+}
+
 /* The tool's own output, for a failure lmm could not classify - the same
  * tail the terminal prints under its error line. */
 .job-progress__tool-output {
@@ -2804,7 +3339,17 @@ a.row-menu__item.mod-page-link {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  max-width: 24rem;
+  /* issue 665: one width, whatever a toast says - a stack that shrink-wraps
+   * its text resizes with every progress frame, and anchored bottom right
+   * that is a card jumping several times a second. 24rem, or the viewport
+   * less both gutters on a phone. The cap is a percentage of the fixed box's
+   * containing block - the viewport without a classic scrollbar - rather
+   * than 100vw, which counts the scrollbar and would overhang it. */
+  width: 24rem;
+  max-width: calc(100% - 2 * var(--space-6));
+  /* issue 655: a stack of toasts scrolls rather than covering the page. */
+  max-height: calc(100vh - 2 * var(--space-6));
+  overflow-y: auto;
 }
 
 .toast {
@@ -2828,8 +3373,15 @@ a.row-menu__item.mod-page-link {
   border-left-color: var(--danger);
 }
 
+/* issue 660: a collection import or finish that left items to finish. */
+.toast--attention {
+  border-left-color: var(--warn);
+}
+
 .toast__body {
   flex: 1;
+  /* issue 665: lets a .toast__line ellipsise rather than widen the card. */
+  min-width: 0;
 }
 
 .toast__title {
@@ -2844,8 +3396,49 @@ a.row-menu__item.mod-page-link {
   font-size: 0.9em;
 }
 
-.toast__link {
+/* issue 655: a running job's progress, while its own control is off screen. */
+.toast--running {
+  border-left-color: var(--accent);
+}
+
+.toast__jobs {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-4);
+  color: var(--text-secondary);
+  font-size: 0.9em;
+}
+
+/* issue 665: a running toast's detail is two lines of one height each, the
+ * second kept even when empty, so the card's height never follows its text;
+ * a line too long for the card ends in an ellipsis (its title has it all),
+ * and the counters are tabular so "9 of 40" to "10 of 40" moves nothing. */
+.toast__progress {
   margin-top: var(--space-1);
+  color: var(--text-secondary);
+  font-size: 0.9em;
+  font-variant-numeric: tabular-nums;
+}
+
+.toast__line {
+  overflow: hidden;
+  height: 1.4em;
+  margin: 0;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.toast--running .job-progress__bar {
+  margin-top: var(--space-2);
+}
+
+/* issue 655: a toast's actions are one spaced row (.form-actions), never
+ * two links run together. */
+.toast__actions {
+  margin-top: var(--space-2);
+}
+
+.toast__link {
   color: var(--accent);
 }
 
@@ -2857,8 +3450,13 @@ a.row-menu__item.mod-page-link {
 /* The activity tray.                                                      */
 /* ---------------------------------------------------------------------- */
 
+/* issue 670: one width, whatever a running row says - a tray that grows to
+ * fit a progress line changes size with every frame of a multi-mod job
+ * (issue 665's cause in the toasts). .picker__menu's max-width caps it at
+ * the viewport less its gutters, and placeMenu (menuplacement.js) narrows
+ * that cap to the room a classic scrollbar leaves. */
 .tray {
-  min-width: min(26rem, calc(100vw - 2 * var(--menu-gutter)));
+  width: 26rem;
   max-height: 70vh;
   overflow-y: auto;
 }
@@ -2921,12 +3519,24 @@ a.row-menu__item.mod-page-link {
   padding: var(--space-1) 0;
 }
 
-.tray__detail {
+/* issue 670: a running row's detail is two lines of one height each, the
+ * second kept even when empty, so the row's height never follows its text;
+ * a line too long for the tray ends in an ellipsis (its title has it all),
+ * and the counters are tabular so "9 of 40" to "10 of 40" moves nothing. */
+.tray__lines {
   flex: 1;
+  min-width: 0;
   color: var(--text-secondary);
   font-size: 0.85em;
-  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.tray__detail {
+  display: block;
   overflow: hidden;
+  height: 1.4em;
+  line-height: 1.4;
+  white-space: nowrap;
   text-overflow: ellipsis;
 }
 
@@ -3294,6 +3904,68 @@ a.row-menu__item.mod-page-link {
   font-weight: 700;
 }
 
+/* The reorder modal's Plugins tab (issue 617): the tab strip over the two
+ * axes, mod order and plugin order, and the plugin rows - a name with its
+ * flag and placement badges, and a muted detail line for what holds it,
+ * what it needs and which mod ships it. */
+.reorder-tabs {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.plugins-tab__toolbar {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+}
+
+.plugins-row__name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+
+.plugins-row__detail {
+  color: var(--text-secondary);
+  font-size: 0.85em;
+}
+
+.plugins-rules__list {
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+
+.plugins-rules__list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+}
+
+.plugins-rules__parts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.plugins-rules__part {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+}
+
+.plugins-rules__form {
+  margin: 0 0 var(--space-2);
+}
+
 /* ---------------------------------------------------------------------- */
 /* The profiles modal (issue 332): list/create/rename/delete/export/import/     */
 /* set-default.                                                            */
@@ -3340,15 +4012,19 @@ a.row-menu__item.mod-page-link {
 
 .profiles-row__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
 
 .profiles-row__rename-form {
-  display: flex;
   flex: 1;
-  align-items: center;
-  gap: var(--space-2);
+}
+
+/* issue 623: the row's "Export with my files" form - its note, the mods to
+   bundle and its two controls, stacked. */
+.profiles-row__bundle {
+  flex: 1;
 }
 
 .profiles-create,
@@ -3356,30 +4032,35 @@ a.row-menu__item.mod-page-link {
   margin-top: var(--space-4);
 }
 
-.profiles-create__row {
+/* The fill drop zone (issue 608): the archives downloaded by hand for a
+   collection profile's pending mods, dropped or picked. A dashed outline
+   says "drop here"; it turns to the accent while a drag is over it. Full
+   width under the row or tray entry it belongs to. */
+.fill-drop {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-2);
-}
-
-.profiles-import label.button {
-  display: inline-block;
-  cursor: pointer;
-}
-
-/* The Steam Workshop collection input (issue 269 W2), the modal's second
-   import source. A column at every width: two text fields and a button in a
-   row would each be a few characters wide inside a modal, and the hint under
-   them is a full sentence. */
-.profiles-import__collection {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  align-items: flex-start;
-  margin-top: var(--space-3);
-}
-
-.profiles-import__collection input {
   width: 100%;
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-sunken);
+}
+
+.fill-drop--over {
+  border-color: var(--accent);
+}
+
+.fill-drop__hint,
+.fill-drop__status {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.fill-drop__status {
+  flex-basis: 100%;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -3438,12 +4119,6 @@ a.row-menu__item.mod-page-link {
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.setup-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
 /* Two cards in one Setup panel (issue 368's review, Minor 6): SetupAdopt
    renders its Steam Workshop card as a SIBLING section, and the panel around
    them is a plain block, so the second card's heading sat flush against the
@@ -3452,12 +4127,6 @@ a.row-menu__item.mod-page-link {
    first-run page already puts between its sections. */
 .setup-section + .setup-section {
   margin-top: var(--space-6);
-}
-
-/* Archive import's "Choose archive…" (issue 520): a button its own width,
- * not a bar stretched across the column the section lays out. */
-.setup-import__pick {
-  align-self: flex-start;
 }
 
 /* The keyboard-shortcuts help's own table (issue 334's gate review,
@@ -3505,12 +4174,6 @@ a.row-menu__item.mod-page-link {
   margin-top: var(--space-3);
   color: var(--text-muted);
   font-size: 0.8125rem;
-}
-
-.setup-section__actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
 }
 
 .setup-table {
@@ -3624,12 +4287,6 @@ a.row-menu__item.mod-page-link {
   gap: var(--space-2);
 }
 
-.plan__control--inline {
-  flex-direction: row;
-  align-items: center;
-  gap: var(--space-2);
-}
-
 .empty-state__actions {
   display: flex;
   gap: var(--space-3);
@@ -3701,33 +4358,6 @@ a.row-menu__item.mod-page-link {
   font-size: 0.85em;
 }
 
-/* Issue 421: the form is as wide as its panel - the installed-games picker
-   inside it needs the room - and only its input fields keep a reading
-   measure. */
-.setup-add {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-/* "Pick an installed game…" / "Hide installed games" and "Add game" (issue
- * 526): a button its own width, as .setup-import__pick is, not a bar
- * stretched across the column the form lays out. */
-.setup-add__pick,
-.setup-add__submit {
-  align-self: flex-start;
-}
-
-/* The mod-loader editor sits in its own wrapper (gameloader.js), so its
- * fields need the measure the form's direct children get (issue 526) - in
- * the add form and in a configured game's editor (issue 527) alike. */
-.setup-add > .plan__control,
-.setup-add__advanced .plan__control,
-.setup-add .loader-editor .plan__control,
-.game-editor .loader-editor .plan__control {
-  max-width: 60ch;
-}
-
 .setup-add__catalog {
   padding: var(--space-3);
   border: 1px solid var(--border-subtle);
@@ -3777,16 +4407,6 @@ a.row-menu__item.mod-page-link {
   font-weight: 700;
 }
 
-/* The key field and its submit button only. The env-var hint and the
-   source's instructions are siblings of this form in .setup-auth__row, NOT
-   children of it: this container does not wrap, and a `flex-basis: 100%`
-   only forces a line of its own inside one that does (issue 377). Inside here
-   they were simply two more items on an over-full single line. */
-.setup-auth__login {
-  display: flex;
-  gap: var(--space-2);
-}
-
 /* The live re-key missed its window (issue 334): the key IS saved, so this
  * is a caution, not an error - it takes the whole row's width so the
  * sentence reads as one line under the controls it concerns. */
@@ -3805,7 +4425,6 @@ a.row-menu__item.mod-page-link {
 .setup-auth__instructions {
   flex: 1 0 100%;
   margin: var(--space-1) 0 0;
-  font-size: 0.9em;
   /* The source writes its steps as a numbered list on separate lines (the
      same string `lmm auth login` prints). It is plain text, never markup,
      so pre-line is what keeps those lines instead of collapsing them into
@@ -3823,12 +4442,6 @@ a.row-menu__item.mod-page-link {
 /* Custom sources: the YAML editor (setupsources.js). No editor library
  * (task brief's own call) - line numbers are a plain CSS counter column
  * beside a bare <textarea>. */
-.source-editor {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
 .source-editor__frame {
   display: flex;
   border: 1px solid var(--border-subtle);
@@ -3851,24 +4464,11 @@ a.row-menu__item.mod-page-link {
 
 .source-editor__textarea {
   flex: 1;
-  min-height: 16rem;
-  padding: var(--space-2);
-  border: none;
-  background: var(--surface-raised);
-  color: var(--text-primary);
-  font-size: 0.85em;
-  line-height: 1.5;
-  resize: vertical;
 }
 
-/* The textarea sits flush inside an overflow:hidden frame, so its own
- * outline would be clipped - the FRAME wears the focus ring instead
- * (issue 334's a11y pass). Before this the editor was the one focusable
- * control in the application with no focus indicator at all. */
-.source-editor__textarea:focus {
-  outline: none;
-}
-
+/* The textarea sits flush inside an overflow:hidden frame (.field--code), so
+ * its own outline would be clipped - the FRAME wears the focus ring instead
+ * (issue 334's a11y pass). */
 .source-editor__frame:has(.source-editor__textarea:focus-visible) {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
@@ -3882,10 +4482,6 @@ a.row-menu__item.mod-page-link {
   gap: var(--space-2) var(--space-3);
 }
 
-.source-editor__insert > .empty-state__hint {
-  margin: 0;
-}
-
 .source-editor__report {
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border-subtle);
@@ -3894,24 +4490,14 @@ a.row-menu__item.mod-page-link {
 
 /* Archive import: the upload progress bar reuses .job-progress (jobprogress.js). */
 .setup-import__staged {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
   padding: var(--space-3);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
 }
 
-/* The mod-loader declaration (issue 359, gameloader.js): the four-field
- * editor and the panel that carries the Steam launch option to paste.
- * Tokens only - the two ratchets over this file (no literal colour outside
- * the token blocks, every pair at WCAG AA) make that a rule, not a habit. */
-.loader-editor {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
+/* The mod-loader declaration (issue 359, gameloader.js): the panel that
+ * carries the Steam launch option to paste. (Its four-field editor is a
+ * .form-section.) */
 .loader-panel {
   display: flex;
   flex-direction: column;
@@ -3984,6 +4570,55 @@ a.row-menu__item.mod-page-link {
   overflow-wrap: anywhere;
 }
 
+/* issue 649: Setup > Updates' warning that lmm-serve.service runs another
+ * lmm binary than this server, with the command that fixes it. */
+.service-binary-warning {
+  margin: var(--space-2) 0;
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--warn);
+  background: var(--surface-sunken);
+}
+
+.service-binary-warning__text {
+  margin: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* issue 606: the adapter lmm's game catalog suggests for a game that uses
+ * the identity - a note with the action that takes it. */
+.adapter-suggestion {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--accent);
+  background: var(--surface-sunken);
+}
+
+.adapter-suggestion__text {
+  flex: 1 1 20rem;
+  margin: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.adapter-suggestion__confirm {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.adapter-suggestion__error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--danger);
+}
+
 .mod-path-editor {
   display: flex;
   flex-wrap: wrap;
@@ -4030,9 +4665,6 @@ a.row-menu__item.mod-page-link {
  * is narrower than two of them); the source map and the loader, which are
  * lists of their own, run the panel's width below them. */
 .game-editor {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
   padding: var(--space-2) 0;
 }
 
@@ -4043,42 +4675,13 @@ a.row-menu__item.mod-page-link {
   align-items: start;
 }
 
-.game-editor__field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  min-width: 0;
-}
-
-.game-editor__field input {
-  width: 100%;
-}
-
 .game-editor__field > p,
 .game-editor__answer > p {
   margin: 0;
 }
 
-.game-editor__group {
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.game-editor__group > legend {
-  padding: 0;
-}
-
 .game-editor__group .sources-map {
   margin-top: var(--space-2);
-}
-
-.game-editor__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
 }
 
 .game-editor__status {
@@ -4143,43 +4746,9 @@ a.row-menu__item.mod-page-link {
   font-size: 0.9em;
 }
 
-/* Folder chooser (issue 529, folderpicker.js): a directory input with its
-   Browse… button, and the modal behind the button. */
-.folder-field {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.folder-field > input[type="text"] {
-  flex: 1 1 auto;
-  width: auto;
-  min-width: 0;
-}
-
-.folder-field > .button {
-  flex: none;
-}
-
-.folder-picker {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
-.folder-picker__bar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.folder-picker__bar > input[type="text"] {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
+/* Folder chooser (issue 529, folderpicker.js): the modal behind a path
+   field's Browse… button. (The field and its button are a .form-row, the
+   modal's body a .form-section.) */
 .folder-picker__crumbs {
   display: flex;
   flex-wrap: wrap;
@@ -4262,19 +4831,72 @@ a.row-menu__item.mod-page-link {
   margin: var(--space-2) 0;
 }
 
-.version-types__option {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  line-height: 1.4;
-}
-
-.version-types__option input {
-  flex: none;
-  margin: 0.2em 0 0;
-}
-
 .version-types__note {
   color: var(--text-secondary);
   font-size: 0.9em;
+}
+
+/* issue 616: a deploy's or a purge's plugin list - the file's path in the
+ * readout's secondary text, and a finding the game will not survive in
+ * --danger, where a warning keeps the quiet secondary colour. */
+.plugin-list__path {
+  margin: 0;
+  font-size: 0.85em;
+}
+
+.plugin-list__finding--error {
+  color: var(--danger);
+}
+
+/* issue 660: Finish collection - a collection profile's items left to
+ * finish, one row each: its name, reason and remedy, then its actions. */
+.finish-collection__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.finish-collection__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.finish-collection__row:last-child {
+  border-bottom: none;
+}
+
+.finish-collection__text {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.finish-collection__title {
+  margin: 0;
+}
+
+.finish-collection__name {
+  margin-right: var(--space-2);
+  color: var(--text-primary);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.finish-collection__detail {
+  overflow-wrap: anywhere;
+}
+
+.finish-collection__actions {
+  flex: 0 0 auto;
+}
+
+.finish-collection__row > .fill-drop {
+  flex: 1 1 100%;
+}
+
+.tray__finish {
+  padding: 0 var(--space-3) var(--space-2);
 }

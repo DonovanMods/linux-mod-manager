@@ -6,11 +6,12 @@
 //
 // One entry describes one mutation flow end to end - how its request body
 // decodes, how its Plan is computed, what is stored server-side between
-// Plan and Apply, and how its Apply runs. Twenty kinds are registered
-// today: the eighteen plan kinds - deploy, install, uninstall, updates,
-// rollback, switch, profile_apply, profile_import, profile_sync, purge,
-// mod_relink, mod_copy, verify_fix, import_archive, update_from_archive,
-// adopt, workshop_adopt and snapshot_restore - here, plus the two
+// Plan and Apply, and how its Apply runs. Twenty-four kinds are registered
+// today: the twenty-two plan kinds - deploy, install, uninstall, updates,
+// rollback, switch, profile_apply, profile_import, profile_fill,
+// profile_sync, purge, mod_relink, mod_copy, mod_fomod, mod_restore, verify_fix,
+// import_archive, update_from_archive, adopt, workshop_adopt,
+// snapshot_restore and cache_prune - here, plus the two
 // plan-free toggles in kind_toggle.go.
 //
 // The table used to carry a browser-form half as well (planKind.Form, the
@@ -165,6 +166,7 @@ func planErrorStatus(err error) int {
 		precondition *core.AdapterPreconditionError
 		moved        *core.ModPathMissingError
 		needVersion  *core.ArchiveVersionRequiredError
+		noPrefix     *core.PrefixUnresolvedError
 	)
 
 	switch {
@@ -179,7 +181,16 @@ func planErrorStatus(err error) int {
 	// rather than the default 500.
 	case errors.As(err, &moved):
 		return http.StatusConflict
+	// #636: a game whose .pak mods deploy into a prefix lmm cannot
+	// resolve - the request is fine, the game's configuration refuses it
+	// until the user sets prefix:.
+	case errors.As(err, &noPrefix):
+		return http.StatusConflict
 	case core.IsGameIdentifierInvalid(err):
+		return http.StatusBadRequest
+	// #684: an adopt naming an entry the scan did not find, or a program
+	// name over the cap, is a bad request.
+	case errors.Is(err, core.ErrUnknownAdoptEntry), errors.Is(err, core.ErrAdoptEntryTracked), errors.Is(err, core.ErrManagedByTooLong):
 		return http.StatusBadRequest
 	// #530: an archive whose version nothing names is answered by sending
 	// the version; one that is the installed version, by another archive.
@@ -193,7 +204,20 @@ func planErrorStatus(err error) int {
 		return http.StatusConflict
 	case core.IsIndexUnavailable(err):
 		return http.StatusBadGateway
+	// #622: a collection address that did not answer, or answered with an
+	// error, is the remote end's failure, not the request's.
+	case core.IsCollectionFetchFailed(err):
+		return http.StatusBadGateway
+	// #613: a profile with no origin to update from, or an origin now
+	// serving another collection or an older version, is the profile's
+	// state refusing the request, as a moved mod_path is.
+	case core.IsCollectionNotUpdatable(err), core.IsCollectionUpdateMismatch(err):
+		return http.StatusConflict
 	case errors.Is(err, errBadPlanRequest):
+		return http.StatusBadRequest
+	// #654 review: an optional id the collection has no optional item for
+	// (a profile import's or a collection update's) is the caller's input.
+	case errors.Is(err, core.ErrUnknownOptionalItem):
 		return http.StatusBadRequest
 	case errors.Is(err, core.ErrProfileNotActive), errors.Is(err, core.ErrActiveProfileUnknown):
 		return http.StatusConflict

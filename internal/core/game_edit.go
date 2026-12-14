@@ -28,6 +28,7 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/config"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/db"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/wineprefix"
 )
 
 // GameEdit is one edit of a configured game's games.yaml entry - what `lmm
@@ -68,6 +69,20 @@ type GameEdit struct {
 	// the game accepts, duplicates dropped. An empty list clears the
 	// setting, so the game accepts every file again.
 	CurseForgeVersionTypes *[]int
+	// Prefix, when non-nil, sets `prefix:` (#605): the game's Wine/Proton
+	// prefix, trimmed, "~/" expanded and cleaned. It must be absolute and,
+	// when it exists, a directory; it need not exist yet (`lmm game show`
+	// says when it does not). "" clears it, so lmm derives the prefix from
+	// Steam's compatdata again.
+	Prefix *string
+	// PrefixUser, when non-nil, sets `prefix_user:` (#605): the Windows
+	// user directory name under the prefix's drive_c/users, trimmed - one
+	// name, no slashes. "" clears it.
+	PrefixUser *string
+	// Catalog, when non-nil, sets `catalog:` (#606): the slug of the
+	// known-games catalog entry the game is, trimmed. It must be a slug of
+	// the registered catalog (KnownGames); "" clears it.
+	Catalog *string
 }
 
 // EditGame applies edit to gameID's games.yaml entry and returns the game's
@@ -96,8 +111,8 @@ type GameEdit struct {
 //   - GameSpecError, whose Field is the wire key PUT /api/v1/games/{id}
 //     takes ("name", "install_path", "sources", "adapter", "mod_path",
 //     "loader.kind", "loader.runtime", "loader.bootstrap",
-//     "curseforge.game_version_types"), so an SPA marks the
-//     offending input rather than parsing a sentence. See validatedSourceMap
+//     "curseforge.game_version_types", "prefix", "prefix_user", "catalog"),
+//     so an SPA marks the offending input rather than parsing a sentence. See validatedSourceMap
 //     for the source map's rules. An adapter must be registered, and must
 //     compose with the rest of the entry the edit leaves (AdapterFor: a
 //     `deploy_mode: compile` game's adapter must compile, and bepinex needs
@@ -184,6 +199,32 @@ func (s *Service) editedGame(ctx context.Context, game *domain.Game, edit GameEd
 			return nil, false, nil, err
 		}
 		updated.CurseForge, changed = block, true
+	}
+
+	if edit.Prefix != nil {
+		prefix, err := prefixValue(*edit.Prefix)
+		if err != nil {
+			return nil, false, nil, err
+		}
+		updated.Prefix, changed = prefix, true
+	}
+
+	if edit.PrefixUser != nil {
+		user := *edit.PrefixUser
+		if user != "" {
+			if err := wineprefix.CheckUserName(user); err != nil {
+				return nil, false, nil, newGameSpecError("prefix_user", user, "the prefix user is one directory name under drive_c/users: "+err.Error())
+			}
+		}
+		updated.PrefixUser, changed = user, true
+	}
+
+	if edit.Catalog != nil {
+		slug, err := s.catalogValue(*edit.Catalog)
+		if err != nil {
+			return nil, false, nil, err
+		}
+		updated.Catalog, changed = slug, true
 	}
 
 	if edit.Sources != nil {
@@ -293,6 +334,28 @@ func installPathValue(value string) (string, error) {
 	return filepath.Clean(install), nil
 }
 
+// prefixValue is the `prefix:` an edit writes (#605): "" to clear it, or a
+// "~/"-expanded, cleaned absolute path that is not a file. Leading or
+// trailing whitespace is refused rather than trimmed - it is more likely a
+// paste gone wrong than part of a path. It need not exist - a prefix can be
+// named before the game first runs.
+func prefixValue(value string) (string, error) {
+	if strings.TrimSpace(value) != value {
+		return "", newGameSpecError("prefix", value, "the prefix has leading or trailing whitespace")
+	}
+	prefix := config.ExpandPath(value)
+	if prefix == "" {
+		return "", nil
+	}
+	if !filepath.IsAbs(prefix) {
+		return "", newGameSpecError("prefix", prefix, "the prefix must be an absolute path")
+	}
+	if info, err := os.Stat(prefix); err == nil && !info.IsDir() {
+		return "", newGameSpecError("prefix", prefix, "the prefix must be a directory - the one holding drive_c")
+	}
+	return filepath.Clean(prefix), nil
+}
+
 // followInstallPath is where game's mod_path goes when its install path
 // becomes install (#528): the same place inside the new folder when it lay
 // inside the old one - "mod_path: Data" is part of the game folder, however
@@ -385,13 +448,46 @@ func (s *Service) refuseInstallPathMove(ctx context.Context, game, updated *doma
 		counts := map[string]int{}
 		for rel, recs := range records {
 			for _, r := range recs {
-				counts[r.Profile]++
 				if !slices.Contains(from, r.ModPath) {
 					from = append(from, r.ModPath)
 				}
 			}
+			// #636: a file in the prefix is not in the game folder, and
+			// stays where it is whatever moves.
+			if rel.IsPrefix() {
+				continue
+			}
+			for _, r := range recs {
+				counts[r.Profile]++
+			}
 			inUse.DeployedFiles += len(recs)
-			if _, err := os.Lstat(filepath.Join(updated.ModPath, filepath.FromSlash(rel))); err != nil {
+			if _, err := os.Lstat(deployTarget(updated, rel)); err != nil {
+				inUse.MissingFiles += len(recs)
+			}
+		}
+		for _, profile := range slices.Sorted(maps.Keys(counts)) {
+			inUse.Profiles = append(inUse.Profiles, ProfileDeployedFiles{Profile: profile, DeployedFiles: counts[profile]})
+		}
+	default:
+		// #629: a file deployed under the game root lives in the install
+		// folder whether or not the mod_path moves with it, so it holds the
+		// install_path as the mod_path's files hold a mod_path that moves.
+		// Its record names the mod_path generation only, so it follows by
+		// itself; it must be at the same place under the new install path.
+		records, err := s.db.DeployedPathRecords(ctx, game.ID)
+		if err != nil {
+			return nil, err
+		}
+		counts := map[string]int{}
+		for rel, recs := range records {
+			if !rel.IsGameRoot() {
+				continue
+			}
+			for _, r := range recs {
+				counts[r.Profile]++
+			}
+			inUse.DeployedFiles += len(recs)
+			if _, err := os.Lstat(deployTarget(updated, rel)); err != nil {
 				inUse.MissingFiles += len(recs)
 			}
 		}
@@ -768,7 +864,7 @@ func (s *Service) countListedUnrecorded(ctx context.Context, game *domain.Game, 
 				// (heldForActive), so the active profile deploys the mod
 				// into the new directory only - and only an apply does it
 				// when the profile has no enabled row of it.
-				if !inUse.ApplyAfterMove && len(others.heldForActive(k.Path)) > 0 {
+				if !inUse.ApplyAfterMove && len(others.heldForActive(k.row.Path)) > 0 {
 					if view == nil {
 						if view, err = s.activeApplyViewOf(ctx, game, inUse.ActiveProfile); err != nil {
 							return err
@@ -802,7 +898,7 @@ func (s *Service) countListedUnrecorded(ctx context.Context, game *domain.Game, 
 				}
 				continue
 			}
-			for _, h := range others.holding(k.Path) {
+			for _, h := range others.holding(k.row.Path) {
 				if c := others.claims(h.game); c.err != nil {
 					return fmt.Errorf("cannot move the mod_path of %s: %d deployed file(s) are recorded under it, and game %s, which shares the directory, records %s too - lmm cannot name the purge that lets it go until it can tell which profile of %s is active: %w",
 						game.ID, inUse.DeployedFiles, h.game.id, k.Path, h.game.id, c.err)
@@ -880,7 +976,7 @@ func (v *activeApplyView) canDeploy(key string, hasSource func(string) bool) boo
 		if own.External {
 			return true
 		}
-		if (ref.Version == "" || own.Version == ref.Version) && v.cache.Exists(v.game.ID, own.SourceID, own.ID, own.Version) {
+		if (ref.Version == "" || own.Version == ref.Version) && v.cache.Exists(cache.Key{GameID: v.game.ID, SourceID: own.SourceID, ModID: own.ID, Version: own.Version, Variant: own.Variant}) {
 			return true
 		}
 	} else {
@@ -904,7 +1000,7 @@ func (v *activeApplyView) unavailable(key string) ListedVersionUnavailable {
 		rows = append(rows, *own)
 	}
 	for _, row := range rows {
-		if !slices.Contains(u.Cached, row.Version) && v.cache.Exists(v.game.ID, row.SourceID, row.ID, row.Version) {
+		if !slices.Contains(u.Cached, row.Version) && v.cache.Exists(cache.Key{GameID: v.game.ID, SourceID: row.SourceID, ModID: row.ID, Version: row.Version, Variant: row.Variant}) {
 			u.Cached = append(u.Cached, row.Version)
 		}
 	}
@@ -1420,6 +1516,9 @@ func (s *Service) validatedSourceMap(sources map[string]string) (map[string]stri
 		trimmed := strings.TrimSpace(id)
 		if trimmed == "" {
 			return nil, newGameSpecError("sources", id, "a source id is required")
+		}
+		if domain.IsReservedSourceID(trimmed) {
+			return nil, newGameSpecError("sources", trimmed, "the id is reserved by lmm for its own mods, not a source a game maps")
 		}
 		if _, err := s.GetSource(trimmed); err != nil {
 			return nil, &GameSpecError{

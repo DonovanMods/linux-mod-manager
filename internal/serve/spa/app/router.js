@@ -8,8 +8,10 @@
 //                                             flow when no games exist)
 //   /g/{game}/{profile}                      Mission Control
 //   /g/{game}/{profile}/mod/{source}/{id}    full mod page
-//   /g/{game}/{profile}/search?q=&sort=      search page (sort is optional:
-//                                             absent is relevance, issue 503)
+//   /g/{game}/{profile}/search?q=&sort=&type=  search page (sort is optional:
+//                                             absent is relevance, issue 503;
+//                                             type=collections searches the
+//                                             game's collections, issue 651)
 //   /g/{game}/{profile}/setup?section=       the Setup page (issue 333):
 //                                             games/auth/sources/import
 //
@@ -53,6 +55,10 @@ export function parseLocation(url = window.location) {
     // deep link keep it. Raw here - the router does not know the vocabulary;
     // main.js validates it against searchsort.js before it reaches the wire.
     route.sort = params.get("sort") || "";
+    // ?type= is what the page searches (issue 651): absent is mods,
+    // "collections" the game's collections. Raw, as ?sort= is; main.js reads
+    // it through searchtype.js.
+    route.type = params.get("type") || "";
     return route;
   }
   if (rest[0] === "mod" && rest.length >= 3) {
@@ -117,6 +123,23 @@ export function documentTitle(route) {
   const context =
     route.game && route.profile ? ` — ${route.game}/${route.profile}` : "";
   return `${name}${context} · lmm`;
+}
+
+/**
+ * modPageKey identifies the full mod page a route shows: the mod AND the
+ * game/profile it is read in. Every document that page holds is that
+ * profile's - the installed record, its lock and update policy, the update
+ * check the versions table joins - so the same mod in another profile is a
+ * different page, loaded afresh, never a re-read that keeps the other
+ * profile's answers on screen (issue 615 follow-up).
+ */
+export function modPageKey(route) {
+  return JSON.stringify([
+    route.game,
+    route.profile,
+    route.sourceID,
+    route.modID,
+  ]);
 }
 
 /** Builds the /g/{game}/{profile} prefix every scoped URL hangs off. */

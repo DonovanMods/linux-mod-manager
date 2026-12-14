@@ -11,6 +11,7 @@
 // rather than leaving a failed source silently uncounted.
 
 import { html } from "../render.js";
+import { describe } from "../describe.js";
 import { displayVersion } from "../version.js";
 import { absoluteTime, updatedPhrase } from "../relativetime.js";
 import { authorTitle, displayAuthor } from "../author.js";
@@ -145,6 +146,7 @@ export function SourceResultRow({ hit, state, actions, detailed }) {
               hit.installed
                 ? html`<span class="badge badge--good">Installed</span>`
                 : html`<button
+                    ...${describe("Shows a plan to download and install this mod, then installs it on Confirm (lmm install).")}
                     type="button"
                     class="button button--small search-result__install"
                     onClick=${() =>

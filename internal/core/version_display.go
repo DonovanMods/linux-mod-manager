@@ -59,6 +59,6 @@ func (s *Service) stampDisplayVersion(m *domain.Mod, external bool) {
 // stampInstalledDisplay stamps each row's DisplayVersion.
 func (s *Service) stampInstalledDisplay(rows []domain.InstalledMod) {
 	for i := range rows {
-		s.stampDisplayVersion(&rows[i].Mod, rows[i].External)
+		s.stampDisplayVersion(&rows[i].Mod, rows[i].SourceExternal())
 	}
 }

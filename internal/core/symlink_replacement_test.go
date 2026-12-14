@@ -58,7 +58,7 @@ func replaceDeployedSymlink(t *testing.T, path string, replacement symlinkReplac
 
 func assertReplacementWarning(t *testing.T, warnings []string) {
 	t.Helper()
-	assert.True(t, containsLine(warnings, "Data/k.esp", "you replaced lmm's link", "left"), "%q", warnings)
+	assert.True(t, containsLine(warnings, "Data/k.esp", "replaced outside lmm"), "%q", warnings)
 }
 
 func TestSymlinkReplacement_DeployAndDeployPurgeLeaveUserContent(t *testing.T) {
@@ -113,7 +113,7 @@ func TestSymlinkReplacement_UpdateLeavesUsersFile(t *testing.T) {
 
 	assert.Equal(t, core.UpdateUpdated, result.Status)
 	assert.Equal(t, "USER FILE", readLive(t, path))
-	assert.True(t, containsLine(result.Warnings, "Data/k.esp", "you replaced lmm's link", "left"), "%q", result.Warnings)
+	assert.True(t, containsLine(result.Warnings, "Data/k.esp", "replaced outside lmm"), "%q", result.Warnings)
 }
 
 func TestSymlinkReplacement_RollbackLeavesUsersFile(t *testing.T) {
@@ -136,7 +136,7 @@ func TestSymlinkReplacement_RollbackLeavesUsersFile(t *testing.T) {
 
 	assert.Equal(t, core.UpdateRolledBack, result.Status)
 	assert.Equal(t, "USER FILE", readLive(t, path))
-	assert.True(t, containsLine(result.Warnings, "Data/k.esp", "you replaced lmm's link", "left"), "%q", result.Warnings)
+	assert.True(t, containsLine(result.Warnings, "Data/k.esp", "replaced outside lmm"), "%q", result.Warnings)
 }
 
 func TestSymlinkReplacement_ProfileApplyLeavesUsersFile(t *testing.T) {
@@ -191,7 +191,7 @@ func TestSymlinkReplacement_VerifyFixReportsAndLeavesUserContent(t *testing.T) {
 			assert.Positive(t, report.Result.Warnings)
 			assert.True(t, containsFindingStatus(report.Result.Findings, core.VerifyStatusDeployedModified), "%+v", report.Result.Findings)
 			assert.Contains(t, notes, "Data/k.esp", "%+v", report.Result.Findings)
-			assert.Contains(t, notes, "you replaced lmm's link", "%+v", report.Result.Findings)
+			assert.Contains(t, notes, "replaced outside lmm", "%+v", report.Result.Findings)
 		})
 	}
 }

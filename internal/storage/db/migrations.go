@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -28,32 +29,7 @@ func (d *DB) migrate(ctx context.Context) error {
 		return fmt.Errorf("creating migrations table: %w", err)
 	}
 
-	// Apply migrations
-	migrations := []func(context.Context, migrationExec) error{
-		migrateV1,
-		migrateV2,
-		migrateV3,
-		migrateV4,
-		migrateV5,
-		migrateV6,
-		migrateV7,
-		migrateV8,
-		migrateV9,
-		migrateV10,
-		migrateV11,
-		migrateV12,
-		migrateV13,
-		migrateV14,
-		migrateV15,
-		migrateV16,
-		migrateV17,
-		migrateV18,
-		d.migrateV19,
-		migrateV20,
-		migrateV21,
-		migrateV22,
-		migrateV23,
-	}
+	migrations := d.migrations()
 
 	// The ordinary open: the schema is current, and finding that out takes
 	// one read and no lock.
@@ -117,6 +93,69 @@ func (d *DB) migrate(ctx context.Context) error {
 		return fmt.Errorf("committing migrations: %w", err)
 	}
 	committed = true
+	return nil
+}
+
+// migrations is every schema migration this lmm knows, in order: entry i
+// takes the schema from version i to i+1, so its length is the newest
+// version this binary can read (SupportedSchemaVersion).
+func (d *DB) migrations() []func(context.Context, migrationExec) error {
+	return []func(context.Context, migrationExec) error{
+		migrateV1,
+		migrateV2,
+		migrateV3,
+		migrateV4,
+		migrateV5,
+		migrateV6,
+		migrateV7,
+		migrateV8,
+		migrateV9,
+		migrateV10,
+		migrateV11,
+		migrateV12,
+		migrateV13,
+		migrateV14,
+		migrateV15,
+		migrateV16,
+		migrateV17,
+		migrateV18,
+		d.migrateV19,
+		migrateV20,
+		migrateV21,
+		migrateV22,
+		migrateV23,
+		migrateV24,
+		migrateV25,
+		migrateV26,
+		migrateV27,
+		migrateV28,
+		migrateV29,
+		migrateV30,
+		migrateV31,
+		migrateV32,
+	}
+}
+
+// SupportedSchemaVersion is the newest schema version this lmm knows: a
+// database recording a higher one was migrated by a newer lmm.
+func (d *DB) SupportedSchemaVersion() int { return len(d.migrations()) }
+
+// CheckSchema re-reads the database's highest applied migration and refuses
+// with a *SchemaTooNewError (errors.Is ErrSchemaTooNew - the same refusal an
+// open gives) when it is past what this lmm knows (#648). Open checks once;
+// a process that outlives its open - `lmm serve`, or a CLI command waiting
+// on the mutation lock - calls this again, because another, newer lmm can
+// migrate the same file after this one opened it, and every statement this
+// binary runs after that is written against a schema that is no longer
+// there. One read of schema_migrations' primary key, no lock.
+func (d *DB) CheckSchema(ctx context.Context) error {
+	version, err := schemaVersion(ctx, d)
+	if err != nil {
+		return err
+	}
+	if supported := d.SupportedSchemaVersion(); version > supported {
+		return d.schemaTooNew(version, supported)
+	}
 	return nil
 }
 
@@ -637,5 +676,302 @@ func migrateV23(ctx context.Context, q migrationExec) error {
 		}
 	}
 	_, err := q.ExecContext(ctx, `UPDATE installed_mods SET last_updated_at = installed_at WHERE last_updated_at IS NULL`)
+	return err
+}
+
+// migrateV24 adds installed_mods.variant and previous_variant (#614): which
+// tree of the row's version (and of its previous_version) the row installed,
+// when the tree depends on more than the source file - FOMOD installer
+// choices first. It is the cache key's Variant, a separate component that
+// is never part of the version string. ” is the plain tree, which every
+// existing row is, so the columns default to it. Guarded like migrateV20.
+func migrateV24(ctx context.Context, q migrationExec) error {
+	for _, col := range []string{"variant", "previous_variant"} {
+		var have int
+		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('installed_mods') WHERE name = ?`, col).Scan(&have); err != nil {
+			return fmt.Errorf("inspecting installed_mods: %w", err)
+		}
+		if have > 0 {
+			continue
+		}
+		if _, err := q.ExecContext(ctx, `ALTER TABLE installed_mods ADD COLUMN `+col+` TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateV25 adds installed_mods.previous_fomod (#614): the FOMOD
+// installer choices previous_version was installed with, as JSON, so a
+// rollback restores them to the profile with the version and its variant.
+// ” is none, which every existing row has. Guarded like migrateV20.
+func migrateV25(ctx context.Context, q migrationExec) error {
+	var have int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('installed_mods') WHERE name = 'previous_fomod'`).Scan(&have); err != nil {
+		return fmt.Errorf("inspecting installed_mods: %w", err)
+	}
+	if have > 0 {
+		return nil
+	}
+	_, err := q.ExecContext(ctx, `ALTER TABLE installed_mods ADD COLUMN previous_fomod TEXT NOT NULL DEFAULT ''`)
+	return err
+}
+
+// migrateV26 adds deployed_files.root (#629): which of the game's two
+// directories relative_path is relative to - 'mod_path', which every row
+// before it is, or 'install_path', a file a game adapter routes to the game
+// root (a script extender's loader, an ENB's d3d11.dll). The root joins the
+// primary key, because a game-root "textures/a.dds" (an ENB preset's) and a
+// mod_path "textures/a.dds" are two different files.
+//
+// The column CHECKs its two values, so no writer can store a root a reader
+// would have to guess at (readers refuse an unknown one too).
+//
+// SQLite cannot change a primary key in place, so the table is rebuilt:
+// created beside the old one, filled from it with every row's root
+// 'mod_path', and renamed over it. The mod_path column keeps its #451
+// meaning for both roots - the game's mod_path when the row was deployed -
+// so a row's generation is judged the same way whichever root it is under.
+// Guarded like migrateV20: a table that already has the column is left
+// alone.
+func migrateV26(ctx context.Context, q migrationExec) error {
+	var have int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('deployed_files') WHERE name = 'root'`).Scan(&have); err != nil {
+		return fmt.Errorf("inspecting deployed_files: %w", err)
+	}
+	if have > 0 {
+		return nil
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE deployed_files_v26 (
+			game_id TEXT NOT NULL,
+			profile_name TEXT NOT NULL,
+			root TEXT NOT NULL DEFAULT 'mod_path' CHECK (root IN ('mod_path', 'install_path')),
+			relative_path TEXT NOT NULL,
+			source_id TEXT NOT NULL,
+			mod_id TEXT NOT NULL,
+			deployed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			checksum TEXT,
+			size INTEGER,
+			mtime INTEGER,
+			ctime INTEGER,
+			mod_path TEXT,
+			PRIMARY KEY (game_id, profile_name, root, relative_path)
+		)`,
+		`INSERT INTO deployed_files_v26
+			(game_id, profile_name, root, relative_path, source_id, mod_id, deployed_at, checksum, size, mtime, ctime, mod_path)
+		SELECT game_id, profile_name, 'mod_path', relative_path, source_id, mod_id, deployed_at, checksum, size, mtime, ctime, mod_path
+		FROM deployed_files`,
+		`DROP TABLE deployed_files`,
+		`ALTER TABLE deployed_files_v26 RENAME TO deployed_files`,
+	} {
+		if _, err := q.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("adding deployed_files.root: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV27 adds installed_mods.mod_type (#607): the row's copy of its
+// profile reference's STATED mod type (a NexusMods collection's Vortex
+// details.type, "dinput" for a script extender), which every deploy of the
+// row routes by (adapter.RootForModType). ” is the game's default, per-file
+// routing, which every existing row is, so the column defaults to it.
+// Guarded like migrateV24.
+func migrateV27(ctx context.Context, q migrationExec) error {
+	var have int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('installed_mods') WHERE name = 'mod_type'`).Scan(&have); err != nil {
+		return fmt.Errorf("inspecting installed_mods: %w", err)
+	}
+	if have > 0 {
+		return nil
+	}
+	_, err := q.ExecContext(ctx, `ALTER TABLE installed_mods ADD COLUMN mod_type TEXT NOT NULL DEFAULT ''`)
+	return err
+}
+
+// migrateV28 widens deployed_files.root's CHECK to the third root, 'prefix'
+// (#636): a file deployed into the game's Wine/Proton prefix user
+// directory (Baldur's Gate 3's .pak mods, under AppData/Local), relative to
+// it. SQLite cannot alter a CHECK in place, so the table is rebuilt as
+// migrateV26 built it, every row and column copied as it is. Guarded: a
+// table whose CHECK already names 'prefix' is left alone.
+func migrateV28(ctx context.Context, q migrationExec) error {
+	var ddl string
+	if err := q.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'deployed_files'`).Scan(&ddl); err != nil {
+		return fmt.Errorf("inspecting deployed_files: %w", err)
+	}
+	if strings.Contains(ddl, "'prefix'") {
+		return nil
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE deployed_files_v28 (
+			game_id TEXT NOT NULL,
+			profile_name TEXT NOT NULL,
+			root TEXT NOT NULL DEFAULT 'mod_path' CHECK (root IN ('mod_path', 'install_path', 'prefix')),
+			relative_path TEXT NOT NULL,
+			source_id TEXT NOT NULL,
+			mod_id TEXT NOT NULL,
+			deployed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			checksum TEXT,
+			size INTEGER,
+			mtime INTEGER,
+			ctime INTEGER,
+			mod_path TEXT,
+			PRIMARY KEY (game_id, profile_name, root, relative_path)
+		)`,
+		`INSERT INTO deployed_files_v28
+			(game_id, profile_name, root, relative_path, source_id, mod_id, deployed_at, checksum, size, mtime, ctime, mod_path)
+		SELECT game_id, profile_name, root, relative_path, source_id, mod_id, deployed_at, checksum, size, mtime, ctime, mod_path
+		FROM deployed_files`,
+		`DROP TABLE deployed_files`,
+		`ALTER TABLE deployed_files_v28 RENAME TO deployed_files`,
+	} {
+		if _, err := q.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("widening deployed_files.root: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV29 adds mod_checks (#672): per installed mod, what lmm last
+// learned from its source - kind 'update', the update check's answer (the
+// update found as JSON, or ” for up to date), and kind 'version', that
+// verify confirmed the recorded version against the source's file list -
+// with the installed version and file IDs the answer is about and when it
+// was confirmed. A source that can say which mods changed since a given
+// time (source.ChangeTracker) then answers an unchanged mod from here
+// rather than fetching its file list again.
+//
+// A cache: a missing or stale row only costs that fetch. Keyed like
+// installed_mods, removed with its row and renamed with it (a profile
+// rename moves its records; a relink forgets them, RelinkInstalledMod), so
+// an uninstalled mod leaves nothing behind; an answer about another
+// installed version or file set is never used (core compares Version and
+// FileIDs), nor one recorded by another logic_version of core's
+// comparison (#672 review).
+func migrateV29(ctx context.Context, d migrationExec) error {
+	_, err := d.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS mod_checks (
+			kind TEXT NOT NULL CHECK (kind IN ('update', 'version')),
+			source_id TEXT NOT NULL,
+			mod_id TEXT NOT NULL,
+			game_id TEXT NOT NULL,
+			profile_name TEXT NOT NULL,
+			installed_version TEXT NOT NULL,
+			installed_file_ids TEXT NOT NULL,
+			checked_at DATETIME NOT NULL,
+			result TEXT NOT NULL DEFAULT '',
+			logic_version INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (kind, source_id, mod_id, game_id, profile_name),
+			FOREIGN KEY (source_id, mod_id, game_id, profile_name)
+				REFERENCES installed_mods(source_id, mod_id, game_id, profile_name)
+				ON DELETE CASCADE ON UPDATE CASCADE
+		)
+	`)
+	return err
+}
+
+// migrateV30 adds mod_file_lists (#676): the last file list each source
+// gave for a mod - per source, game and mod, not per profile, since the
+// list is the source's - as the JSON of []domain.DownloadableFile, with
+// the time it was fetched and the time the source last vouched it
+// unchanged (checked_at, moved forward by a source.ChangeTracker). Any
+// flow that asks core for a mod's files is answered from it while the
+// source vouches for it (core/mod_file_lists.go).
+//
+// A cache: a missing, unreadable or unvouched list only costs a fetch.
+// format is the version of the JSON's shape; a core that writes another
+// ignores every older row. Bounded by PruneModFileLists, not by a foreign
+// key: an install plan lists a mod no profile has yet.
+func migrateV30(ctx context.Context, d migrationExec) error {
+	_, err := d.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS mod_file_lists (
+			source_id TEXT NOT NULL,
+			game_id TEXT NOT NULL,
+			mod_id TEXT NOT NULL,
+			files TEXT NOT NULL,
+			fetched_at DATETIME NOT NULL,
+			checked_at DATETIME NOT NULL,
+			format INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (source_id, game_id, mod_id)
+		)
+	`)
+	return err
+}
+
+// migrateV31 indexes deployed_files by path (#677): game, root and
+// relative path, then profile. Every deployed-file judgement - a deploy's,
+// a purge's, verify's deployed-content pass - looks up one path's records
+// in a game, every profile's (DeployedFileStates), and the primary key
+// leads with profile_name, so such a lookup could use only its game_id
+// prefix and scanned the game's every row: a pass over a game's 23k paths
+// spent about 40 seconds in it. profile_name last also gives the lookup's
+// ORDER BY, which is what makes the planner choose this index without
+// ANALYZE; a three-column index lost to the primary key's free ordering.
+func migrateV31(ctx context.Context, d migrationExec) error {
+	_, err := d.ExecContext(ctx, `
+		CREATE INDEX IF NOT EXISTS idx_deployed_files_path
+		ON deployed_files (game_id, root, relative_path, profile_name)
+	`)
+	return err
+}
+
+// migrateV32 adds "managed by another program" (#684): installed_mods'
+// managed_elsewhere flag and managed_by note, and managed_elsewhere_files,
+// where a mod's deployed_files rows wait while another program manages
+// its files.
+//
+// A managed-elsewhere row is also external (installed_mods.external, #269):
+// every flow that already leaves a Steam Workshop item's files alone leaves
+// these alone the same way. Its deployed_files rows move out of
+// deployed_files for as long as the state lasts, so no flow that walks the
+// ledger - a purge, a convergence, verify's deployed-content pass - can
+// claim, judge or remove those files; turning the state off moves them
+// back. The table keeps deployed_files' columns, and a foreign key to the
+// installed row, so an uninstall, a profile rename or a relink carries or
+// drops them with it. Its key includes the mod: two mods another program
+// manages can both have had the same path, and each keeps its record.
+//
+// The state is per game (#684 review): every profile's row of the mod
+// carries it, because the files it names are the game directory's, shared
+// by every profile.
+func migrateV32(ctx context.Context, d migrationExec) error {
+	for _, col := range []struct{ name, decl string }{
+		{"managed_elsewhere", "INTEGER NOT NULL DEFAULT 0"},
+		{"managed_by", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		var n int
+		if err := d.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pragma_table_info('installed_mods') WHERE name = ?`, col.name).Scan(&n); err != nil {
+			return fmt.Errorf("inspecting installed_mods: %w", err)
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := d.ExecContext(ctx, "ALTER TABLE installed_mods ADD COLUMN "+col.name+" "+col.decl); err != nil {
+			return fmt.Errorf("adding installed_mods.%s: %w", col.name, err)
+		}
+	}
+	_, err := d.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS managed_elsewhere_files (
+			game_id TEXT NOT NULL,
+			profile_name TEXT NOT NULL,
+			root TEXT NOT NULL DEFAULT 'mod_path' CHECK (root IN ('mod_path', 'install_path', 'prefix')),
+			relative_path TEXT NOT NULL,
+			source_id TEXT NOT NULL,
+			mod_id TEXT NOT NULL,
+			deployed_at DATETIME,
+			checksum TEXT,
+			size INTEGER,
+			mtime INTEGER,
+			ctime INTEGER,
+			mod_path TEXT,
+			PRIMARY KEY (game_id, profile_name, root, relative_path, source_id, mod_id),
+			FOREIGN KEY (source_id, mod_id, game_id, profile_name)
+				REFERENCES installed_mods(source_id, mod_id, game_id, profile_name)
+				ON DELETE CASCADE ON UPDATE CASCADE
+		)
+	`)
 	return err
 }

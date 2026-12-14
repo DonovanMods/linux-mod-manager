@@ -43,6 +43,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,6 +66,7 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/serve"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 )
 
 // e2eShutdownGrace is how long a browser fixture's server waits for
@@ -336,7 +338,7 @@ func newE2EFixtureWithAttentionLocked(t *testing.T, lockPath string) e2eFixture 
 	svc, game := newFixtureServiceWithLock(t, src, lockPath)
 
 	gameCache := svc.GetGameCache(game)
-	require.NoError(t, gameCache.Store(game.ID, "fake", "boots", "1.0", "f1", []byte("content")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: "fake", ModID: "boots", Version: "1.0"}, "f1", []byte("content")))
 	require.NoError(t, svc.SaveInstalledMod(t.Context(), &domain.InstalledMod{
 		Mod:          domain.Mod{ID: "boots", SourceID: "fake", Name: "Better Boots", Version: "1.0", GameID: game.ID},
 		ProfileName:  "default",
@@ -445,9 +447,17 @@ func startE2EServer(t *testing.T, svc *core.Service) string {
 // checker (#568); nil is "no checker", which every other fixture uses.
 func startE2EServerWithReleases(t *testing.T, svc *core.Service, rc *core.ReleaseChecker) string {
 	t.Helper()
+	return startE2EServerWithOptions(t, svc, func(o *serve.Options) { o.ReleaseChecker = rc })
+}
 
-	srv := serve.New(t.Context(), svc, slog.New(slog.DiscardHandler),
-		serve.Options{Addr: "127.0.0.1:0", ShutdownGrace: e2eShutdownGrace, Version: e2eLmmVersion, ReleaseChecker: rc})
+// startE2EServerWithOptions is startE2EServer with edit applied to the
+// server's Options first - a release checker, a service status (#649).
+func startE2EServerWithOptions(t *testing.T, svc *core.Service, edit func(*serve.Options)) string {
+	t.Helper()
+
+	opts := serve.Options{Addr: "127.0.0.1:0", ShutdownGrace: e2eShutdownGrace, Version: e2eLmmVersion}
+	edit(&opts)
+	srv := serve.New(t.Context(), svc, slog.New(slog.DiscardHandler), opts)
 	addr, err := srv.Listen()
 	require.NoError(t, err)
 
@@ -476,10 +486,11 @@ func startE2EServerWithReleases(t *testing.T, svc *core.Service, rc *core.Releas
 	return "http://" + addr.String()
 }
 
-// e2eProxyTransport returns a private http.Transport for one fixture's
-// reverse proxy, whose idle connections are closed by a cleanup registered
-// HERE - which is to say after startE2EServer's own shutdown cleanup and
-// therefore, cleanups being LIFO, before it.
+// e2eTransport returns a private http.Transport for one fixture's
+// reverse proxy or test client, whose idle connections are closed by a
+// cleanup registered HERE - which is to say after startE2EServer's own
+// shutdown cleanup and therefore, cleanups being LIFO, before it. So call
+// it AFTER the server is started.
 //
 // This is the fix for the Unit 5 flake
 // (TestE2E_OverlappingInstallAndToggleBothTrackCorrectly failing ~1 in 10
@@ -503,11 +514,27 @@ func startE2EServerWithReleases(t *testing.T, svc *core.Service, rc *core.Releas
 // timer. A private Transport (rather than DefaultTransport.CloseIdle
 // Connections()) keeps one fixture's teardown from disturbing another's
 // in-flight connections when tests run in parallel.
-func e2eProxyTransport(t *testing.T) *http.Transport {
+func e2eTransport(t *testing.T) *http.Transport {
 	t.Helper()
 	tr := &http.Transport{}
 	t.Cleanup(tr.CloseIdleConnections)
 	return tr
+}
+
+// e2eClient is an http.Client over e2eTransport, for a test that sends its
+// own requests to an E2E server - call it after startE2EServer, like
+// e2eTransport. #681: TestAPIHealth_RefreshAsksEveryModsSourceAgain sent
+// two sequential GETs through http.DefaultClient, and under -race the
+// second one sometimes asked for a connection before the first had gone
+// back to the idle pool. The Transport dialed a spare, the pooled one won,
+// and the spare sat unused in DefaultTransport's pool - StateNew on the
+// server, so Shutdown waited out the same five seconds as above. Two
+// sequential requests are enough; nothing needs to be in flight at once.
+// TestServeTestsUseAPrivateHTTPClient keeps the shared client out of the
+// package.
+func e2eClient(t *testing.T) *http.Client {
+	t.Helper()
+	return &http.Client{Transport: e2eTransport(t)}
 }
 
 // startE2EServerWithFailingPath is startE2EServer plus a reverse proxy in
@@ -544,7 +571,7 @@ func startE2EFailingPathProxy(t *testing.T, backend, failPath string) (baseURL s
 	require.NoError(t, err)
 
 	proxy := &httputil.ReverseProxy{
-		Transport: e2eProxyTransport(t),
+		Transport: e2eTransport(t),
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(backendURL)
 			r.Out.Host = backendURL.Host
@@ -969,14 +996,33 @@ func describeE2EAction(a chromedp.Action) string {
 // an assertion about what the application says would move every time a
 // style did. Collapsed rather than exact, because htm templates put a
 // component's text on its own indented line.
+//
+// It reads in ONE script evaluation, waiting until the element exists:
+// chromedp.TextContent resolves a node id and then reads it in a second
+// round trip, and a Preact re-render between the two (a job's progress
+// readout settling, say) fails it with "No node with given id found".
 func textContent(sel string, out *string) chromedp.Action {
 	return chromedp.ActionFunc(func(ctx context.Context) error {
-		var raw string
-		if err := chromedp.TextContent(sel, &raw, chromedp.ByQuery).Do(ctx); err != nil {
+		quoted, err := json.Marshal(sel)
+		if err != nil {
 			return err
 		}
-		*out = strings.Join(strings.Fields(raw), " ")
-		return nil
+		script := `(() => { const el = document.querySelector(` + string(quoted) + `); return el === null ? null : el.textContent })()`
+		for {
+			var raw *string
+			if err := chromedp.Evaluate(script, &raw).Do(ctx); err != nil {
+				return err
+			}
+			if raw != nil {
+				*out = strings.Join(strings.Fields(*raw), " ")
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("waiting for %s: %w", sel, ctx.Err())
+			case <-time.After(e2ePollInterval):
+			}
+		}
 	})
 }
 
@@ -1123,7 +1169,8 @@ var csrfMetaPattern = regexp.MustCompile(`name="csrf-token" content="([^"]+)"`)
 func postAsAnotherClient(t *testing.T, f e2eFixture) func(path, payload string) map[string]any {
 	t.Helper()
 
-	shell, err := http.Get(f.BaseURL + "/")
+	client := e2eClient(t)
+	shell, err := client.Get(f.BaseURL + "/")
 	require.NoError(t, err)
 	defer func() { require.NoError(t, shell.Body.Close()) }()
 	body, err := io.ReadAll(shell.Body)
@@ -1140,7 +1187,7 @@ func postAsAnotherClient(t *testing.T, f e2eFixture) func(path, payload string) 
 		req.Header.Set("X-CSRF-Token", token)
 		req.Header.Set("Origin", f.BaseURL)
 
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := client.Do(req)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, resp.Body.Close()) }()
 		raw, err := io.ReadAll(resp.Body)
@@ -1318,8 +1365,8 @@ func newE2EFixtureWithRollbackReadyMod(t *testing.T) e2eFixture {
 	src.addMod(fakeSourceMod{Mod: domain.Mod{ID: "a", SourceID: "fake", Name: "Alpha Mod", Version: "2.0"}})
 	f := newE2EFixtureFromSource(t, src)
 
-	require.NoError(t, f.Svc.GetGameCache(f.Game).Store(f.Game.ID, "fake", "a", "1.0", "alpha.esp", []byte("old content")))
-	require.NoError(t, f.Svc.GetGameCache(f.Game).Store(f.Game.ID, "fake", "a", "2.0", "alpha.esp", []byte("new content")))
+	require.NoError(t, f.Svc.GetGameCache(f.Game).Store(cache.Key{GameID: f.Game.ID, SourceID: "fake", ModID: "a", Version: "1.0"}, "alpha.esp", []byte("old content")))
+	require.NoError(t, f.Svc.GetGameCache(f.Game).Store(cache.Key{GameID: f.Game.ID, SourceID: "fake", ModID: "a", Version: "2.0"}, "alpha.esp", []byte("new content")))
 	require.NoError(t, f.Svc.SaveInstalledMod(t.Context(), &domain.InstalledMod{
 		Mod:             domain.Mod{ID: "a", SourceID: "fake", Name: "Alpha Mod", Version: "2.0", GameID: f.Game.ID},
 		ProfileName:     "default",
@@ -1392,6 +1439,9 @@ type e2eSearchSourceMod struct {
 	mod     domain.Mod
 	files   []domain.DownloadableFile
 	members map[string]string // file ID -> the single path inside its zip
+	// archives, when set for a file ID, is that file's whole zip, served as
+	// is (#615's FOMOD installers) instead of members' one-member zip.
+	archives map[string][]byte
 }
 
 // e2eSearchSource is a searchable, REALLY-downloading source.ModSource: a
@@ -1424,6 +1474,15 @@ type e2eSearchSource struct {
 	// urlGate, when set, holds every GetDownloadURL until it is closed - a
 	// download a scenario keeps in flight while it looks at the page (#587).
 	urlGate <-chan struct{}
+	// recovered, once set, lifts urlErrs: the source serves its files again
+	// (#660's retry of a failed download). Atomic, since a scenario sets it
+	// while the server's jobs may read it.
+	recovered atomic.Bool
+	// bodyGates, by mod id, hold that mod's download half-sent until the
+	// gate is closed (#669): the client has read part of a file whose
+	// whole size it knows, so a determinate download frame is in flight
+	// while the scenario looks at the page. Set before the server serves.
+	bodyGates map[string]chan struct{}
 }
 
 func newE2ESearchSource(t *testing.T, id string) *e2eSearchSource {
@@ -1436,13 +1495,33 @@ func newE2ESearchSource(t *testing.T, id string) *e2eSearchSource {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		member, ok := entry.members[fileID]
+		body, ok := entry.archives[fileID]
 		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			return
+			member, isMember := entry.members[fileID]
+			if !isMember {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			body = e2eZipWith(member, "payload for "+modID+"/"+fileID)
 		}
 		w.Header().Set("Content-Type", "application/zip")
-		_, _ = w.Write(e2eZipWith(member, "payload for "+modID+"/"+fileID))
+		gate, gated := s.bodyGates[modID]
+		if !gated {
+			_, _ = w.Write(body)
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		half := len(body) / 2
+		_, _ = w.Write(body[:half])
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write(body[half:])
 	}))
 	t.Cleanup(s.server.Close)
 	return s
@@ -1528,13 +1607,22 @@ func (s *e2eSearchSource) GetDownloadURL(ctx context.Context, mod *domain.Mod, f
 			return "", ctx.Err()
 		}
 	}
-	if err := s.urlErrs[mod.ID]; err != nil {
+	if err := s.urlErrs[mod.ID]; err != nil && !s.recovered.Load() {
 		return "", err
 	}
 	return s.server.URL + "/" + mod.ID + "/" + fileID, nil
 }
 
-func (s *e2eSearchSource) CheckUpdates(_ context.Context, installed []domain.InstalledMod) ([]domain.Update, error) {
+func (s *e2eSearchSource) CheckUpdates(ctx context.Context, installed []domain.InstalledMod) ([]domain.Update, error) {
+	// #627: a mod whose catalog entry carries the source's classification
+	// is reported with it, as curseforge's check reports every mod it
+	// fetches. Only those: a report also backfills category names, which
+	// the scenarios written before it do not expect.
+	for _, im := range installed {
+		if entry, ok := s.mods[im.ID]; ok && entry.mod.Distributable != nil {
+			source.ReportFetchedMod(ctx, domain.Mod{ID: im.ID, SourceID: s.id, GameID: im.GameID, Distributable: entry.mod.Distributable})
+		}
+	}
 	if s.fileIDUpdates != nil {
 		return s.fileIDCheck(installed), nil
 	}
@@ -1796,7 +1884,7 @@ func startE2EServerWithGatedJobStart(t *testing.T, svc *core.Service) (baseURL s
 	jobs, toggles = newE2EJobStartGate(t), newE2EJobStartGate(t)
 
 	proxy := &httputil.ReverseProxy{
-		Transport: e2eProxyTransport(t),
+		Transport: e2eTransport(t),
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(backendURL)
 			r.Out.Host = backendURL.Host
@@ -2425,10 +2513,20 @@ const (
 // not.
 func newE2EFixtureWithALockedAndAnUnlockedUpdate(t *testing.T) e2eFixture {
 	t.Helper()
+	return newE2EFixtureWithALockedAndAnUnlockedUpdateGated(t, nil)
+}
+
+// newE2EFixtureWithALockedAndAnUnlockedUpdateGated is the fixture above
+// with the source's downloads held until gate is closed (e2eSearchSource's
+// urlGate): a scenario that must watch an update's progress keeps the job
+// in flight until the control showing it has mounted (#664).
+func newE2EFixtureWithALockedAndAnUnlockedUpdateGated(t *testing.T, gate <-chan struct{}) e2eFixture {
+	t.Helper()
 	sandboxE2EEnv(t)
 
 	src := newE2ESearchSource(t, "fake")
 	src.updatable = true
+	src.urlGate = gate
 	src.addMod(e2eSearchSourceMod{
 		mod: domain.Mod{ID: e2eLockedUpdateModID, SourceID: "fake", Name: "Better Boots", Version: "2.0"},
 		files: []domain.DownloadableFile{
@@ -2474,7 +2572,7 @@ func newE2EFixtureWithALockedAndAnUnlockedUpdate(t *testing.T) e2eFixture {
 	} {
 		fileID := seed.id + "-1.0"
 		member := "Mods/" + seed.id + ".pak"
-		require.NoError(t, svc.GetGameCache(game).Store(game.ID, "fake", seed.id, "1.0",
+		require.NoError(t, svc.GetGameCache(game).Store(cache.Key{GameID: game.ID, SourceID: "fake", ModID: seed.id, Version: "1.0"},
 			member, []byte("payload for "+seed.id+"/"+fileID)))
 		require.NoError(t, svc.SaveInstalledMod(t.Context(), &domain.InstalledMod{
 			Mod: domain.Mod{
@@ -2545,7 +2643,7 @@ func startE2EDelayingProxy(t *testing.T, backend string, delay time.Duration, sh
 	require.NoError(t, err)
 
 	proxy := &httputil.ReverseProxy{
-		Transport: e2eProxyTransport(t),
+		Transport: e2eTransport(t),
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(backendURL)
 			r.Out.Host = backendURL.Host

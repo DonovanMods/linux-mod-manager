@@ -114,10 +114,13 @@ func doList(ctx context.Context, cmd *cobra.Command, service *core.Service, game
 	}
 
 	// Always show total count (no longer requires --verbose)
-	external, disabled, offState, manual := 0, 0, 0, 0
+	external, managedElsewhere, disabled, offState, manual := 0, 0, 0, 0, 0
 	for _, m := range mods {
 		if m.External {
 			external++
+		}
+		if m.ManagedElsewhere {
+			managedElsewhere++
 		}
 		if m.ManualOnly {
 			manual++
@@ -133,7 +136,13 @@ func doList(ctx context.Context, cmd *cobra.Command, service *core.Service, game
 	if external > 0 {
 		// #269: said here rather than left to the reader to infer from the
 		// EXTERNAL markers, so the count and its explanation arrive together.
-		fmt.Printf(", %d tracked from Steam", external)
+		if steam := external - managedElsewhere; steam > 0 {
+			fmt.Printf(", %d tracked from Steam", steam)
+		}
+		// #684: the other kind of external mod, named for what it is.
+		if managedElsewhere > 0 {
+			fmt.Printf(", %d managed by another program", managedElsewhere)
+		}
 	}
 	if disabled > 0 {
 		// #397, same reasoning: the count above includes mods that are off,
@@ -203,7 +212,7 @@ func doList(ctx context.Context, cmd *cobra.Command, service *core.Service, game
 		// prints it as a version (the design's approval note).
 		// #428: an item lmm downloaded from the Workshop itself is not
 		// external, and its Version is the same content id.
-		contentID := workshopVersioned(service, &mod.Mod, mod.External)
+		contentID := workshopVersioned(service, &mod.Mod, mod.SourceExternal())
 		version := displayModVersion(contentID, mod.Version, mod.UpdatedAt)
 		var row string
 		if verbose {
@@ -224,6 +233,9 @@ func doList(ctx context.Context, cmd *cobra.Command, service *core.Service, game
 			if mod.External {
 				linkMethod = "-"
 				deployed = "Steam"
+				if mod.ManagedElsewhere {
+					deployed = truncate(domain.SanitizeLine(mod.ManagedByLabel()), 20) // #684
+				}
 			}
 			sourceDisplay := mod.SourceID
 			if mod.SourceID == domain.SourceLocal {
@@ -263,7 +275,12 @@ func doList(ctx context.Context, cmd *cobra.Command, service *core.Service, game
 		}
 		if external > 0 {
 			marker := "-"
-			if mod.External {
+			switch {
+			case mod.ManagedElsewhere:
+				// #684: who manages it, in the column that says lmm
+				// does not.
+				marker = "by " + truncate(domain.SanitizeLine(mod.ManagedByLabel()), 24)
+			case mod.External:
 				marker = "EXTERNAL"
 			}
 			row += "\t" + marker

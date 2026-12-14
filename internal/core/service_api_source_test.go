@@ -12,6 +12,7 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source/custom"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -82,10 +83,7 @@ func TestAPISourceEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	src.(interface{ SetAPIKey(string) }).SetAPIKey("e2e-key")
 
-	cfg := core.ServiceConfig{ConfigDir: t.TempDir(), DataDir: t.TempDir(), CacheDir: t.TempDir()}
-	svc, err := core.NewService(cfg)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	svc := newBareService(t)
 	svc.RegisterSource(src)
 
 	game := &domain.Game{ID: "testgame", Name: "Test Game", ModPath: t.TempDir(), DeployMode: domain.DeployCopy}
@@ -107,7 +105,7 @@ func TestAPISourceEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, result.FilesExtracted)
 	gameCache := svc.GetGameCache(game)
-	assert.True(t, gameCache.Exists(game.ID, mod.SourceID, mod.ID, mod.Version))
+	assert.True(t, gameCache.Exists(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version}))
 
 	installed := []domain.InstalledMod{{Mod: domain.Mod{ID: "77", SourceID: "e2e-api", Version: "1.0.0", GameID: "testgame"}}}
 	updates, err := src.CheckUpdates(ctx, installed)

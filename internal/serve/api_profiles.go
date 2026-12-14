@@ -106,7 +106,7 @@ func (s *Server) handleAPIProfileReorder(w http.ResponseWriter, r *http.Request)
 		s.writeAPIError(w, http.StatusInternalServerError, err)
 		return
 	}
-	s.writeJSON(w, http.StatusOK, &core.ProfileResult{Profile: *profile})
+	s.writeJSON(w, http.StatusOK, core.NewProfileResult(*profile))
 }
 
 // reorderErrorStatus classifies a ResolveReorder failure. An id naming a
@@ -315,12 +315,32 @@ func (s *Server) handleAPIProfileDuplicate(w http.ResponseWriter, r *http.Reques
 // quoted and the profile name itself is safe to interpolate: it came
 // through config's own validation (no separators, no traversal) on the way
 // in, and a profile that failed that validation cannot be read here at all.
+//
+// ?format=lmmc (#621) answers the profile as an lmm collection instead: the
+// `.lmmc` container `lmm profile export -o` writes, as an attachment named
+// "<profile>.lmmc" - what the SPA's Export downloads. A profile's first
+// such export records its collection id in the profile (core.
+// ExportCollection). The default answer is unchanged. Each bundle=<mod>
+// (#623, repeatable: "source:id", a mod id or a name) carries that mod's
+// files in the container as the author's own - `lmm profile export
+// --bundle`, with its limits; GET .../bundle-candidates lists the mods it
+// accepts. A mod from a source, or a name matching no mod, answers 400.
 func (s *Server) handleAPIProfileExport(w http.ResponseWriter, r *http.Request) {
 	sel, ok := s.resolveGameAPISelection(w, r)
 	if !ok {
 		return
 	}
 	name := r.PathValue("name")
+
+	switch format := r.URL.Query().Get("format"); format {
+	case "", "json":
+	case "lmmc":
+		s.writeCollectionExport(w, r, sel.Game.ID, name, r.URL.Query()["bundle"])
+		return
+	default:
+		s.writeAPIError(w, http.StatusBadRequest, fmt.Errorf("unknown export format %q (json, lmmc)", format))
+		return
+	}
 
 	exported, err := s.svc.ExportProfile(r.Context(), sel.Game.ID, name)
 	if err != nil {
@@ -329,6 +349,106 @@ func (s *Server) handleAPIProfileExport(w http.ResponseWriter, r *http.Request) 
 	}
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name+".json"))
 	s.writeJSON(w, http.StatusOK, exported)
+}
+
+// writeCollectionExport answers the profile as a `.lmmc` attachment. It
+// never writes (#621 review S8): a GET is not CSRF-guarded, so a
+// cross-origin page or a prefetcher could otherwise make it record an id,
+// and a GET must not queue behind a running job. A profile whose collection
+// identity is not recorded yet answers 409 naming the POST that records
+// it (handleAPIProfileCollection), which the SPA's Export calls first.
+func (s *Server) writeCollectionExport(w http.ResponseWriter, r *http.Request, gameID, name string, bundle []string) {
+	export, err := s.svc.ExportCollection(r.Context(), gameID, name, core.CollectionExportOptions{NoRecord: true, Bundle: bundle})
+	if errors.Is(err, core.ErrCollectionIdentityUnrecorded) {
+		s.writeAPIError(w, http.StatusConflict, fmt.Errorf("%w: POST /api/v1/profiles/%s/collection records it, then export again", err, name))
+		return
+	}
+	if core.IsBundleRefused(err) {
+		s.writeAPIError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err != nil {
+		s.writeAPIError(w, s.profileErrorStatus(err), err)
+		return
+	}
+	data, err := export.Container()
+	if core.IsBundleRefused(err) {
+		s.writeAPIError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err != nil {
+		s.writeAPIError(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name+core.CollectionContainerExt))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+// handleAPIProfileBundleCandidates answers GET
+// /api/v1/profiles/{name}/bundle-candidates (#623) with the
+// []core.BundleCandidate an export can bundle: the profile's mods imported
+// from a file, and those a collection already bundled (always carried).
+// Read-only.
+func (s *Server) handleAPIProfileBundleCandidates(w http.ResponseWriter, r *http.Request) {
+	sel, ok := s.resolveGameAPISelection(w, r)
+	if !ok {
+		return
+	}
+	candidates, err := s.svc.BundleCandidates(r.Context(), sel.Game.ID, r.PathValue("name"))
+	if err != nil {
+		s.writeAPIError(w, s.profileErrorStatus(err), err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, candidates)
+}
+
+// handleAPIProfileCollection answers POST
+// /api/v1/profiles/{name}/collection (#621): it records the profile's
+// collection identity - minting its collection id on the first call - and
+// answers the domain.CollectionInfo it holds. It is the CSRF-guarded write
+// the SPA's Export makes before its side-effect-free GET of the `.lmmc`.
+//
+// Its optional body names the mods an export will bundle (#623, the GET's
+// bundle= values): the export is then checked as well - the choice and the
+// files' size, without building the container - and a refusal answers 400,
+// so the SPA shows it before the download instead of navigating to it.
+func (s *Server) handleAPIProfileCollection(w http.ResponseWriter, r *http.Request) {
+	var req profileCollectionRequest
+	if err := decodeAPIBody(w, r, &req); err != nil {
+		s.writeAPIError(w, http.StatusBadRequest, err)
+		return
+	}
+	sel, ok := s.resolveGameAPISelection(w, r)
+	if !ok {
+		return
+	}
+	name := r.PathValue("name")
+	info, err := s.svc.RecordCollectionIdentity(r.Context(), sel.Game.ID, name, core.CollectionExportOptions{})
+	if err != nil {
+		s.writeAPIError(w, s.profileErrorStatus(err), err)
+		return
+	}
+	if len(req.Bundle) > 0 {
+		err := s.svc.CheckCollectionExport(r.Context(), sel.Game.ID, name, core.CollectionExportOptions{Bundle: req.Bundle})
+		if core.IsBundleRefused(err) {
+			s.writeAPIError(w, http.StatusBadRequest, err)
+			return
+		}
+		if err != nil {
+			s.writeAPIError(w, s.profileErrorStatus(err), err)
+			return
+		}
+	}
+	s.writeJSON(w, http.StatusOK, info)
+}
+
+// profileCollectionRequest is POST /api/v1/profiles/{name}/collection's
+// optional body (#623): the mods the export about to be downloaded bundles,
+// as its bundle= values ("source:id", a mod id or a name).
+type profileCollectionRequest struct {
+	Bundle []string `json:"bundle,omitzero"`
 }
 
 // profileErrorStatus classifies a profile CRUD failure: a profile that is

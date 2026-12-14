@@ -78,7 +78,11 @@ is and reported ("… was left in place: its content changed after lmm
 deployed it, so lmm treats it as yours"); a purge also stops tracking it.
 A deploy does not write over it either — it says so, and a deploy after
 you delete the file puts the mod's version back. `lmm verify` reports such
-a file as `deployed_modified`, which `--fix` leaves alone.
+a file as `deployed_modified`, which `--fix` leaves alone. Under every
+link method, verify groups the files of one mod replaced or changed outside
+lmm into a single `deployed_modified` row whose `paths` lists each file,
+and `lmm mod restore` puts the mod's own files back after listing them
+(see [Files replaced outside lmm](guide/troubleshooting.md#files-replaced-outside-lmm)).
 
 A file lmm cannot read to compare is kept the same way, and its record is
 kept exactly as it was. A file deployed before checksums were recorded
@@ -147,8 +151,9 @@ under the web UI's **Setup > Updates**). The trigger is the daily
   too, which is only worth having on a machine where lmm rarely runs.
 
 It applies only to an lmm you manage yourself (the release tarball,
-`go install`, `make install`): a package manager's binary, or a development
-build, is never replaced. Every update is verified against the lmm release
+`go install`, or `make install` of a release tag): a package manager's
+binary, or a development build (any other `make install`), is never
+replaced. Every update is verified against the lmm release
 key before it is installed, exactly as `lmm self-update` does; only one runs
 at a time, and a release whose update failed is left alone for a day. A
 release check that fails (offline, GitHub erroring) backs off from an hour,
@@ -186,6 +191,8 @@ Defines moddable games. Each game is keyed by a unique slug (e.g. `skyrim-se`).
 | `hooks`        | object | no       | Scripts to run around install/uninstall (see below)                   |
 | `deploy_mode`  | string | no       | How to handle mod archives: `extract` (default), `copy`, or `compile` |
 | `adapter`      | string | no       | Game adapter: `generic-files` (default), `icarus` or `bepinex` — below |
+| `prefix`       | string | no       | The Wine/Proton prefix the game runs in (supports `~`) — below        |
+| `prefix_user`  | string | no       | The Windows user directory inside the prefix — below                  |
 
 Changing a game's `cache_path` requires purging each profile with deployed
 files first: `lmm purge --game <id> --profile <name>`. Do this with the old
@@ -305,6 +312,14 @@ hooks:
 
 Scripts receive environment variables: `LMM_GAME_ID`, `LMM_GAME_PATH`, `LMM_MOD_PATH`, `LMM_MOD_ID`, `LMM_MOD_NAME`, `LMM_MOD_VERSION`, `LMM_HOOK`. Use `--no-hooks` to disable all hooks at runtime; `--force` to continue when a hook fails.
 
+When an install covers several mods (a mod with its dependencies, or several
+mods picked at once), lmm downloads all of them first and only then starts
+installing. `install.before_all` runs after those downloads, and
+`install.before_each` runs immediately before each mod is installed, after
+every download has finished. If lmm refuses the whole install before writing
+anything (a mod needs a loader the game does not declare), no install hook
+runs at all.
+
 ### Adapter (games.yaml)
 
 The `adapter` option selects the **game adapter**: the in-tree code that
@@ -369,6 +384,38 @@ whether the game's mods have to be compiled into one artifact, and what
   fixes for its own configuration, and each fix silences it. See
   [adapters.md](adapters.md#loader) for the whole rule.
 
+- **`bethesda`**: Bethesda's Creation Engine games — Skyrim Special
+  Edition/Anniversary Edition, Skyrim VR, Fallout 4, Fallout 4 VR,
+  Starfield and Skyrim (2011). `lmm game detect` sets it for those games
+  from Steam. It lays out an archive packed relative to the game folder
+  (one with a `Data/` folder, or SKSE's own archive with its version-named
+  folder) relative to `Data/`, and it carries each game's plugin-order rules
+  for the plugin list to come. A game already in games.yaml is never
+  switched to it: `lmm verify` (an `adapter_suggested` note) and the web
+  UI's game page suggest it, and `lmm game edit <game> --adapter bethesda`
+  sets it. **Switching an existing game does not re-lay out the mods
+  already installed for it**: an adapter's layout applies when a mod is
+  installed, so they keep the layout they were installed with, and only
+  mods installed or updated afterwards get the new one. To lay one out
+  again, uninstall it (from every profile that has it) and install it
+  again. `lmm game edit --adapter`, the `lmm verify` note and the web UI
+  all say so, and the web UI asks before it switches. It recognises which
+  game it is by the game's [`catalog:`](#catalog-gamesyaml) entry, else by
+  the Steam app id games.yaml states, else by the game id detection gives
+  each game (`skyrim-se`, `skyrim-vr`, `fallout4`, `fallout4-vr`,
+  `starfield`, `skyrim`); a game it cannot identify gets a
+  `bethesda_game_unknown` note in `lmm verify`. A
+  script extender's loader and DLLs and an ENB are recognised as game-folder
+  files, but lmm still deploys them into `Data/` like every other file;
+  deploying them to the game folder is a later release (#629).
+- **`cyberpunk2077`**: Cyberpunk 2077 (#620). `lmm game detect` sets it for
+  the game from Steam; a game already in games.yaml gets the same
+  `adapter_suggested` suggestion. It lays out and deploys every mod exactly
+  as the identity does - switching moves nothing and needs no reinstall -
+  and carries the game's archive load order, which lmm writes to
+  `archive/pc/mod/modlist.txt` from the profile's
+  [`load_orders:`](#file-load-orders-load_orders).
+
 The adapters that follow are added in the same tree, so `lmm game list`
 always names what this build actually has:
 
@@ -427,6 +474,103 @@ property of the *game*, which is what an adapter is for. So:
 > configurations should set the adapter and leave `deploy_mode` at its
 > default.
 
+### Prefix (games.yaml)
+
+A Windows game on Linux runs inside a Wine or Proton **prefix**: a
+directory holding a `drive_c`, where the game keeps settings and saves
+outside its install directory. Some games keep files there that lmm will
+write — a Bethesda game's `Plugins.txt`, under
+`drive_c/users/<user>/AppData/Local/<game>`, and Baldur's Gate 3's `.pak`
+mods, which lmm deploys into
+`drive_c/users/<user>/AppData/Local/Larian Studios/Baldur's Gate 3/Mods` —
+so lmm needs to know where the prefix is. Most games never need one, and lmm does nothing with a
+prefix unless the game's adapter needs it.
+
+- **`prefix`** names the prefix: the directory holding `drive_c` (and
+  `system.reg`). `~/` is your home directory, and the path must be
+  absolute. It is an **override**: a Steam game needs none, because lmm
+  finds its prefix by itself (next point), every time it is asked.
+  For a Steam game's compatdata, name its `pfx` folder, not the
+  `compatdata/<appid>` folder above it.
+- **Without `prefix`**, lmm uses Steam's own: for a game with a Steam app
+  id it looks for `<library>/steamapps/compatdata/<appid>/pfx` in **every**
+  Steam library that `libraryfolders.vdf` lists, not only the one the game
+  is installed in (Steam leaves the prefix behind when a game moves to
+  another library). If several libraries have one, lmm uses the most
+  recently used and says which. If none does, the prefix is unresolved —
+  run the game once through Steam, or set `prefix`.
+- An explicit `prefix` always wins, even when it names nothing usable: a
+  typo is reported, never quietly replaced by a different directory.
+- **`prefix_user`** names the Windows user directory under
+  `drive_c/users`. Without it, lmm uses `steamuser` in a prefix Proton or
+  umu made, and otherwise the one directory there besides `Public`. With
+  none, or several, the user is unresolved, and `prefix_user` is the
+  answer.
+- The user directory must be inside the prefix: lmm resolves symlinks,
+  and a `drive_c/users/<user>` that leads out of `drive_c/users` (say, a
+  link to your home directory) is unresolved, never followed, whether
+  `prefix_user` names it or lmm found it.
+
+```yaml
+games:
+  skyrim-se:
+    name: "Skyrim Special Edition"
+    install_path: "~/Games/Heroic/Skyrim Special Edition"
+    mod_path: "~/Games/Heroic/Skyrim Special Edition/Data"
+    prefix: "~/Games/Heroic/Prefixes/default/Skyrim Special Edition"
+    prefix_user: steamuser
+    sources:
+      nexusmods: skyrimspecialedition
+```
+
+`lmm game detect` shows the compatdata prefix it finds for a Steam game
+(`prefix` in its `--json`), but never writes it to `games.yaml`: lmm
+derives it again whenever it is needed, so it follows the game when Steam
+moves it to another library, where a written copy would go stale.
+`lmm game edit <game> --prefix <dir>` and `--prefix-user <name>` set the
+overrides, and `""` clears either. `lmm game show <game>` (and its
+`--json` `prefix_status`, also `GET /api/v1/games/<game>`) prints the
+prefix lmm resolved: the directory, whether `games.yaml` named it or lmm
+found it in Steam's compatdata (and in which library), the user inside
+it, and, when lmm cannot use it, why.
+
+An unresolved prefix is never an error. For a game whose adapter writes
+into the prefix, `lmm verify` reports it as a `prefix_unresolved`
+warning, saying what is missing; for every other game it is reported
+nowhere, because nothing needs it.
+
+### Catalog (games.yaml)
+
+`catalog` says which game in lmm's **game catalog** — the games
+`lmm game detect` knows, each with its own id (`skyrim-se`, `fallout4`,
+`witcher3`, …) — a games.yaml entry is. lmm normally recognises a
+game by itself: from its Steam app id, or from the id detection gave it. A
+copy it cannot recognise, such as a GOG or Epic install added through
+Heroic or Lutris under an id of your own, can say which game it is:
+
+```yaml
+games:
+  my-gog-skyrim:
+    name: Skyrim Special Edition (GOG)
+    install_path: ~/Games/Heroic/Skyrim Special Edition
+    mod_path: ~/Games/Heroic/Skyrim Special Edition/Data
+    catalog: skyrim-se
+    sources:
+      nexusmods: skyrimspecialedition
+```
+
+lmm then treats the entry as that game: the [`bethesda`](#adapter-gamesyaml)
+adapter knows its plugin rules, and lmm suggests the adapter the catalog
+sets the game up with. Set it with `lmm game edit <game> --catalog <id>`
+(or the **Game catalog entry** choice in the web UI's game editor);
+`--catalog ""` clears it. An id the catalog does not have is refused, with
+the list of ids it does have. One written into games.yaml by hand is read
+as written: lmm ignores an unknown id and `lmm verify` reports it as a
+`catalog_unknown` note, so a typo never stops lmm from starting.
+
+The catalog is `internal/source/steam/data/steam-games.yaml` plus your own
+`~/.config/lmm/steam-games.yaml`, if you have one.
+
 ### Deploy Mode (games.yaml)
 
 The `deploy_mode` option controls how downloaded mod archives are handled:
@@ -466,7 +610,8 @@ Profiles are stored under `<config>/games/<game-id>/profiles/<name>.yaml`.
 | `link_method` | string | Optional override (symlink, hardlink, copy). Wins over the game-level `link_method` (`games.yaml`) and the global `default_link_method` (`config.yaml`) for every deploy into this profile; only an explicit CLI `--method` flag beats it ([#81](https://github.com/DonovanMods/linux-mod-manager/issues/81)). **Upgrade note:** profiles saved before v1.14.1 may carry an unintended `link_method: symlink` line (a save bug wrote it into every profile); it now takes effect and will override a per-game `hardlink`/`copy` setup. If `lmm status <game>` shows an unexpected `(per-profile)` method, delete that line from the profile file. |
 | `is_default`  | bool   | Whether this is the game's active profile — the one `lmm profile switch` last made active, whose mods are in the game directory. lmm keeps exactly one profile per game marked, and marks a game's first profile when it creates it; `lmm profile list` warns when a hand edit leaves none or several, or leaves a profile file lmm cannot read, and until that is fixed lmm refuses to deploy or purge that game's files rather than guess which profile is active (`lmm profile switch <name>` then only marks `<name>`, and names the two commands that make the game directory `<name>`'s: `lmm profile apply <name>`, then `lmm purge -p` for each other profile, which removes only what that profile recorded). A game with a single profile file counts it as active, marked or not                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `hooks`       | object | Optional profile-level hook overrides (same structure as game hooks)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `overrides`   | map    | Optional config overrides: path (relative to game install) → file content (INI tweaks, etc.). Applied on switch/deploy.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `overrides`   | map    | Optional config overrides: path (relative to game install) → file content (INI tweaks, etc.). Applied on deploy. An override of a file a deployed mod ships replaces that one file with a copy holding the override (the mod's cached copy is never changed); a switch or apply places or removes those copies too, and `lmm verify` reports them as `deployed_overridden`.                                                                                                                                                                                                                                       |
+| `plugins`     | object | Optional. The plugin load order and its rules for a Bethesda game (the `bethesda` adapter): see [The plugin list](#the-plugin-list-plugins). Absent from every other profile.                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 ### Per-mod keys
 
@@ -480,6 +625,7 @@ Each entry under `mods` is a mod reference:
 | `file_ids`  | list   | Optional. The source's file ids that were installed                                                                                                                                                                                                  |
 | `locked`    | bool   | Optional. `lmm update` refuses this mod while set. Written by `lmm mod lock` / `lmm mod unlock`; omitted when false.                                                                                                                                  |
 | `disabled`  | bool   | Optional. The mod stays in the profile — keeping its load-order position and its pinned version — but is switched off: no deploy, and no converge run re-enables it. Written by `lmm mod disable`; cleared by `lmm mod enable`, by an explicit `lmm install` of the same mod, and by installing a mod that depends on it (which says so first); omitted when false. |
+| `fomod`     | map    | Optional. The choices made in the mod's FOMOD installer, and the installer they answer. Written when a FOMOD mod is installed; see [Recorded FOMOD choices](#recorded-fomod-choices-fomod). Omitted for a mod that is not a FOMOD installer. |
 
 `disabled` is the profile's own record of the off state, not just the database's. **A missing `disabled` key means enabled**, so profile files written by earlier versions of lmm are read exactly as before (see [Upgrading: mods disabled before the marker existed](#upgrading-mods-disabled-before-the-marker-existed) for the one-time step that records some of them). It survives `lmm profile export`/`import`, `lmm profile sync`, `lmm profile switch`, `lmm profile apply` and a rebuilt database; a mod newly added to a profile still defaults to enabled. Setting it by hand is supported, and the next converge run acts on it: `lmm profile apply`, or a switch to the profile, undeploys the mod and clears its enabled flag.
 
@@ -494,6 +640,236 @@ Three things clear the marker, and each is a request for that mod:
 - Installing a mod that **depends** on it. You did not name the dependency, so lmm says so before asking to proceed and again afterwards: the dependency is switched back on in that profile, because the mod you asked for cannot work without it.
 
 Enabling a mod whose files were never downloaded (an imported profile on a fresh machine) needs that download, because lmm never fetches a disabled mod. `lmm list` names such mods under its table ("Listed but not downloaded, switched off") with the exact command that installs each one — `lmm install -g <game> -p <profile> -s <source> --id <mod> --version <version>` — so the CLI installs the same ref, at the same version, into the same profile that the web UI's **Install…** does (`--json` carries the refs as `disabled_not_installed`). The web UI shows them in the library and on the Profile card, each with its own **Install…** that downloads the mod and switches it on.
+
+#### Stated mod type (`mod_type`)
+
+A mod imported from a NexusMods collection can carry the type the collection's curator gave it:
+
+```yaml
+mods:
+  - source_id: nexusmods
+    mod_id: "30379"
+    version: 2.2.6
+    mod_type: dinput     # the whole mod deploys to the game folder
+```
+
+The game's adapter decides where a type deploys: on the `bethesda` adapter, `dinput` (script extenders) and `enb` mean the game's install folder. A type the adapter does not know is refused at deploy, with the reason, rather than deployed where the game never reads it. Absent means the game's default. An older lmm that rewrites the profile drops the key.
+
+#### A collection's entry (`from_collection`)
+
+An entry a collection import brought in is marked as the collection's:
+
+```yaml
+mods:
+  - source_id: nexusmods
+    mod_id: "3863"
+    version: 5.2.0
+    locked: true
+    from_collection: true
+```
+
+A [collection update](guide/profiles.md#updating-a-collection-profile) (`lmm profile sync --collection`) moves a marked entry to the new version's pin, even when it is locked, because that lock is the collection's. Any deliberate change you make to the entry clears the marker - locking or unlocking it (`lmm mod lock`, `lmm mod unlock`), updating it, rolling it back, updating it from a file, re-answering its installer (`lmm mod fomod`), reinstalling it at another version or with other answers, setting it to update automatically (`lmm mod set-update --auto`), or re-linking it (`lmm mod edit`) - and the entry is yours (an update its auto policy makes on its own does not count): an update that changes it lists it as a conflict and keeps your version unless you choose the collection's. The marker is this machine's record: no export or collection document carries it. An older lmm that rewrites the profile drops the key, and the next update then lists those entries as conflicts.
+
+#### A collection's baseline (`collection_baseline`)
+
+A profile imported from a collection also records what the collection last applied beyond its mods: its plugin list, its file load orders, and the sha256 of each config override it wrote.
+
+```yaml
+collection_baseline:
+  plugins:
+    order:
+      - name: SkyUI_SE.esp
+  overrides:
+    Config/Game.ini: 9f2c…
+```
+
+A collection update merges the profile's plugin list and overrides against it, so a change you made is told apart from the collection's own ([Updating a collection profile](guide/profiles.md#updating-a-collection-profile)). lmm writes it; you never need to edit it. Like `from_collection`, it is this machine's record: no export or collection document carries it. A collection with nothing beyond its mods records it empty (`collection_baseline: {}`). If the block is missing (an older lmm rewrote the profile, or it was restored from a snapshot), the next update keeps your plugins and overrides and lists every difference on one the collection also has as a conflict, which keeps your side unless you choose the collection's.
+
+#### Recorded FOMOD choices (`fomod`)
+
+Many mods ship as a FOMOD installer (`fomod/ModuleConfig.xml` in the archive): a set of steps that ask which options to install. lmm runs the installer itself, for every game, and never executes a scripted installer (`fomod/script.cs`) or an OMOD, which it refuses.
+
+What was chosen is recorded on the mod's entry, so a reinstall, a `lmm profile export`/`import`, a duplicate, a `lmm mod copy`, a profile switch and a profile apply all install exactly the same files:
+
+```yaml
+mods:
+  - source_id: nexusmods
+    mod_id: "12604"
+    version: "2.0"
+    fomod:
+      config_sha256: 9f2c…          # the ModuleConfig.xml the choices answer
+      steps:
+        - name: Main Files
+          groups:
+            - name: Texture Resolution
+              choices:
+                - name: 2K
+                  idx: 1
+```
+
+The `steps` list uses the same shape as a NexusMods collection's recorded choices. Names match exactly, case and spaces included. An `index` on a step, group or choice picks one of several items that share a name; lmm writes one only where names repeat.
+
+- **Installing a FOMOD mod with nothing recorded asks first.** The install stops before anything is written, keeps the download, and reports the installer's questions (in `--json`, the error's `details` is the question document). Running the same command again with the answers installs it: a terminal walks the questions, `--fomod-choices <file.json>` or `--fomod-defaults` answer them without one, and the web UI asks in a wizard ([guide](guide/fomod.md)). `lmm mod fomod <mod-id>` asks again later, to change the choices.
+- **Recorded choices replay without asking.** If they no longer fit the installer (an option was renamed or removed, or a group's rule is broken), the install asks again, showing what no longer fits. If the archive lacks a file the recorded choices need, the install is refused: the recorded install cannot be reproduced.
+- **Updates keep the choices.** When the new version's installer still accepts them, the mod updates and the new installer's `config_sha256` is recorded. When it does not, `lmm update` asks, and the update batch and automatic updates skip the mod with "installer choices need re-answering" (or "installer choices needed", for a mod whose new version is the first to be an installer) and leave the installed version in place. When the new version is not an installer at all, the block is removed. `lmm update rollback` restores the previous version's choices with its files.
+- **The profile is the desired state.** Editing `fomod:` by hand, or importing a document that records different choices, makes the next `lmm profile apply` (or a switch to the profile) reinstall the mod with them.
+- **Each set of choices has its own cache entry.** Two profiles that install the same version with different choices get two copies in the cache, side by side (the folder is `<version>@<variant>`). The version shown everywhere is still the source's own.
+- A FOMOD's `fileDependency` conditions are answered for the profile being installed into: a file is present, and active, when an enabled mod of that profile provides it, or the game itself does (it is in the game's mod directory and no profile's deployment put it there). What the installer tested is recorded as `file_states:` (for example `dep.esp: Active`), because it decides which files are installed; another profile with other files gets its own copy.
+- A mod installed before lmm ran FOMOD installers keeps its files exactly as installed (the whole archive), and repairs rebuild it that way. `lmm mod show --json` marks it `fomod_not_run`; reconfiguring it runs its installer.
+
+An older lmm that rewrites the profile drops the `fomod:` block. After a downgrade, reinstalling such a mod asks the questions again.
+
+### The plugin list (`plugins`)
+
+A Bethesda game loads plugin files (`.esm`, `.esp`, `.esl`) in an order of
+their own, from a `Plugins.txt` in its Wine prefix. That is a second order
+beside the profile's `mods`, which decides whose files win: one mod can
+ship several plugins. For a game with the `bethesda` adapter, every deploy
+(and every install, update, rollback, enable, disable, uninstall, switch,
+apply, sync, import and `verify --fix`) works out the plugin order and
+writes it to the game's `Plugins.txt` (Skyrim 2011 also gets
+`loadorder.txt`), in the prefix lmm resolves for the game (see
+[Prefix](#prefix-gamesyaml)).
+
+```yaml
+plugins:
+  order:                     # load order, first loads first
+    - name: Unofficial Skyrim Special Edition Patch.esp
+    - name: SkyUI_SE.esp
+    - name: Optional Thing.esp
+      enabled: false         # listed, but not active
+  rules:                     # optional; the shape of a LOOT userlist
+    groups:
+      - { name: Late Loaders, after: [default] }
+    plugins:
+      - { name: Patch.esp, group: Late Loaders, after: [SkyUI_SE.esp], req: [SkyUI_SE.esp] }
+```
+
+- **The order is what you want, not a copy of the file.** A deploy never
+  writes the order it computes back to the profile; only `lmm plugins move`
+  and `lmm plugins sort` (and the web UI's Plugins tab) record it, when you
+  ask them to, as the order you see (#617). A plugin in `order` that is not
+  deployed is left out of the file but keeps its place, so disabling and
+  re-enabling its mod does not lose it. Names match case-insensitively. A
+  plugin with no `enabled:` is active.
+- **How the order is worked out.** Masters load before other plugins, and
+  every plugin after its own masters; the game's own plugins (`Skyrim.esm`,
+  `Update.esm`, the DLC, the Creation Club plugins its `.ccc` file names)
+  always load first and are never listed. Then the rules: a plugin loads
+  after each plugin its `after` and `req` name, and a group after every
+  group its `after` names (a plugin no rule places is in the group
+  `default`; a group rule that would contradict a master is set aside).
+  Anything left is decided by `order`, then by the order of the mods that
+  ship the plugins, then by name. A newly installed plugin `order` does not
+  list yet goes in active, at the end (after its own masters), as LOOT, MO2
+  and Vortex place one, so a freshly added mod wins its conflicts.
+- **Plugins lmm did not deploy are kept.** A plugin you installed by hand,
+  or one the game's own Creations menu added, keeps its place next to the
+  plugins it was beside and its active state; lmm never deactivates a
+  plugin it did not deploy. A listed plugin that is no longer installed is
+  dropped.
+- **The file is matched as Wine matches it.** An existing `plugins.txt` is
+  written to under its own spelling (and the AppData folder too); a new one
+  is `Plugins.txt`. An existing file keeps its line endings and its comment
+  lines, each where it was (the game's own header stays at the top); a new
+  one uses LF line endings, as the game writes its own, and has no header.
+  Names are written in Windows-1252, as the game reads them.
+- **Hooks see the final list.** A deploy or install writes the list before
+  its `install.after_all` hook runs, and an uninstall or purge before its
+  `uninstall.after_all`, so the hook can read it, or change it, and lmm does
+  not write over the change.
+- **Nothing is written over.** lmm reads the list again just before writing
+  it; if the game (its Creations menu, say) saved it in between, lmm works
+  the order out again from what is there now, and leaves the list alone if
+  it keeps changing. If lmm cannot read the folder the game loads plugins
+  from - a drive that is not mounted - or that folder holds none of the
+  game's own plugins, lmm does not write the list (`plugin_list_unwritable`),
+  rather than drop every plugin from it.
+- **lmm writes only inside the prefix.** It checks the prefix's user folder
+  again just before writing, and it never writes through a link: a folder
+  or a `Plugins.txt` that is a link to somewhere else is refused, and the
+  deploy says so.
+- **What the deploy reports.** The mods are deployed whatever happens to the
+  list. A plugin that needs a master that is not installed or not active, or
+  more active plugins than the game loads (254 full plugins once light ones
+  are active, 4,096 light), is reported as an error, because the game will
+  not start; the list is still written. A rule that contradicts itself (a
+  cycle) is reported with the chain of rules, and the list is left as it
+  was. A plugin whose name has no Windows-1252 spelling is left out, with a
+  warning. When lmm cannot find the game's prefix, the list is not written
+  and the deploy says why (`prefix_unresolved`).
+- **Backup and purge.** Before lmm first replaces a `Plugins.txt`, the file
+  you had is kept (lmm notes that there was none, if so). `lmm purge` puts
+  it back: lmm takes its own plugins out of the current file and puts back
+  the entries only the kept file has, so whatever changed outside lmm since
+  (a plugin added, turned on or off, or moved) stays as it is. When nothing
+  outside lmm changed, the kept file comes back byte for byte; a file lmm
+  created and nothing else uses is removed. If the game has moved to
+  another prefix, the kept list goes back into the one it uses now (an
+  entry whose plugin is not installed there goes back switched off). If
+  lmm cannot find the prefix at all - a Steam library on a drive that is
+  not plugged in - it keeps the copy, says so, and the next purge puts it
+  back.
+- **`lmm verify`** reports the same findings, and `plugin_drift` when one of
+  lmm's own plugins has been moved, deactivated or dropped in `Plugins.txt`
+  since lmm wrote it. Changes to plugins lmm did not deploy are never drift.
+  `lmm verify --fix` (or the next deploy) writes the list again.
+
+An older lmm that rewrites the profile drops the `plugins:` block.
+
+### File load orders (`load_orders`)
+
+For a game whose adapter has a file-based load order - Cyberpunk 2077 on
+`adapter: cyberpunk2077`, whose archives load in the order
+`archive/pc/mod/modlist.txt` gives (#620) - the profile can record that
+order, per load-order id, first loaded first:
+
+```yaml
+load_orders:
+  cyberpunk2077-archive:
+    - '! my fix.archive'
+    - basegame_b.archive
+    - basegame_a.archive
+```
+
+The key is optional, and it is opt-in: without it lmm leaves the game's
+list alone. With it, every deploy writes the list from it: the archives lmm
+deploys, in this order (a name compared case-insensitively; an archive lmm
+deploys that the order does not name goes in straight after the archive it
+sorts next after); and every archive lmm did not deploy, at its place in
+the order the game loads them in now - never reordered among themselves -
+and recorded, when lmm added it, so a purge takes it back out. The
+effective order is never written back here; `lmm load-order move` and the
+reorder window's archive tab record it. An entry whose archive is not
+deployed is kept, so switching its mod off and on again keeps its place.
+
+The file lmm first replaced is kept, and `lmm purge` - or removing the
+order (`lmm load-order reset`) - puts it back, keeping what changed in it
+since, or removes the list lmm created. A mod that ships its own
+`modlist.txt` is never written over. See the guide's [Archive load
+order](guide/load-order.md).
+
+Baldur's Gate 3 on `adapter: baldurs-gate-3` has one too, `baldursgate3`
+(#646): its `.pak` mods, by file name, in the order the game's mod list
+(`PlayerProfiles/Public/modsettings.lsx` in its prefix) loads them, the
+last one winning a conflict. That list also enables the paks, so lmm
+writes it at every deploy whether or not the profile records an order:
+without one, lmm's paks keep the order the list has them in, and a new one
+goes at the end; with one, the paks it names go in its order and the rest
+after them. Only lmm's own entries are written: the game's own entry and
+every entry lmm did not add stay where they are. Removing the order
+(`lmm load-order reset`) keeps the paks listed; `lmm purge` puts back the
+list lmm first replaced. See the guide's [Pak mods and their
+order](guide/bg3-mods.md).
+
+```yaml
+load_orders:
+  baldursgate3:
+    - ImprovedUI.pak
+    - MCM.pak
+```
+
+An older lmm that rewrites the profile drops the `load_orders:` block.
 
 #### Upgrading: mods disabled before the marker existed
 
@@ -522,16 +898,22 @@ It runs once per installation. It does not record a mod switched off afterwards 
 
 ### Portable export format
 
-`lmm profile export <name>` writes a portable YAML format suitable for sharing or backup. The same format is accepted by `lmm profile import <file>`.
+`lmm profile export <name>` writes the profile as an **lmm collection**: a portable YAML document (format version 1) for sharing or backup, on stdout, or with `-o <file>` as a compressed `.lmmc` container (`--plain` writes the YAML to the file). `lmm profile import <file>` accepts either, and the version-0 YAML older versions wrote. The full specification is [docs/collection-format.md](collection-format.md).
 
-Exported YAML includes:
+The document includes:
 
-- **name**, **game_id** – Profile identifier and game.
-- **mods** – List of mod references in load order; each has `source_id`, `mod_id`, optional `version`, optional `file_ids`, optional `locked`, optional `disabled` (see Per-mod keys above). An export made before `disabled` existed is byte-identical to one made now, and imports unchanged.
-- **link_method** – Optional: symlink, hardlink, or copy. Preserved through export/import and honored at deploy time as the profile-level override (profile > game > global; see the Profile files table above).
-- **overrides** – Optional map of relative paths (under game install) to file contents (e.g. INI tweaks). Applied when switching to the profile or deploying.
+- **lmm_collection**, **id**, **version** – The format version, the collection's stable id (minted on a profile's first export) and the author's version number. The id and every metadata flag an export sets are recorded in the profile's `collection:` block and reused by the next export.
+- **name**, **game_id** – The profile name and the author's local game id, so an older lmm still imports the document.
+- **game** – The portable game identity (Steam app id, per-source game ids) an importer matches against its own games.
+- **mods** – Mod references in load order; each has `source_id`, `mod_id`, optional `version`, `file_ids`, `locked`, `disabled`, `category`, `fomod` (see Per-mod keys above), plus a display `name`. An imported `fomod` block installs the mod with those choices.
+- **external** – Items lmm cannot fetch, with a URL and instructions.
+- **plugins** – The profile's plugin list (see [The plugin list](#the-plugin-list-plugins)); a document that has one requires `plugin_order`.
+- **hooks**, **overrides** – The profile's own hooks and config overrides.
+- **title**, **author**, **description**, **install_instructions**, **origin**, **requires** – The author's metadata, the curator's credit when the collection came from someone else, and the features it needs.
 
-Import preserves load order, link method, overrides, lock markers and disabled markers; missing mods can be installed when you switch to or apply the profile. A mod the document marks `disabled` is imported as part of the profile but is not downloaded or deployed.
+The link method and the default flag are never exported. Import preserves load order, overrides, lock markers and disabled markers; missing mods can be installed when you switch to or apply the profile. A mod the document marks `disabled` is imported as part of the profile but is not downloaded or deployed. Any imported document's hooks - a collection's or a version-0 export's - are imported only with `--with-hooks`, and an override that is not a text config file (`.ini`, `.cfg`, `.conf`, `.txt`, `.json`, `.xml`, `.toml`, `.yaml`, `.yml`, `.properties`, `.config`, `.ltx`, `.lsx`, `.cvars`, `.ron`) or that is a loader configuration (`doorstop_config.ini`, `enblocal.ini`) only with `--allow-any-overrides`; both are listed in the import's plan, and its result says what was held back. A version-0 document otherwise imports as before, its `link_method` included.
+
+A profile imported from a collection records the collection's identity in a `collection:` block (id, version, title, author, description, install instructions, origin) and its external items in an `external:` list. Both are optional and absent from every other profile.
 
 ## steam-games.yaml (optional)
 

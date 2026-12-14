@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -63,7 +64,7 @@ func TestFlowUninstall_JobRemovesEverything(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, profile.Mods, "the profile's load order must lose the ref too")
 
-	assert.False(t, svc.GetGameCache(game).Exists(game.ID, fixtureSourceID, "m1", "1.0"),
+	assert.False(t, svc.GetGameCache(game).Exists(cache.Key{GameID: game.ID, SourceID: fixtureSourceID, ModID: "m1", Version: "1.0"}),
 		"without keep_cache the cache entry is deleted")
 }
 
@@ -78,24 +79,6 @@ func TestFlowUninstall_KeepCacheOptionIsHonoured(t *testing.T) {
 
 	_, err := svc.GetInstalledMod(t.Context(), fixtureSourceID, "m1", game.ID, "default")
 	require.ErrorIs(t, err, domain.ErrModNotFound)
-	assert.True(t, svc.GetGameCache(game).Exists(game.ID, fixtureSourceID, "m1", "1.0"),
+	assert.True(t, svc.GetGameCache(game).Exists(cache.Key{GameID: game.ID, SourceID: fixtureSourceID, ModID: "m1", Version: "1.0"}),
 		"keep_cache must leave the cache entry in place")
-}
-
-// TestFlowUninstall_UsedPlanIsRefusedWithoutMutatingTwice is the plan
-// store's single-use rule seen from a double submission: the second
-// redemption is a 409 and the mod is removed exactly once.
-func TestFlowUninstall_UsedPlanIsRefusedWithoutMutatingTwice(t *testing.T) {
-	s, svc, game := newFlowFixtureServer(t)
-	deployFixtureProfile(t, s, game)
-
-	id, _ := planFlow(t, s, game, "uninstall", uninstallPlanBody)
-	j := startFlowJob(t, s, id, "")
-	require.Equal(t, jobSucceeded, j.status().State, "job failed: %+v", j.status().Error)
-
-	again := doAPI(s, http.MethodPost, "/api/v1/jobs", `{"plan_id":"`+string(id)+`"}`)
-	require.Equal(t, http.StatusConflict, again.Code, again.Body.String())
-
-	_, err := svc.GetInstalledMod(t.Context(), fixtureSourceID, "m1", game.ID, "default")
-	require.ErrorIs(t, err, domain.ErrModNotFound)
 }

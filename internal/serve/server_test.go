@@ -117,8 +117,9 @@ func TestServer_ListenAndServe_BindsAndDrainsOnCancel(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServe(ctx) }()
 
+	client := e2eClient(t)
 	require.Eventually(t, func() bool {
-		resp, err := http.Get("http://" + addr + "/api/v1/status")
+		resp, err := client.Get("http://" + addr + "/api/v1/status")
 		if err != nil {
 			return false
 		}

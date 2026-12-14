@@ -9,9 +9,7 @@ package core_test
 // under the flow's scope, as a WarningEvent with Phase DownloadWarning.
 
 import (
-	"archive/zip"
 	"context"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -20,6 +18,7 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source/custom"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -80,7 +79,7 @@ func TestDownloadWarning_ReachesTheDeployFlow(t *testing.T) {
 	_, err = fixture.svc.ApplyInstall(ctx, fixture.game, plan, core.InstallOptions{}, nil)
 	require.NoError(t, err)
 	gameCache := fixture.svc.GetGameCache(fixture.game)
-	require.NoError(t, gameCache.Delete(fixture.game.ID, fixture.mod.SourceID, fixture.mod.ID, fixture.mod.Version))
+	require.NoError(t, gameCache.Delete(cache.Key{GameID: fixture.game.ID, SourceID: fixture.mod.SourceID, ModID: fixture.mod.ID, Version: fixture.mod.Version}))
 
 	sink, events := core.RecordEvents()
 	_, err = fixture.svc.DeployProfile(ctx, fixture.game, "default", core.DeployOptions{}, sink)
@@ -107,7 +106,7 @@ func TestDownloadWarning_ReachesTheSinkFromADirectorySource(t *testing.T) {
 	require.NoError(t, svc.SaveGame(context.Background(), game))
 
 	modsDir := t.TempDir()
-	writeZip(t, filepath.Join(modsDir, "Jotunn.zip"), map[string]string{"Jotunn/Jotunn.dll": "assembly"})
+	createImportTestZip(t, filepath.Join(modsDir, "Jotunn.zip"), map[string]string{"Jotunn/Jotunn.dll": "assembly"})
 	src, err := custom.New(custom.SourceDefinition{
 		ID: "my-mods", Name: "My Mods", Type: custom.TypeDirectory,
 		Directory: &custom.DirectoryConfig{Path: modsDir},
@@ -144,7 +143,7 @@ func TestDownloadWarning_ReachesAVerifyFixRedownload(t *testing.T) {
 	_, err = fixture.svc.ApplyInstall(ctx, fixture.game, plan, core.InstallOptions{}, nil)
 	require.NoError(t, err)
 	gameCache := fixture.svc.GetGameCache(fixture.game)
-	require.NoError(t, gameCache.Delete(fixture.game.ID, fixture.mod.SourceID, fixture.mod.ID, fixture.mod.Version))
+	require.NoError(t, gameCache.Delete(cache.Key{GameID: fixture.game.ID, SourceID: fixture.mod.SourceID, ModID: fixture.mod.ID, Version: fixture.mod.Version}))
 
 	var details []string
 	_, err = fixture.svc.VerifyReport(ctx, fixture.game, "default", core.VerifyOptions{Fix: true, Force: true}, func(e core.Event) {
@@ -198,20 +197,4 @@ func TestDownloadWarning_AVerifyFixChecksumRepairSaysItUnderItsRow(t *testing.T)
 	assert.Equal(t, notice, got[0].Message)
 	assert.Equal(t, core.OpVerify, got[0].Op)
 	assert.Equal(t, fixture.mod.Name, got[0].ModName)
-}
-
-// writeZip writes a zip of members at path.
-func writeZip(t *testing.T, path string, members map[string]string) {
-	t.Helper()
-	f, err := os.Create(path)
-	require.NoError(t, err)
-	zw := zip.NewWriter(f)
-	for name, body := range members {
-		w, err := zw.Create(name)
-		require.NoError(t, err)
-		_, err = w.Write([]byte(body))
-		require.NoError(t, err)
-	}
-	require.NoError(t, zw.Close())
-	require.NoError(t, f.Close())
 }

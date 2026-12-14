@@ -53,6 +53,13 @@ type jobSummary struct {
 	StartedAt time.Time `json:"started_at"`
 	EndedAt   time.Time `json:"ended_at,omitzero"`
 
+	// Game, Profile and Collection are jobStatus's unchanged (#655): where
+	// the job's plan was made, and the collection a profile_import imports.
+	// Each is omitted when empty.
+	Game       string `json:"game,omitempty"`
+	Profile    string `json:"profile,omitempty"`
+	Collection string `json:"collection,omitempty"`
+
 	// Tally is jobStatus's Tally unchanged: a finished batch job's outcome
 	// count (jobtally.go), nil for every other job.
 	Tally *jobTally `json:"tally,omitempty"`
@@ -88,6 +95,9 @@ func summarizeJobStatus(status jobStatus) jobSummary {
 		ID:            status.ID,
 		Kind:          status.Kind,
 		Origin:        status.Origin,
+		Game:          status.Game,
+		Profile:       status.Profile,
+		Collection:    status.Collection,
 		State:         status.State,
 		StartedAt:     status.StartedAt,
 		EndedAt:       status.EndedAt,
@@ -237,7 +247,10 @@ type jobProgressFrame struct {
 	Op   string `json:"op,omitempty"`
 
 	// Phase is core.FlowEvent.FlowPhase().String() - empty for the one
-	// event type that carries no phase (UpdateCheckEvent).
+	// event type that carries no phase (UpdateCheckEvent). A verify
+	// progress tick, which is no FlowEvent, carries its pass as
+	// "verify_" + core.VerifyPhase ("verify_deployed", #677): the prefix
+	// keeps it apart from every flow phase.
 	Phase string `json:"phase,omitempty"`
 
 	// Detail is the event's human-readable line: a step/mod/hook event's
@@ -258,6 +271,14 @@ type jobProgressFrame struct {
 	Percent    float64 `json:"percent,omitzero"`
 	Downloaded int64   `json:"downloaded,omitzero"`
 	TotalBytes int64   `json:"total_bytes,omitzero"`
+
+	// FileIndex and FileTotal are core.FilePosition (#664): which of one
+	// mod's files a download tick or an extracting step is about, where
+	// the flow acquires several one after another - an update's do. Both
+	// are 0 where the event names none. Index/Total stay the mod's place
+	// in its batch.
+	FileIndex int `json:"file_index,omitzero"`
+	FileTotal int `json:"file_total,omitzero"`
 }
 
 // summarizeJobEvent projects one core event onto its progress frame.
@@ -277,8 +298,13 @@ func summarizeJobEvent(id jobID, kind string, e core.Event) jobProgressFrame {
 		frame.Phase = flow.FlowPhase().String()
 	}
 	switch ev := e.(type) {
+	case core.VerifyEvent:
+		if ev.Kind == core.VerifyEvProgress && ev.Phase != "" {
+			frame.Phase = verifyFramePhase(ev.Phase)
+		}
 	case core.StepEvent:
 		frame.Detail = ev.Detail
+		frame.FileIndex, frame.FileTotal = ev.FileIndex, ev.FileTotal
 	case core.ModEvent:
 		frame.Detail = ev.Detail
 	case core.HookEvent:
@@ -289,9 +315,14 @@ func summarizeJobEvent(id jobID, kind string, e core.Event) jobProgressFrame {
 		frame.Percent = ev.Percent
 		frame.Downloaded = ev.Downloaded
 		frame.TotalBytes = ev.TotalBytes
+		frame.FileIndex, frame.FileTotal = ev.FileIndex, ev.FileTotal
 	}
 	return frame
 }
+
+// verifyFramePhase is a verify pass's name on a job progress frame (#677):
+// the tray's row for a verify --fix job says which pass it is in.
+func verifyFramePhase(phase core.VerifyPhase) string { return "verify_" + string(phase) }
 
 // activityByteDeltaThreshold is the byte-delta gate's own "whole percent
 // changed": how many additional bytes a download whose total size is

@@ -77,6 +77,12 @@ type Options struct {
 	// or restarts anything. Only consulted alongside a ReleaseChecker.
 	AutoUpdater AutoUpdater
 
+	// ServiceStatus reports lmm-serve.service and the lmm binary each unit
+	// runs, for GET /api/v1/service (#649): *core.UserUnits in production.
+	// nil (every test that does not set one) answers 204, which keeps this
+	// package's tests off the real user manager.
+	ServiceStatus ServiceStatuser
+
 	// Notices receives the lines a person running the server should read
 	// - the release check's one-time first-run notice - beside the
 	// "listening on" line; nil discards them.
@@ -122,6 +128,10 @@ type Server struct {
 	// the job in flight per game/profile, the re-links made and the ones
 	// that failed. Process-lifetime, like jobs.
 	autoRelinks autoRelinker
+	// manualOnlyCleared is the manual-only mods the server's update checks
+	// cleared (#627, manual_only_cleared.go), said on every report until
+	// the user's explicit check. Process-lifetime, like jobs.
+	manualOnlyCleared manualOnlyNotices
 
 	// uploads indexes the archives a browser has streamed into the
 	// service's staging directory, awaiting an import (uploads.go). Like
@@ -134,6 +144,11 @@ type Server struct {
 	// the maxUploadBytes constant read directly, so a test can shrink it
 	// without shrinking the production default (see Options.MaxUploadBytes).
 	maxUploadBytes int64
+	// maxProfileDocumentBytes is the smaller cap a profile document upload
+	// (.lmmc, .yaml, .yml, .json) is held to at upload time (#630): the
+	// largest document an import reads, core.MaxCollectionFileBytes. A
+	// field for maxUploadBytes' reason - a test shrinks it.
+	maxProfileDocumentBytes int64
 
 	// heartbeat is the clock seam every SSE stream's comment heartbeat
 	// runs on (see sse.go). Production is realHeartbeatTicker; an internal
@@ -168,6 +183,11 @@ type Server struct {
 	// autoUpdater is Options.AutoUpdater (api_release.go); nil when the
 	// server never updates lmm.
 	autoUpdater AutoUpdater
+	// serviceStatus is Options.ServiceStatus (api_service.go); nil when
+	// the server does not report its systemd service.
+	serviceStatus ServiceStatuser
+	// serviceCache shares GET /api/v1/service's reads between requests.
+	serviceCache serviceStatusCache
 	// notices is Options.Notices, never nil.
 	notices io.Writer
 	// installedCheckEvery is how often Serve looks for a newer binary
@@ -205,24 +225,26 @@ func New(ctx context.Context, svc *core.Service, log *slog.Logger, opts Options)
 
 	allowedHosts, wildcardPort := allowedHostsFor(opts.Addr)
 	s := &Server{
-		svc:            svc,
-		log:            log,
-		mux:            http.NewServeMux(),
-		allowedHosts:   allowedHosts,
-		wildcardPort:   wildcardPort,
-		shutdownGrace:  grace,
-		csrf:           newCSRFGuard(),
-		plans:          newPlanStore(defaultPlanTTL, defaultPlanStoreCap, time.Now),
-		uploads:        newUploadStore(defaultUploadTTL, defaultUploadStoreCap, time.Now),
-		maxUploadBytes: maxUpload,
-		jobs:           newJobRegistry(ctx, log, defaultJobRingSize, defaultJobRetention),
-		heartbeat:      realHeartbeatTicker,
-		gameRows:       svc.ListGameEntries,
-		draining:       make(chan struct{}),
-		version:        opts.Version,
-		releases:       opts.ReleaseChecker,
-		autoUpdater:    opts.AutoUpdater,
-		notices:        opts.Notices,
+		svc:                     svc,
+		log:                     log,
+		mux:                     http.NewServeMux(),
+		allowedHosts:            allowedHosts,
+		wildcardPort:            wildcardPort,
+		shutdownGrace:           grace,
+		csrf:                    newCSRFGuard(),
+		plans:                   newPlanStore(defaultPlanTTL, defaultPlanStoreCap, time.Now),
+		uploads:                 newUploadStore(defaultUploadTTL, defaultUploadStoreCap, time.Now),
+		maxUploadBytes:          maxUpload,
+		maxProfileDocumentBytes: core.MaxCollectionFileBytes,
+		jobs:                    newJobRegistry(ctx, log, defaultJobRingSize, defaultJobRetention),
+		heartbeat:               realHeartbeatTicker,
+		gameRows:                svc.ListGameEntries,
+		draining:                make(chan struct{}),
+		version:                 opts.Version,
+		releases:                opts.ReleaseChecker,
+		autoUpdater:             opts.AutoUpdater,
+		serviceStatus:           opts.ServiceStatus,
+		notices:                 opts.Notices,
 
 		installedCheckEvery: installedCheckEvery,
 	}

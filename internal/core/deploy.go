@@ -13,6 +13,7 @@ import (
 	"sort"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/config"
 )
 
@@ -87,6 +88,11 @@ const (
 	// so, and the deploy emits DeployOffStillDeployed for it (fix round 2,
 	// R9). Only a profile-wide plan without --purge or --all has one.
 	DeployModOff
+	// DeployModManagedElsewhere: a mod the user handed to another program
+	// (#684, domain.InstalledMod.ManagedElsewhere) - external like
+	// DeployModExternal, so it links nothing, but named for what it is:
+	// the event's Detail is the program's label, not a Steam directory.
+	DeployModManagedElsewhere
 )
 
 // deployModClassNames maps each DeployModClass to its wire name. Keep in
@@ -97,6 +103,8 @@ var deployModClassNames = [...]string{
 	DeployModRaw:        "raw",
 	DeployModExternal:   "external",
 	DeployModOff:        "off",
+	// #684
+	DeployModManagedElsewhere: "managed_elsewhere",
 }
 
 // offStillDeployedReason is why a profile-wide deploy leaves a mod the
@@ -183,6 +191,12 @@ type DeployResult struct {
 	Skipped  []InstalledRef `json:"skipped,omitempty"`
 	Warnings []string       `json:"warnings,omitempty"`
 	Notes    []string       `json:"notes,omitempty"`
+	// ReplacedFiles is each mod whose files the flow kept because they were
+	// replaced or changed outside lmm (#683): the game still has them, not
+	// the mod's own, until they are restored (PlanRestoreReplaced). Its
+	// Warnings carry the same, one line per mod. Additive; absent when
+	// there are none.
+	ReplacedFiles []ReplacedFiles `json:"replaced_files,omitempty"`
 
 	// MergedArtifact/MergedMods/RawFallbacks mirror the DeployMergeSynced
 	// event for callers with no event sink (#255 - a caller may pass
@@ -195,6 +209,15 @@ type DeployResult struct {
 	MergedArtifact string `json:"merged_artifact,omitempty"`
 	MergedMods     int    `json:"merged_mods"`
 	RawFallbacks   int    `json:"raw_fallbacks"`
+
+	// Plugins is what the deploy did to the game's plugin list (#616): nil
+	// on a game whose adapter manages none. Its findings are also
+	// Warnings, so a reader of Warnings alone misses nothing.
+	Plugins *PluginListResult `json:"plugins,omitempty"`
+	// LoadOrders is what the deploy did to the game's file load-order
+	// lists (#620: Cyberpunk 2077's modlist.txt); absent for a game with
+	// none, and for one whose profile orders nothing.
+	LoadOrders []FileLoadOrderResult `json:"load_orders,omitempty"`
 }
 
 // DeployPlan is PlanDeploy's side-effect-free description of what a deploy
@@ -231,6 +254,26 @@ type DeployPlan struct {
 	// merge source nor a raw fallback.
 	Merged *MergePlan `json:"merged,omitempty"`
 
+	// Overrides is every game file the deploy's override pass changes
+	// (#631): the profile's overrides on files no mod ships placed or
+	// updated, and a game file an override the profile no longer sets
+	// put back. A mod's own overridden file (#630) is not listed: the
+	// mod's redeploy places it. Additive; absent when there are none, and
+	// whenever no mod is selected (the deploy then writes no override).
+	Overrides []OverrideChange `json:"overrides,omitempty"`
+
+	// Unresolved is the profile's collection items left to do (#660): the
+	// deploy may run, and warns that the game may not behave as the
+	// curator intended. Absent for a profile with none.
+	Unresolved *CollectionIncomplete `json:"unresolved,omitempty"`
+
+	// ReplacedFiles is each mod the deploy touches whose deployed files were
+	// replaced or changed outside lmm (#683): the deploy keeps them, so
+	// the game will not get the mod's own files there until they are
+	// restored (PlanRestoreReplaced). Every path is listed; Note says it
+	// in a sentence. Additive; absent when there are none.
+	ReplacedFiles []ReplacedFiles `json:"replaced_files,omitempty"`
+
 	// NoChanges reports that this deploy has nothing to act on at all: no
 	// mod selected and no purge pass. It is NOT a claim that the deploy
 	// would write no bytes - a selected mod always redeploys its files,
@@ -255,7 +298,8 @@ type DeployPlanMod struct {
 	Class DeployModClass `json:"class"`
 
 	// Link lists the game-dir-relative paths the deploy would link/copy
-	// for this mod, in cache listing order - deployableFiles' result, which
+	// for this mod - a file under the game root (#629) spelled
+	// "<game root>/..." (domain.DeployPath's String) - in cache listing order - deployableFiles' result, which
 	// is precisely what Installer.Install deploys. On a DeployCompile game
 	// a DeployModMerged entry's own Link is empty (#197 - it deploys zero
 	// files of its own): its content reaches the game dir only via the
@@ -283,10 +327,16 @@ type DeployPlanMod struct {
 	Redownload bool `json:"redownload,omitzero"`
 
 	// Skipped, when set, is why this mod would not deploy its files: "mod
-	// not found", or a disabled single-mod selection. A selection problem
+	// not found", a disabled single-mod selection, or ReasonArchiveTree
+	// (#644: its cache entry is gone, and no download rebuilds it). A selection problem
 	// the pre-lift flow reported only AFTER its --purge pass is plan DATA
 	// here, never a PlanDeploy error - see PlanDeploy's doc comment.
 	Skipped string `json:"skipped,omitempty"`
+
+	// ManagedBy is the program a DeployModManagedElsewhere mod is managed
+	// by (#684, domain.InstalledMod.ManagedByLabel), for a renderer to
+	// name. omitempty.
+	ManagedBy string `json:"managed_by,omitempty"`
 }
 
 // MergePlan is the DeployCompile merge readout in plan form (#255): the
@@ -336,10 +386,12 @@ func (s *Service) planDeploy(ctx context.Context, game *domain.Game, profileName
 	if err != nil {
 		return nil, fmt.Errorf("getting installed mods: %w", err)
 	}
-	if err := s.refuseModPathMoved(ctx, game.ID); err != nil {
+	// #451 F3 and #636: a moved mod_path, or a prefix the game deploys
+	// into that does not resolve.
+	if err := s.refuseUndeployable(ctx, game.ID); err != nil {
 		return nil, err
 	}
-	snapshot, err := s.snapshotOf(game.ID, installedMods)
+	snapshot, err := s.snapshotOf(ctx, game.ID, installedMods)
 	if err != nil {
 		return nil, err
 	}
@@ -356,6 +408,11 @@ func (s *Service) planDeploy(ctx context.Context, game *domain.Game, profileName
 	profileRefs := map[string]domain.ModReference{}
 	if profile, perr := config.LoadProfile(s.configDir, game.ID, profileName); perr == nil {
 		profileRefs = firstRefs(profile.Mods)
+		installedKeys := make(map[string]bool, len(installedMods))
+		for _, m := range installedMods {
+			installedKeys[domain.ModKey(m.SourceID, m.ID)] = true
+		}
+		plan.Unresolved = incompleteOf(collectionTodos(profile, installedKeys))
 	}
 	// stampLock marks ref locked when the profile says so. Version is
 	// deliberately left as the installed row's: it is what this deploy will
@@ -376,18 +433,30 @@ func (s *Service) planDeploy(ctx context.Context, game *domain.Game, profileName
 		profile, _ := config.LoadProfile(s.configDir, game.ID, profileName)
 		mods, _ := partitionExternal(orderByProfile(profile, installedMods))
 		purgeMods = len(mods)
-		seen := make(map[string]bool)
+		seen := make(map[domain.DeployPath]bool)
 		installer := s.getInstaller(game)
+		// Read once for every mod the pass splits (#683 review).
+		others, err := installer.otherGamesFor(ctx, game)
+		if err != nil {
+			return nil, err
+		}
 		for i := range mods {
+			var fresh []domain.DeployPath
 			for _, f := range s.deployedPathsFor(ctx, installer, game, profileName, &mods[i]) {
-				if seen[f] {
-					continue
+				if !seen[f] {
+					seen[f] = true
+					fresh = append(fresh, f)
 				}
-				seen[f] = true
-				if !isDeployedNow(game, f) {
-					continue
-				}
-				plan.Purge = append(plan.Purge, f)
+			}
+			// #683: what the pass keeps - replaced outside lmm, another
+			// game's - is not counted as removed (Replaced names the
+			// former).
+			remove, _, err := s.removalSplit(ctx, installer, game, profileName, &mods[i], fresh, others)
+			if err != nil {
+				return nil, err
+			}
+			for _, f := range remove {
+				plan.Purge = append(plan.Purge, f.String())
 			}
 		}
 	}
@@ -466,11 +535,20 @@ func (s *Service) planDeploy(ctx context.Context, game *domain.Game, profileName
 		// there is no cache entry to find, and "missing cache" must never
 		// read as "re-download this" for a mod lmm never downloaded.
 		if mod.External {
-			entry.Class = DeployModExternal
+			entry.Class = externalDeployClass(mod)
+			if mod.ManagedElsewhere {
+				entry.ManagedBy = mod.ManagedByLabel()
+			}
 			plan.Mods = append(plan.Mods, entry)
 			continue
 		}
-		if !gameCache.Exists(game.ID, mod.SourceID, mod.ID, mod.Version) {
+		if !gameCache.Exists(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}) {
+			if isArchiveVariant(mod.Variant) {
+				// #644: no download rebuilds an imported archive's tree.
+				entry.Skipped = ReasonArchiveTree
+				plan.Mods = append(plan.Mods, entry)
+				continue
+			}
 			// The deploy loop heals this by re-downloading from source and
 			// then deploying it - this mod WOULD deploy, so it is not a
 			// Skipped entry (Important #2). What it would then link is not
@@ -484,7 +562,7 @@ func (s *Service) planDeploy(ctx context.Context, game *domain.Game, profileName
 		// success path (its full removal-direction union IS this raw
 		// listing) without listing the same entry a second time (Task 24
 		// review, Minor #5).
-		files, err := gameCache.ListFiles(game.ID, mod.SourceID, mod.ID, mod.Version)
+		files, err := gameCache.ListFiles(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant})
 		if err != nil {
 			// A readout, never a reason to fail a plan: the deploy itself
 			// would surface this as that mod's own skip reason.
@@ -493,21 +571,27 @@ func (s *Service) planDeploy(ctx context.Context, game *domain.Game, profileName
 			plan.Mods = append(plan.Mods, entry)
 			continue
 		}
-		link, err := deployableFilesFromListing(gameCache, planAdapter, game, mod.SourceID, mod.ID, mod.Version, files)
+		link, err := deployableFilesFromListing(gameCache, planAdapter, game, modCacheKey(game.ID, mod.Mod), mod.ModType, files)
 		if err != nil {
 			s.logger().Warn("resolving deployable files failed while planning a deploy",
 				"game_id", game.ID, "profile", profileName, "mod", domain.ModKey(mod.SourceID, mod.ID), "err", err)
 			plan.Mods = append(plan.Mods, entry)
 			continue
 		}
-		entry.Link = link
-		linked := make(map[string]bool, len(link))
-		for _, f := range link {
-			linked[f] = true
+		// #636: the plan refuses what its Apply would - a file the adapter
+		// places in a prefix that does not resolve.
+		if err := refusePrefixItems(game, link); err != nil {
+			return nil, s.prefixUnresolved(game)
 		}
-		for _, f := range files {
-			if !linked[f] {
-				entry.Remove = append(entry.Remove, f)
+		linked := make(map[domain.DeployPath]bool, len(link))
+		entry.Link = make([]string, 0, len(link))
+		for _, f := range link {
+			linked[f.path] = true
+			entry.Link = append(entry.Link, f.path.String())
+		}
+		for _, f := range deployItems(planAdapter, game, mod.ModType, files) {
+			if !linked[f.path] {
+				entry.Remove = append(entry.Remove, f.path.String())
 			}
 		}
 		plan.Mods = append(plan.Mods, entry)
@@ -515,7 +599,22 @@ func (s *Service) planDeploy(ctx context.Context, game *domain.Game, profileName
 
 	plan.Hooks = planDeployHooks(s.resolvedHooksForPlan(ctx, game, profileName), opts, purgeMods, len(modsToDeploy))
 	plan.Merged = s.planMerge(game, plan.Mods)
+	if len(plan.Mods) > 0 {
+		plan.Overrides = s.planDeployOverrides(ctx, game, profileName)
+	}
 	plan.NoChanges = len(plan.Mods) == 0 && len(plan.Purge) == 0
+	if !plan.NoChanges {
+		touched := make([]domain.InstalledMod, 0, len(modsToDeploy))
+		for _, m := range modsToDeploy {
+			touched = append(touched, *m)
+		}
+		if opts.Purge {
+			touched = installedMods
+		}
+		if plan.ReplacedFiles, err = s.replacedFilesOf(ctx, game, profileName, touched, func(r ReplacedFiles) string { return r.planNote("") }, true); err != nil {
+			return nil, err
+		}
+	}
 	return plan, nil
 }
 
@@ -526,7 +625,7 @@ func (s *Service) planDeploy(ctx context.Context, game *domain.Game, profileName
 // not change which paths are named). Best-effort - a listing failure is
 // logged and reported as "nothing known", never an error that fails the
 // plan.
-func (s *Service) deployedPathsFor(ctx context.Context, installer *Installer, game *domain.Game, profileName string, mod *domain.InstalledMod) []string {
+func (s *Service) deployedPathsFor(ctx context.Context, installer *Installer, game *domain.Game, profileName string, mod *domain.InstalledMod) []domain.DeployPath {
 	// #269: an external mod has no lmm-deployed files at all - nothing to
 	// list, nothing to remove. Answering "nothing known" here is what keeps
 	// it out of every purge preview and every removal set.
@@ -539,7 +638,7 @@ func (s *Service) deployedPathsFor(ctx context.Context, installer *Installer, ga
 			"game_id", game.ID, "mod", domain.ModKey(mod.SourceID, mod.ID), "err", err)
 		return nil
 	}
-	return files
+	return pathsOf(files)
 }
 
 // resolvedHooksForPlan is resolvedHooks for a read-only caller: hook
@@ -738,6 +837,9 @@ func (s *Service) deployProfile(ctx context.Context, game *domain.Game, profileN
 	}
 
 	var enabledBeforePurge map[string]bool
+	// purgedAny: the purge pass removed at least one mod, so the deploy
+	// resyncs even when it then has nothing to deploy.
+	purgedAny := false
 	if opts.Purge {
 		mods, err := s.GetInstalledMods(ctx, game.ID, profileName)
 		if err != nil {
@@ -763,6 +865,7 @@ func (s *Service) deployProfile(ctx context.Context, game *domain.Game, profileN
 		if err := s.purgeForDeploy(ctx, game, profileName, mods, opts, hooks, runner, result, emit); err != nil {
 			return result, fmt.Errorf("purging mods: %w", err)
 		}
+		purgedAny = len(mods) > 0
 	}
 
 	var linkMethod domain.LinkMethod
@@ -848,8 +951,8 @@ func (s *Service) deployProfile(ctx context.Context, game *domain.Game, profileN
 		emit(ModEvent{
 			Scope:  Scope{Op: OpDeploy, ModName: mod.Name, Mod: &domain.ModReference{SourceID: mod.SourceID, ModID: mod.ID}},
 			Phase:  DeployExternalSkipped,
-			Detail: mod.ExternalPath,
-			Class:  DeployModExternal,
+			Detail: externalDeployDetail(mod),
+			Class:  externalDeployClass(mod),
 		})
 	}
 
@@ -865,6 +968,12 @@ func (s *Service) deployProfile(ctx context.Context, game *domain.Game, profileN
 	}
 
 	if len(modsToDeploy) == 0 {
+		// A purge pass that removed mods changed what is deployed even
+		// with nothing to deploy after it: the merged artifact and the
+		// plugin list follow it (#616 re-review 2).
+		if purgedAny {
+			s.resyncAfterDeploy(ctx, game, profileName, result, emit)
+		}
 		// #546: a deploy of nothing still says what the launch needs - the
 		// -mod the last deploy advised, now to be removed.
 		s.adviseLaunch(ctx, game, profileName, result, emit)
@@ -916,7 +1025,7 @@ func (s *Service) deployProfile(ctx context.Context, game *domain.Game, profileN
 			continue
 		}
 
-		if !s.GetGameCache(game).Exists(game.ID, mod.SourceID, mod.ID, mod.Version) {
+		if !s.GetGameCache(game).Exists(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}) {
 			if skipped := s.redeployFromSource(ctx, game, mod, scope, emit, result); skipped {
 				continue
 			}
@@ -963,6 +1072,10 @@ func (s *Service) deployProfile(ctx context.Context, game *domain.Game, profileN
 		return result, err
 	}
 
+	// #616: the game's plugin list is written before install.after_all, so
+	// the hook sees the final Plugins.txt; syncMergedPak below reports it.
+	ctx = s.syncPluginListBeforeHooks(ctx, game, profileName)
+
 	hookCtx.ModID, hookCtx.ModName, hookCtx.ModVersion = "", "", ""
 	if err := runHook(ctx, opts.SkipHooks, runner, &hookCtx, "install.after_all", hooks.GetInstallAfterAll()); err != nil {
 		msg := fmt.Sprintf("install.after_all hook failed: %v", err)
@@ -970,9 +1083,24 @@ func (s *Service) deployProfile(ctx context.Context, game *domain.Game, profileN
 		deferredWarnings = append(deferredWarnings, WarningEvent{Scope: Scope{Op: OpDeploy}, Phase: DeployWarning, Message: msg})
 	}
 
-	if profile, err := config.LoadProfile(s.configDir, game.ID, profileName); err == nil && len(profile.Overrides) > 0 {
-		if err := applyProfileOverrides(game, profile, s.originalsStoreFor(game.ID)); err != nil {
-			msg := fmt.Sprintf("applying profile overrides: %v", err)
+	if profile, err := config.LoadProfile(s.configDir, game.ID, profileName); err == nil {
+		var skipped []string
+		if len(profile.Overrides) > 0 {
+			skipped, err = s.applyOverrides(ctx, game, profileName, profile)
+			if err != nil {
+				skipped = append(skipped, err.Error())
+			}
+		}
+		// #621: each override stands on its own, so each one refused or
+		// skipped is its own warning, and the rest were written.
+		for _, w := range skipped {
+			msg := fmt.Sprintf("applying profile overrides: %s", w)
+			result.Warnings = append(result.Warnings, msg)
+			emit(WarningEvent{Scope: Scope{Op: OpDeploy}, Phase: DeployWarning, Message: msg})
+		}
+		// #631: and a game file an override the profile no longer sets
+		// replaced goes back, while it is still lmm's write.
+		for _, msg := range s.restoreDroppedOverrides(ctx, game, profileName, profile) {
 			result.Warnings = append(result.Warnings, msg)
 			emit(WarningEvent{Scope: Scope{Op: OpDeploy}, Phase: DeployWarning, Message: msg})
 		}
@@ -988,20 +1116,7 @@ func (s *Service) deployProfile(ctx context.Context, game *domain.Game, profileN
 		emit(WarningEvent{Scope: Scope{Op: OpDeploy}, Phase: DeployWarning, Message: msg})
 	}
 
-	if syncWarnings, syncErr := s.syncMergedPak(ctx, game, profileName); syncErr != nil {
-		msg := fmt.Sprintf("syncing merged pak: %v", syncErr)
-		result.Warnings = append(result.Warnings, msg)
-		emit(WarningEvent{Scope: Scope{Op: OpDeploy}, Phase: DeployWarning, Message: msg})
-	} else {
-		for _, w := range syncWarnings {
-			result.Warnings = append(result.Warnings, w)
-			emit(WarningEvent{Scope: Scope{Op: OpDeploy}, Phase: DeployWarning, Message: w})
-		}
-		// #255: the sync succeeded, so the just-written fingerprint is the
-		// authoritative record of what the merged artifact carries - report
-		// it (result fields + one DeployMergeSynced event).
-		s.recordMergeOutcome(ctx, game, profileName, OpDeploy, result, emit)
-	}
+	s.resyncAfterDeploy(ctx, game, profileName, result, emit)
 
 	// #546: what the user must still do for the deployed mods to load -
 	// Diablo II: Resurrected's -mod argument - at default verbosity, as a
@@ -1013,6 +1128,7 @@ func (s *Service) deployProfile(ctx context.Context, game *domain.Game, profileN
 	// verbosity, in the CLI and in the SPA, rather than only in a log the
 	// default --log-level discards.
 	s.takeCaptureWarnings(game.ID, OpDeploy, DeployWarning, &result.Warnings, emit)
+	result.ReplacedFiles = s.takeReplacedFiles(game.ID)
 
 	for _, w := range deferredWarnings {
 		emit(w)
@@ -1037,6 +1153,12 @@ func (s *Service) redeployFromSource(ctx context.Context, game *domain.Game, mod
 		return true
 	}
 
+	// #644: the row's tree is an archive no source file is; a download
+	// would build another tree, never this one.
+	if isArchiveVariant(mod.Variant) {
+		return skip(ReasonArchiveTree)
+	}
+
 	emit(StepEvent{Scope: scope, Phase: DeployRedownloading})
 
 	fetchedMod, err := s.GetMod(ctx, mod.SourceID, game.ID, mod.ID)
@@ -1044,14 +1166,36 @@ func (s *Service) redeployFromSource(ctx context.Context, game *domain.Game, mod
 		return skip(fmt.Sprintf("failed to fetch: %v", err))
 	}
 
-	files, err := s.GetModFiles(ctx, game, mod.SourceID, fetchedMod)
+	files, stored, err := s.modFilesFrom(ctx, game, mod.SourceID, fetchedMod, mod.FileIDs) // #676
 	if err != nil || len(files) == 0 {
 		return skip("no files available")
 	}
 
-	filesToDownload, err := selectFilesForVersion(files, mod.FileIDs, mod.Version)
+	// #662: a row whose stored main files mix versions heals to one - a
+	// collection's mod keeps the curator's files - and the deploy says so:
+	// it has no plan that could have.
+	fromCollection := false
+	if ref := s.recordedRef(ctx, game.ID, mod.ProfileName, mod.SourceID, mod.ID); ref != nil {
+		fromCollection = ref.FromCollection
+	}
+	// #676 review: a version a stored list lacks is looked for once in the
+	// source's own.
+	_, sel, err := reselectFresh(ctx, s, game, mod.SourceID, fetchedMod, mod.FileIDs, files, stored, func(fs []domain.DownloadableFile) (storedSelection, error) {
+		return selectStoredFiles(fs, mod.FileIDs, mod.Version, fromCollection, mod.Version)
+	})
 	if err != nil {
 		return skip(err.Error())
+	}
+	if sel.heal != nil && sel.heal.RecordedVersion != "" {
+		// The heal would move the row to another version (none of the
+		// copies it keeps is at the recorded one), which this deploy -
+		// installing the row as recorded - cannot do.
+		return skip(fmt.Sprintf("its stored main files are copies of one file at versions other than its recorded version %s - reinstall the mod at the version you want", mod.Version))
+	}
+	filesToDownload := sel.files
+	for _, msg := range unpreviewedStoredFiles(sel, domain.ModReference{SourceID: mod.SourceID, ModID: mod.ID}, mod.Name, nil, nil) {
+		result.Warnings = append(result.Warnings, msg)
+		emit(WarningEvent{Scope: scope, Phase: DeployWarning, Message: msg})
 	}
 
 	// fetchedMod (not the InstalledMod's own mod.Mod - see this function's
@@ -1063,36 +1207,60 @@ func (s *Service) redeployFromSource(ctx context.Context, game *domain.Game, mod
 	// under the WRONG version, and the installer.Install call that follows
 	// (using the InstalledMod's own, unmodified mod.Version) fails with "mod
 	// not in cache" even though the download just succeeded.
-	fetchedMod.Version = domain.EffectiveInstalledVersion(mod.Version, filesToDownload)
+	// #662: the row's own version while any selected file carries it, so
+	// a row stamped by an older rule rebuilds the entry it names.
+	fetchedMod.Version = sel.version
+
+	// #614: a FOMOD mod's tree is rebuilt from the profile's recorded
+	// choices - the same tree only if they still fit and name the row's
+	// own variant, which is checked after the download. A row installed
+	// before FOMOD support (the plain entry, no recorded choices) is
+	// rebuilt raw, exactly as it was installed (rebuildInput).
+	fx := s.rebuildInput(ctx, game, mod)
 
 	var checksums []fileChecksum // #372 - saved at the end of this function
-	for _, file := range filesToDownload {
-		if err := ctx.Err(); err != nil {
-			// Record the skip like every other early exit here: the caller
-			// only sees `continue`, so a bare `true` on the LAST mod of the
-			// profile made a cancelled deploy look successful (review
-			// finding I1).
-			return skip(fmt.Sprintf("cancelled: %v", err))
+	if err := ctx.Err(); err != nil {
+		// Record the skip like every other early exit here: the caller
+		// only sees `continue`, so a bare `true` on the LAST mod of the
+		// profile made a cancelled deploy look successful (review
+		// finding I1).
+		return skip(fmt.Sprintf("cancelled: %v", err))
+	}
+	progressFn := func(e Event) {
+		collectDownloadWarning(e, &result.Warnings)
+		if forwardFetchStep(e, scope, emit) {
+			return
 		}
-		progressFn := func(e Event) {
-			collectDownloadWarning(e, &result.Warnings)
-			if forwardFetchStep(e, scope, emit) {
-				return
-			}
-			d, ok := e.(DownloadEvent)
-			if !ok || d.TotalBytes <= 0 {
-				return
-			}
-			emit(DownloadEvent{Scope: scope, Phase: DeployDownloading, Percent: d.Percent})
+		d, ok := e.(DownloadEvent)
+		if !ok || d.TotalBytes <= 0 {
+			return
 		}
-		downloadResult, err := s.downloadMod(ctx, mod.SourceID, game, fetchedMod, file, progressFn)
-		if err != nil {
-			reason := fmt.Sprintf("download failed: %v", err)
-			emit(ModEvent{Scope: scope, Phase: DeployDownloadFailed, Detail: reason})
-			result.Skipped = append(result.Skipped, skippedRef(mod, reason))
-			return true
+		emit(DownloadEvent{Scope: scope, Phase: DeployDownloading, Percent: d.Percent})
+	}
+	// #639: a heal to another set of the version's files is checked
+	// against the row's own tree, and commits to the entry that set's tree
+	// is - another entry than the row's when the base entry holds another
+	// set.
+	healed := len(mod.FileIDs) > 0 && !sameFileIDSet(filesToDownload, mod.FileIDs)
+	hooks := modFileHooks{sink: func(int, *domain.DownloadableFile) EventSink { return progressFn }, requireVariant: &mod.Variant}
+	if healed {
+		hooks.healFrom = mod.FileIDs
+	}
+	results, _, err := s.downloadModFiles(ctx, s.GetGameCache(game), mod.SourceID, game, fetchedMod, filesToDownload, fx, hooks)
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return skip(fmt.Sprintf("cancelled: %v", cerr))
 		}
-		checksums = appendChecksum(checksums, file.ID, downloadResult)
+		reason := fmt.Sprintf("download failed: %v", err)
+		emit(ModEvent{Scope: scope, Phase: DeployDownloadFailed, Detail: reason})
+		result.Skipped = append(result.Skipped, skippedRef(mod, reason))
+		return true
+	}
+	for i, file := range filesToDownload {
+		checksums = appendChecksum(checksums, file.ID, results[i])
+	}
+	if !healed && fetchedMod.Variant != mod.Variant {
+		return skip(ReasonFomodReanswer)
 	}
 
 	emit(StepEvent{Scope: scope, Phase: DeployDownloadDone})
@@ -1116,12 +1284,33 @@ func (s *Service) redeployFromSource(ctx context.Context, game *domain.Game, mod
 			}
 			healedIDs = append(healedIDs, f.ID)
 		}
-		if err := s.setModFileIDs(ctx, mod.SourceID, mod.ID, game.ID, mod.ProfileName, healedIDs); err != nil {
+		// #639: the row's variant moves with its files - the entry the
+		// healed set was committed to - in the same write.
+		if err := s.db.SetModFileSet(ctx, mod.SourceID, mod.ID, game.ID, mod.ProfileName, healedIDs, fetchedMod.Variant); err != nil {
 			msg := fmt.Sprintf("Warning: could not persist healed file IDs for %s: %v", mod.Name, err)
 			result.Notes = append(result.Notes, msg)
 			emit(StepEvent{Scope: scope, Phase: DeployNote, Detail: msg})
+			if fetchedMod.Variant != mod.Variant {
+				// The row still names its old entry, which this deploy
+				// cannot install from.
+				return skip(fmt.Sprintf("could not record the healed files: %v", err))
+			}
 		} else {
+			// #639: the profile follows its row (Ruling 16: written even
+			// under a cancelled ctx once the row moved), so the next apply
+			// sees no file drift and reinstalls nothing.
+			if err := completeProfileWrite(ctx, func(ctx context.Context) error {
+				return s.NewProfileManager().healRefFileIDs(ctx, game.ID, mod.ProfileName, mod.SourceID, mod.ID, mod.FileIDs, healedIDs)
+			}); err != nil {
+				if cerr := ctx.Err(); cerr != nil {
+					return skip(fmt.Sprintf("cancelled: %v", cerr))
+				}
+				msg := fmt.Sprintf("Warning: could not record healed file IDs for %s in profile %s: %v", mod.Name, mod.ProfileName, err)
+				result.Notes = append(result.Notes, msg)
+				emit(StepEvent{Scope: scope, Phase: DeployNote, Detail: msg})
+			}
 			mod.FileIDs = healedIDs
+			mod.Variant = fetchedMod.Variant
 		}
 	}
 
@@ -1216,4 +1405,31 @@ func orderByProfile(profile *domain.Profile, mods []domain.InstalledMod) []domai
 	}
 
 	return ordered
+}
+
+// resyncAfterDeploy is a deploy's closing resync: the merged artifact and
+// the game's plugin list (syncMergedPak, the choke point), its warnings,
+// and the merged-artifact readout. It ends every deploy that changed what
+// is deployed - including a `deploy --purge` whose purge removed mods and
+// left nothing to deploy (#616 re-review 2), which used to return before
+// it and leave a removed plugin in Plugins.txt.
+func (s *Service) resyncAfterDeploy(ctx context.Context, game *domain.Game, profileName string, result *DeployResult, emit func(Event)) {
+	plugins := &pluginListRecorder{}
+	syncWarnings, syncErr := s.syncMergedPak(withPluginListRecorder(ctx, plugins), game, profileName)
+	if syncErr != nil {
+		msg := fmt.Sprintf("syncing merged pak: %v", syncErr)
+		result.Warnings = append(result.Warnings, msg)
+		emit(WarningEvent{Scope: Scope{Op: OpDeploy}, Phase: DeployWarning, Message: msg})
+		return
+	}
+	result.Plugins = plugins.result
+	result.LoadOrders = plugins.loadOrders
+	for _, w := range syncWarnings {
+		result.Warnings = append(result.Warnings, w)
+		emit(WarningEvent{Scope: Scope{Op: OpDeploy}, Phase: DeployWarning, Message: w})
+	}
+	// #255: the sync succeeded, so the just-written fingerprint is the
+	// authoritative record of what the merged artifact carries - report it
+	// (result fields + one DeployMergeSynced event).
+	s.recordMergeOutcome(ctx, game, profileName, OpDeploy, result, emit)
 }

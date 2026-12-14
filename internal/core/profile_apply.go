@@ -73,12 +73,63 @@ type ProfileApplyPlan struct {
 	// is nothing for it to converge. Non-zero produces one advisory note in
 	// the result - see NoteExternalProfileScope. omitzero.
 	ExternalUnchanged int `json:"external_unchanged,omitzero"`
+	// ManagedElsewhereUnchanged counts the mods managed by another
+	// program (#684) it left exactly as they are, apart from
+	// ExternalUnchanged (which counts only Steam Workshop items): lmm
+	// leaves their files to that program. Non-zero produces one advisory
+	// note - see NoteManagedElsewhereProfileScope. omitzero.
+	ManagedElsewhereUnchanged int `json:"managed_elsewhere_unchanged,omitzero"`
 
-	// NoChanges is true when all three buckets are empty - the system
-	// already matches the profile and ApplyProfileApply has nothing to do
-	// (the CLI prints "System already matches profile <name>." and stops
-	// without even syncing the merged pak, exactly as before).
-	NoChanges bool `json:"no_changes"`
+	// Overrides is every file the apply changes because the profile's
+	// overrides differ from what the game directory holds (#631): its
+	// overrides on game files placed or updated, a game file an override it
+	// no longer sets put back, and #630's overridden copies of the mods the
+	// apply leaves in place. Additive; absent when there are none.
+	Overrides []OverrideChange `json:"overrides,omitempty"`
+
+	// Handoffs is each shared path a mod the apply turns off or moves to
+	// another version passes to the next mod in load order that stays
+	// deployed (#633/#638), by its final owner. Additive; absent when
+	// there are none.
+	Handoffs []HandOff `json:"handoffs,omitempty"`
+
+	// Unresolved is the profile's collection items left to do (#660):
+	// the apply leaves them alone - Finish collection resolves them - and
+	// warns that the game may not behave as the curator intended. Absent
+	// for a profile with none.
+	Unresolved *CollectionIncomplete `json:"unresolved,omitempty"`
+
+	// Heals is each ToInstall mod whose stored file ids still mix main
+	// files of more than one version (#662): the apply installs one
+	// version's main files with every secondary file, and records those
+	// ids on the profile's reference. Additive; absent when there are
+	// none.
+	Heals []StoredFilesHeal `json:"heals,omitempty"`
+
+	// CuratorMixed is each ToInstall mod of the profile's collection whose
+	// curator's files mix main files of more than one version (#662):
+	// installed exactly as the collection names them. Additive; absent
+	// when there are none.
+	CuratorMixed []CuratorMixedFiles `json:"curator_mixed,omitempty"`
+
+	// ReplacedFiles is each mod the flow takes down or deploys again whose
+	// deployed files were replaced or changed outside lmm (#683): the flow
+	// keeps them, so the game will not get the mod's own files there until
+	// they are restored (PlanRestoreReplaced). Additive; absent when there
+	// are none.
+	ReplacedFiles []ReplacedFiles `json:"replaced_files,omitempty"`
+
+	// NoChanges is true when all three buckets are empty and no override
+	// changes (#631) - the system already matches the profile and
+	// ApplyProfileApply has nothing to do (the CLI prints "System already
+	// matches profile <name>." and stops without even syncing the merged
+	// pak, exactly as before).
+	// CachePrune is what the prune that follows the apply frees (#678):
+	// the old cached versions, beyond cache.keep_previous_versions, of the
+	// mods it installs or replaces. A prediction; absent when it frees
+	// nothing.
+	CachePrune *CachePruneSummary `json:"cache_prune,omitempty"`
+	NoChanges  bool               `json:"no_changes"`
 
 	// snapshot is ruling 5's staleness precondition: the installed-mod set
 	// this plan was computed from. ApplyProfileApply re-derives it and
@@ -86,6 +137,11 @@ type ProfileApplyPlan struct {
 	// outside the wire contract - a frontend round-trips the plan through
 	// its own store, not through JSON.
 	snapshot installedSnapshot `json:"-"`
+
+	// overridesDigest is the profile's overrides as PlanProfileApply saw
+	// them (#631 review): ApplyProfileApply refuses the plan once one
+	// changed. Unset ("") for snapshot restore's converge step.
+	overridesDigest string `json:"-"`
 }
 
 // ProfileApplyInstall is one entry of ProfileApplyPlan.ToInstall, resolved
@@ -143,11 +199,27 @@ type ProfileApplyInstall struct {
 	ExternalPath string `json:"external_path,omitempty"`
 	// Error is a plan-time resolution failure, already worded exactly as
 	// the CLI prints it ("failed to fetch mod: ...", "failed to get files:
-	// ...", "no downloadable files", or selectFilesForVersion's own text).
+	// ...", "no downloadable files", or selectFilesForVersion's own text),
+	// or ReasonArchiveTree for a row on an imported archive's tree whose
+	// entry is gone (#644), which is never resolved against its source.
 	// The entry keeps its place in ToInstall: ApplyProfileApply reports it
 	// at that position and continues with the rest, matching
 	// doProfileApply's per-mod continue.
 	Error string `json:"error,omitempty"`
+	// Reason says why an installed mod is reinstalled when its version does
+	// not: ReinstallFilesChanged, for a profile that pins another set of
+	// its files (#639). Empty otherwise.
+	Reason string `json:"reason,omitempty"`
+
+	// heal and mixed are what resolving the entry found about its stored
+	// files (#662), which PlanProfileApply lists as the plan's Heals and
+	// CuratorMixed; Files is already the healed selection.
+	heal  *StoredFilesHeal
+	mixed []MixedVersion
+	// managed is the row an External entry copies when it is a mod another
+	// program manages (#684): the copy keeps that state and the paths its
+	// files hold, so it is the other program's here too.
+	managed *domain.InstalledMod
 }
 
 // profileApplyFailure builds the InstalledRef ApplyProfileApply records for
@@ -230,6 +302,16 @@ type ProfileApplyResult struct {
 	Outcomes  []ProfileApplyOutcome `json:"outcomes,omitempty"`
 	Notes     []string              `json:"notes,omitempty"`
 	Warnings  []string              `json:"warnings,omitempty"`
+	// ReplacedFiles is each mod whose files the flow kept because they were
+	// replaced or changed outside lmm (#683): the game still has them, not
+	// the mod's own, until they are restored (PlanRestoreReplaced). Its
+	// Warnings carry the same, one line per mod. Additive; absent when
+	// there are none.
+	ReplacedFiles []ReplacedFiles `json:"replaced_files,omitempty"`
+	// CachePruned is what the prune after the apply removed (#678): old
+	// cached versions of the mods it installed or replaced. Absent when it
+	// removed nothing.
+	CachePruned *CachePruneSummary `json:"cache_pruned,omitempty"`
 }
 
 // ProfileApplyOutcome is what ApplyProfileApply did with one mod (#470).
@@ -295,7 +377,7 @@ func (s *Service) PlanProfileApply(ctx context.Context, game *domain.Game, profi
 	// #451 F3: a converge plan must not promise what its Apply refuses -
 	// currentMarkedSnapshot (the freshness precondition this plan's Apply
 	// checks) deliberately does NOT ask this, so it is asked here instead.
-	if err := s.refuseModPathMoved(ctx, game.ID); err != nil {
+	if err := s.refuseUndeployable(ctx, game.ID); err != nil {
 		return nil, err
 	}
 	if err := s.refuseInactive(ctx, game.ID, profileName, "apply"); err != nil {
@@ -308,7 +390,37 @@ func (s *Service) PlanProfileApply(ctx context.Context, game *domain.Game, profi
 		return nil, err
 	}
 	s.settleOwedProfileBackfill(ctx)
-	return s.planProfileApply(ctx, game, profileName)
+	plan, err := s.planProfileApply(ctx, game, profileName)
+	if err != nil {
+		return nil, err
+	}
+	// #631: the override changes the apply makes. Here, not in
+	// planProfileApply: snapshot restore's converge step applies the mods
+	// alone, and restores the originals itself.
+	if profile, err := s.NewProfileManager().Get(ctx, game.ID, profileName); err == nil {
+		plan.Overrides = s.planOverrideChanges(ctx, game, profile, applySkipKeys(plan))
+		plan.NoChanges = plan.NoChanges && !overrideChanged(plan.Overrides)
+		plan.overridesDigest = overridesDigest(profile)
+	}
+	// #638: the shared paths the apply hands on, named before it runs.
+	plan.Handoffs = s.planApplyHandOffs(ctx, game, plan)
+	// #683: the files the apply keeps because they were replaced outside
+	// lmm, for every mod it takes down or deploys again.
+	removing, deploying := map[string]bool{}, map[string]bool{}
+	for _, m := range plan.ToDisable {
+		removing[domain.ModKey(m.SourceID, m.ID)] = true
+	}
+	for _, m := range plan.ToEnable {
+		deploying[domain.ModKey(m.SourceID, m.ID)] = true
+	}
+	for _, in := range plan.ToInstall {
+		deploying[domain.ModKey(in.Ref.SourceID, in.Ref.ModID)] = true
+	}
+	if plan.ReplacedFiles, err = s.flowReplaced(ctx, game, plan.Profile, removing, deploying); err != nil {
+		return nil, err
+	}
+	plan.CachePrune = s.predictCachePrune(ctx, game, convergeChanges(game.ID, plan.Profile, plan.ToInstall, plan.snapshot))
+	return plan, nil
 }
 
 // planProfileApply is PlanProfileApply without the backfill settlement, for
@@ -327,6 +439,46 @@ func (s *Service) planProfileApply(ctx context.Context, game *domain.Game, profi
 		return nil, fmt.Errorf("getting installed mods: %w", err)
 	}
 
+	plan, _ := s.diffProfileApply(ctx, pm, game, profileName, profile, installedMods)
+
+	// The snapshot below asks the adapter about this profile's rows; the
+	// rows it borrows from another profile's cache are deployed as its own,
+	// so the adapter has its say on them too (#445 final gate F-D).
+	if err := s.checkBorrowedPreconditions(ctx, game.ID, profileName, installedMods, plan.ToEnable); err != nil {
+		return nil, err
+	}
+
+	for i := range plan.ToInstall {
+		entry := &plan.ToInstall[i]
+		s.resolveProfileApplyInstall(ctx, game, entry)
+		if entry.heal != nil {
+			plan.Heals = append(plan.Heals, *entry.heal)
+		}
+		if len(entry.mixed) > 0 {
+			plan.CuratorMixed = append(plan.CuratorMixed, CuratorMixedFiles{SourceID: entry.Ref.SourceID, ModID: entry.Ref.ModID, Name: entry.Mod.Name, Versions: entry.mixed})
+		}
+	}
+
+	// The rows and the document this plan was decided from (see
+	// markedSnapshotOf).
+	snapshot, err := s.markedSnapshotOf(ctx, game.ID, installedMods, disabledKeysOf(profile))
+	if err != nil {
+		return nil, err
+	}
+	plan.snapshot = snapshot
+
+	return plan, nil
+}
+
+// diffProfileApply is THE comparison of profile (profileName's document)
+// against the rows installed under it (installedMods): the plan's three buckets, unresolved - no
+// source is asked, nothing is downloaded, and no file's content is read
+// (only a cache entry's existence, and another profile's rows when a listed
+// mod has none here). PlanProfileApply resolves what it returns; the drift
+// summary (#641, ProfileDrift) counts it, by reason - one function, so the
+// two can never disagree about what an apply would change.
+func (s *Service) diffProfileApply(ctx context.Context, pm *ProfileManager, game *domain.Game, profileName string, profile *domain.Profile, installedMods []domain.InstalledMod) (*ProfileApplyPlan, ProfileDrift) {
+	drift := ProfileDrift{Profile: profileName}
 	installedByKey := make(map[string]*domain.InstalledMod, len(installedMods))
 	for i := range installedMods {
 		installedByKey[domain.ModKey(installedMods[i].SourceID, installedMods[i].ID)] = &installedMods[i]
@@ -354,7 +506,11 @@ func (s *Service) planProfileApply(ctx context.Context, game *domain.Game, profi
 		// whatever this profile says. Counted as unchanged so the apply can
 		// say so once, exactly as a profile switch does.
 		if im.External {
-			plan.ExternalUnchanged++
+			if im.ManagedElsewhere {
+				plan.ManagedElsewhereUnchanged++
+			} else {
+				plan.ExternalUnchanged++
+			}
 			continue
 		}
 
@@ -363,6 +519,8 @@ func (s *Service) planProfileApply(ctx context.Context, game *domain.Game, profi
 			// Installed but no longer listed - disable it.
 			if im.Enabled {
 				plan.ToDisable = append(plan.ToDisable, *im)
+				drift.Unlisted++
+				addName(&drift.UnlistedNames, rowName(im))
 			}
 			continue
 		}
@@ -378,12 +536,14 @@ func (s *Service) planProfileApply(ctx context.Context, game *domain.Game, profi
 			// download for a mod the user switched off.
 			if im.Enabled || im.Deployed {
 				plan.ToDisable = append(plan.ToDisable, *im)
+				drift.SwitchedOff++
 			}
 			continue
 		}
 
-		if ref.Version != "" && im.Version != ref.Version {
-			// #96 convergence: the profile names a different version than
+		if (ref.Version != "" && im.Version != ref.Version) || fomodDrift(ref, im) || im.ModType != ref.ModType || fileSetDrift(ref, im) {
+			// #96 convergence (and #614's: the profile records FOMOD choices
+			// whose tree is not the installed one): the profile names a different version than
 			// the installed row - reinstall at the profile's version
 			// (downgrades included), regardless of enabled state. ref is
 			// passed as-is: its own FileIDs (if any) describe the TARGET
@@ -398,28 +558,37 @@ func (s *Service) planProfileApply(ctx context.Context, game *domain.Game, profi
 			// hard-fail with "old mod not in cache" where the old code fell
 			// back to a bare Install.
 			var replaces *domain.InstalledMod
-			if im.Deployed && gameCache.Exists(game.ID, im.SourceID, im.ID, im.Version) {
+			if im.Deployed && gameCache.Exists(cache.Key{GameID: game.ID, SourceID: im.SourceID, ModID: im.ID, Version: im.Version, Variant: im.Variant}) {
 				prior := *im
 				replaces = &prior
 			}
-			plan.ToInstall = append(plan.ToInstall, ProfileApplyInstall{Ref: ref, Replaces: replaces})
+			plan.ToInstall = append(plan.ToInstall, ProfileApplyInstall{Ref: ref, Replaces: replaces, Reason: reinstallReason(ref, im)})
+			drift.countReinstall(ref, im)
 			continue
 		}
 
 		if !im.Enabled {
-			if gameCache.Exists(game.ID, im.SourceID, im.ID, im.Version) {
+			drift.NotEnabled++
+			if gameCache.Exists(cache.Key{GameID: game.ID, SourceID: im.SourceID, ModID: im.ID, Version: im.Version, Variant: im.Variant}) {
 				plan.ToEnable = append(plan.ToEnable, *im)
 				continue
 			}
 			// Cache gone - it must be fetched again before it can be
 			// deployed. The DB row's FileIDs describe what was installed;
 			// the profile's ref may carry none at all.
-			plan.ToInstall = append(plan.ToInstall, ProfileApplyInstall{Ref: domain.ModReference{
+			entry := ProfileApplyInstall{Ref: domain.ModReference{
 				SourceID: im.SourceID,
 				ModID:    im.ID,
 				Version:  im.Version,
 				FileIDs:  im.FileIDs,
-			}})
+				// #662: a collection's mod keeps the curator's files.
+				FromCollection: ref.FromCollection,
+			}}
+			if isArchiveVariant(im.Variant) {
+				// #644: an imported archive's tree; no download is it.
+				entry.Error = ReasonArchiveTree
+			}
+			plan.ToInstall = append(plan.ToInstall, entry)
 		}
 	}
 
@@ -427,10 +596,18 @@ func (s *Service) planProfileApply(ctx context.Context, game *domain.Game, profi
 	// profile.Mods, not a range over profileKeys; seen reproduces the dedup
 	// profileKeys gave that pass for free.
 	seen := make(map[string]bool, len(profile.Mods))
+	// #660: a collection item left to do is Finish collection's to
+	// resolve, not the converge's to retry (or refuse) mid-run.
+	installedKeys := make(map[string]bool, len(installedByKey))
+	for key := range installedByKey {
+		installedKeys[key] = true
+	}
+	plan.Unresolved = incompleteOf(recordedTodos(profile, installedKeys))
 	// #371/#269: resolved once, and only if pass 2 actually finds a ref
 	// with no row here - the common apply has nothing to look up.
 	var externalElsewhere map[string]domain.InstalledMod
 	var elsewhere map[string][]domain.InstalledMod
+	var snapshotNames map[string]string
 	for _, ref := range profile.Mods {
 		key := domain.ModKey(ref.SourceID, ref.ModID)
 		if seen[key] {
@@ -447,8 +624,36 @@ func (s *Service) planProfileApply(ctx context.Context, game *domain.Game, profi
 			// says is switched off; enabling it later is what fetches it.
 			continue
 		}
+		if ref.Todo != nil {
+			drift.Unresolved++
+			continue
+		}
+		drift.NotInstalled++
 		if externalElsewhere == nil {
 			externalElsewhere = s.externalRowsElsewhere(ctx, pm, game.ID, profileName)
+		}
+		if len(drift.NotInstalledNames) < DriftNamesMax {
+			// #686: named from another profile's row, as the card shows it.
+			if elsewhere == nil {
+				elsewhere = s.rowsElsewhere(ctx, pm, game.ID, profileName)
+			}
+			name := ref.ModID
+			if rows := elsewhere[key]; len(rows) > 0 {
+				name = rowName(&rows[0])
+			} else {
+				// No profile has it: a snapshot that recorded it, else
+				// its id (drift_names.go).
+				if snapshotNames == nil {
+					snapshotNames = s.snapshotModNames(game.ID)
+					if snapshotNames == nil {
+						snapshotNames = map[string]string{}
+					}
+				}
+				if recorded := snapshotNames[key]; recorded != "" {
+					name = recorded
+				}
+			}
+			addName(&drift.NotInstalledNames, name)
 		}
 		entry := ProfileApplyInstall{Ref: ref}
 		if row, ok := externalElsewhere[key]; ok {
@@ -458,6 +663,10 @@ func (s *Service) planProfileApply(ctx context.Context, game *domain.Game, profi
 			mod.GameID = game.ID
 			entry.External = true
 			entry.ExternalPath = row.ExternalPath
+			if row.ManagedElsewhere {
+				managed := row
+				entry.managed = &managed
+			}
 			entry.Mod = &mod
 			entry.Version = mod.Version
 			// #365: stamp the ref's own display facts, so no renderer has
@@ -481,27 +690,7 @@ func (s *Service) planProfileApply(ctx context.Context, game *domain.Game, profi
 	}
 
 	plan.NoChanges = len(plan.ToDisable) == 0 && len(plan.ToEnable) == 0 && len(plan.ToInstall) == 0
-
-	// The snapshot below asks the adapter about this profile's rows; the
-	// rows it borrows from another profile's cache are deployed as its own,
-	// so the adapter has its say on them too (#445 final gate F-D).
-	if err := s.checkBorrowedPreconditions(game.ID, profileName, installedMods, plan.ToEnable); err != nil {
-		return nil, err
-	}
-
-	for i := range plan.ToInstall {
-		s.resolveProfileApplyInstall(ctx, game, &plan.ToInstall[i])
-	}
-
-	// The rows and the document this plan was decided from (see
-	// markedSnapshotOf).
-	snapshot, err := s.markedSnapshotOf(game.ID, installedMods, disabledKeysOf(profile))
-	if err != nil {
-		return nil, err
-	}
-	plan.snapshot = snapshot
-
-	return plan, nil
+	return plan, drift
 }
 
 // resolveProfileApplyInstall fills in entry's Mod/Files/Version/Cached from
@@ -509,9 +698,10 @@ func (s *Service) planProfileApply(ctx context.Context, game *domain.Game, profi
 // fetch/get-files/select sequence, verbatim, with each failure worded as it
 // printed it.
 func (s *Service) resolveProfileApplyInstall(ctx context.Context, game *domain.Game, entry *ProfileApplyInstall) {
-	if entry.External {
+	if entry.External || entry.Error != "" {
 		// #371: already resolved from the tracking row it was built from,
-		// and the one entry that must never reach a source.
+		// and the one entry that must never reach a source - nor one the
+		// plan already refused (#644: an imported archive's tree).
 		return
 	}
 
@@ -521,7 +711,7 @@ func (s *Service) resolveProfileApplyInstall(ctx context.Context, game *domain.G
 		return
 	}
 
-	files, err := s.GetModFiles(ctx, game, entry.Ref.SourceID, mod)
+	files, stored, err := s.modFilesFrom(ctx, game, entry.Ref.SourceID, mod, entry.Ref.FileIDs) // #676
 	if err != nil {
 		entry.Error = fmt.Sprintf("failed to get files: %v", err)
 		return
@@ -534,14 +724,30 @@ func (s *Service) resolveProfileApplyInstall(ctx context.Context, game *domain.G
 	// Ref.FileIDs is the single selection input on both paths: a cache-miss
 	// re-download carries the DB row's IDs, every other entry the profile's
 	// own (empty for an unpinned ref, which selectFilesForVersion then
-	// resolves by version/primary).
-	selected, err := selectFilesForVersion(files, entry.Ref.FileIDs, entry.Ref.Version)
+	// resolves by version/primary). #662: stored ids whose main files mix
+	// versions heal to one (a collection's are installed as they are).
+	_, sel, err := reselectFresh(ctx, s, game, entry.Ref.SourceID, mod, entry.Ref.FileIDs, files, stored, func(fs []domain.DownloadableFile) (storedSelection, error) {
+		return selectStoredFiles(fs, entry.Ref.FileIDs, entry.Ref.Version, entry.Ref.FromCollection, mod.Version)
+	}) // #676 review
 	if err != nil {
 		entry.Error = err.Error()
 		return
 	}
+	selected := sel.files
+	if sel.heal != nil {
+		sel.heal.SourceID, sel.heal.ModID, sel.heal.Name = entry.Ref.SourceID, entry.Ref.ModID, mod.Name
+		entry.heal = sel.heal
+	}
+	entry.mixed = sel.mixed
 
-	mod.Version = domain.EffectiveInstalledVersion(mod.Version, selected) // #94
+	mod.Version = sel.version // #94
+	// #614: a FOMOD mod's entry is the variant its recorded choices name;
+	// #639: and the file-set variant of it when that entry holds another
+	// set of the version's files.
+	mod.Variant = refVariant(&entry.Ref)
+	ids := profileApplyFileIDs(selected)
+	key, cached := s.fileSetEntry(ctx, s.GetGameCache(game), modCacheKey(game.ID, *mod), ids, false)
+	mod.Variant = key.Variant
 
 	entry.Mod = mod
 	entry.Files = selected
@@ -551,7 +757,7 @@ func (s *Service) resolveProfileApplyInstall(ctx context.Context, game *domain.G
 	// (a partially-populated version directory would be skipped forever) or
 	// by file name (an extracted archive's members match no
 	// DownloadableFile, so every archive-based mod would redownload).
-	entry.Cached = s.GetGameCache(game).HasFileIDs(game.ID, mod.SourceID, mod.ID, mod.Version, profileApplyFileIDs(selected))
+	entry.Cached = cached
 }
 
 // rowsElsewhere collects the installed rows of every saved profile of
@@ -591,10 +797,12 @@ func cachedRowElsewhere(gameCache *cache.Cache, gameID string, ref domain.ModRef
 		return domain.InstalledMod{}, false
 	}
 	cached := func(row domain.InstalledMod) bool {
-		return gameCache.HasFileIDs(gameID, row.SourceID, row.ID, row.Version, row.FileIDs)
+		return gameCache.HasFileIDs(cache.Key{GameID: gameID, SourceID: row.SourceID, ModID: row.ID, Version: row.Version, Variant: row.Variant}, row.FileIDs)
 	}
 	row := pickImportRow(rows, ref, cached)
-	if row.External || (ref.Version != "" && row.Version != ref.Version) || !cached(row) {
+	// #644: an imported archive's tree is its own profile's custom build;
+	// it never silently becomes another profile's mod.
+	if row.External || isArchiveVariant(row.Variant) || (ref.Version != "" && row.Version != ref.Version) || !rowFitsRef(&row, &ref) || fileSetDrift(ref, &row) || !cached(row) {
 		return domain.InstalledMod{}, false
 	}
 	if _, drift := liveOtherVersion(rows, ref); drift {
@@ -607,7 +815,7 @@ func cachedRowElsewhere(gameCache *cache.Cache, gameID string, ref domain.ModRef
 // installed rows together with the rows toEnable borrows from another
 // profile's cache (cachedRowElsewhere) - nothing when it borrows none,
 // since the plan's snapshot already asks about installed alone.
-func (s *Service) checkBorrowedPreconditions(gameID, profileName string, installed, toEnable []domain.InstalledMod) error {
+func (s *Service) checkBorrowedPreconditions(ctx context.Context, gameID, profileName string, installed, toEnable []domain.InstalledMod) error {
 	mods := slices.Clone(installed)
 	for _, im := range toEnable {
 		if im.ProfileName != profileName {
@@ -617,7 +825,7 @@ func (s *Service) checkBorrowedPreconditions(gameID, profileName string, install
 	if len(mods) == len(installed) {
 		return nil
 	}
-	return s.checkAdapterPreconditions(gameID, mods)
+	return s.checkAdapterPreconditions(ctx, gameID, mods)
 }
 
 // externalRowsElsewhere collects the EXTERNAL installed rows (#269) of every
@@ -638,6 +846,8 @@ func (s *Service) externalRowsElsewhere(ctx context.Context, pm *ProfileManager,
 		}
 		mods, _ := s.GetInstalledMods(ctx, gameID, p.Name)
 		for _, im := range mods {
+			// #684: a mod another program manages is so for the whole
+			// game, like a Steam item: copied, never fetched.
 			if !im.External {
 				continue
 			}
@@ -693,7 +903,7 @@ func (s *Service) ApplyProfileApply(ctx context.Context, game *domain.Game, plan
 	// sync`, which is DB-only, is unaffected), which used to let this flow's
 	// disable loop run and only fail later, in the enable/install loop's
 	// Installer call - disabling a mod without ever redeploying it.
-	if err := s.refuseModPathMoved(ctx, game.ID); err != nil {
+	if err := s.refuseUndeployable(ctx, game.ID); err != nil {
 		return &ProfileApplyResult{}, err
 	}
 	// #462: re-checked here, since the active profile can change between a
@@ -702,7 +912,17 @@ func (s *Service) ApplyProfileApply(ctx context.Context, game *domain.Game, plan
 	if err := s.refuseInactive(ctx, game.ID, plan.Profile, "apply"); err != nil {
 		return &ProfileApplyResult{}, err
 	}
+	// #631 review: an override edited since the plan makes it stale.
+	if err := s.checkOverridesFresh(plan.GameID, plan.Profile, plan.overridesDigest); err != nil {
+		return &ProfileApplyResult{}, err
+	}
 	result, err := s.applyProfileApply(ctx, game, plan, opts, sink)
+	if err == nil {
+		// #630: the mods the apply left in place still take the profile's
+		// overrides, and lose another profile's.
+		// #631: and its overrides on game files.
+		result.Warnings = append(result.Warnings, s.convergeProfileOverrides(ctx, game, plan.Profile)...)
+	}
 	if err == nil && len(result.Failed) > 0 {
 		err = &ProfileApplyIncompleteError{Profile: plan.Profile, Result: result}
 	}
@@ -721,7 +941,7 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 		if err != nil {
 			return result, fmt.Errorf("loading installed mods: %w", err)
 		}
-		if err := s.checkBorrowedPreconditions(plan.GameID, plan.Profile, installed, plan.ToEnable); err != nil {
+		if err := s.checkBorrowedPreconditions(ctx, plan.GameID, plan.Profile, installed, plan.ToEnable); err != nil {
 			return result, err
 		}
 	}
@@ -746,6 +966,18 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 		result.Notes = append(result.Notes, msg)
 		emit(StepEvent{Scope: Scope{Op: OpProfileApply}, Phase: DeployExternalSkipped, Detail: msg})
 	}
+	if plan.ManagedElsewhereUnchanged > 0 {
+		msg := fmt.Sprintf(NoteManagedElsewhereProfileScope, plan.ManagedElsewhereUnchanged)
+		result.Notes = append(result.Notes, msg)
+		emit(StepEvent{Scope: Scope{Op: OpProfileApply}, Phase: DeployExternalSkipped, Detail: msg})
+	}
+	// #631: a plan whose only changes are overrides has no mods to act on;
+	// ApplyProfileApply converges the overrides, and nothing here syncs
+	// what no mod change touched - as before #631, when such a plan said
+	// it had no changes.
+	if len(plan.ToDisable) == 0 && len(plan.ToEnable) == 0 && len(plan.ToInstall) == 0 {
+		return result, nil
+	}
 	note := func(scope Scope, phase DeployPhase, msg string) {
 		result.Notes = append(result.Notes, msg)
 		emit(StepEvent{Scope: scope, Phase: phase, Detail: msg})
@@ -762,6 +994,19 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 	if err != nil {
 		return result, err
 	}
+	// #663: nothing this flow does changes the profile's overrides (its
+	// ref writes touch none, and beginOp keeps every other writer out), so
+	// its deploys read them once.
+	installer.readOverridesOnce()
+	// #633: a path a disabled mod gives up passes to the next mod in load
+	// order this apply leaves deployed - not to one it turns off or
+	// deploys again itself. A mod it reinstalls at another version does
+	// take one: its row is the version on disk, which keeps the path if
+	// the reinstall fails, and the reinstall's own replace hands the path
+	// on again if the new version no longer ships it. (A switch differs:
+	// its heirs are the target profile's rows, whose version need not be
+	// the one on disk.)
+	installer.heirs = s.applyHeirs(plan)
 	pm := s.NewProfileManager()
 
 	totalDisable := len(plan.ToDisable)
@@ -776,7 +1021,7 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 		scope := Scope{Op: OpProfileApply, Index: idx + 1, Total: totalDisable, ModName: im.Name,
 			Mod: &domain.ModReference{SourceID: im.SourceID, ModID: im.ID}}
 
-		if err := installer.Uninstall(ctx, game, &im.Mod, plan.Profile); err != nil {
+		if err := installer.uninstallHandingOff(ctx, game, &im.Mod, plan.Profile, nil); err != nil {
 			// #471: files still in the game directory are not a disabled
 			// mod. The row keeps saying enabled and deployed - the next
 			// apply plans the disable again - and the mod is a failure,
@@ -813,6 +1058,11 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 		im := plan.ToEnable[idx]
 		scope := Scope{Op: OpProfileApply, Index: idx + 1, Total: totalEnable, ModName: im.Name,
 			Mod: &domain.ModReference{SourceID: im.SourceID, ModID: im.ID}}
+		if im.ProfileName != plan.Profile {
+			// #607: another profile's row; this profile's reference says
+			// where the mod deploys.
+			im.ModType = statedType(s.recordedRef(ctx, game.ID, plan.Profile, im.SourceID, im.ID))
+		}
 
 		if err := installer.Install(ctx, game, &im.Mod, plan.Profile); err != nil {
 			// Unlike the disable loop's, a failed deploy is fatal FOR THIS
@@ -829,6 +1079,8 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 			msgs, err := s.copyRowToProfile(ctx, game, im, plan.Profile, rowCopy{enabled: true, deployed: true, method: installer.linker.Method()})
 			if err != nil {
 				msgs = append(msgs, fmt.Sprintf("could not record %s under %s: %v", im.Name, plan.Profile, err))
+			} else if err := s.clearPendingInstall(ctx, game.ID, plan.Profile, im.SourceID, im.ID); err != nil {
+				msgs = append(msgs, fmt.Sprintf("could not clear %s's pending mark in %s: %v", im.Name, plan.Profile, err))
 			}
 			for _, msg := range msgs {
 				warn(scope, SwitchInstallWarning, msg)
@@ -853,12 +1105,21 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 		emit(ModEvent{Scope: scope, Phase: SwitchEnabled})
 	}
 
+	// #663: the install loop's profile refs, a batch at a time (#661's
+	// profileRefBatch); closed once the loop ends - done or cancelled -
+	// before anything below reads or writes the profile, and flushed by
+	// the defer should an item panic.
+	refs := s.newRefBatch(pm, game.ID, plan.Profile)
+	defer func() { _ = refs.flush() }()
+	var loopErr error
 	if totalInstall := len(plan.ToInstall); totalInstall > 0 {
 		emit(StepEvent{Scope: Scope{Op: OpProfileApply, Total: totalInstall}, Phase: SwitchInstalling})
 
+	install:
 		for idx := range plan.ToInstall {
 			if err := ctx.Err(); err != nil {
-				return result, err
+				loopErr = err
+				break
 			}
 
 			entry := &plan.ToInstall[idx]
@@ -882,6 +1143,26 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 			mod := entry.Mod
 			scope.ModName = mod.Name
 
+			if entry.External && entry.managed != nil {
+				// #684: another program manages the files, for the whole
+				// game; this profile's copy says so too, with the paths
+				// its files hold. Nothing is downloaded or deployed.
+				msgs, err := s.copyRowToProfile(ctx, game, *entry.managed, plan.Profile, rowCopy{enabled: true, deployed: true, carrySettings: true})
+				if err != nil {
+					fail(fmt.Sprintf("save failed: %v", err))
+					continue
+				}
+				for _, msg := range msgs {
+					result.Notes = append(result.Notes, "Warning: "+msg)
+				}
+				clearPendingNote(ctx, refs, entry.Ref, result)
+				copied := *entry.managed
+				copied.ProfileName = plan.Profile
+				result.Installed++
+				result.Outcomes = append(result.Outcomes, outcomeOf(&copied, ProfileApplyInstalled))
+				emit(ModEvent{Scope: scope, Phase: SwitchInstalled})
+				continue
+			}
 			if entry.External {
 				// #371/#269: Steam owns the files; this profile only needs
 				// the same tracking row. Nothing is downloaded and nothing
@@ -900,6 +1181,7 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 					fail(fmt.Sprintf("save failed: %v", err))
 					continue
 				}
+				clearPendingNote(ctx, refs, entry.Ref, result)
 				result.Installed++
 				result.Outcomes = append(result.Outcomes, outcomeOf(external, ProfileApplyInstalled))
 				emit(ModEvent{Scope: scope, Phase: SwitchInstalled})
@@ -907,40 +1189,54 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 			}
 
 			fileIDs := profileApplyFileIDs(entry.Files)
+			// #607: the ref's stated type is the row's whether the files come
+			// from the cache or a download - a cached mod deploys by it too.
+			mod.ModType = entry.Ref.ModType
 
 			var checksums []fileChecksum // #372 - saved after the DB row below
+			// #614: a cached FOMOD entry is the recorded choices' tree; a
+			// download replays them and records what it resolved.
+			var resolved *fomodResolved
+			if entry.Cached {
+				// #639: an unmarked entry the plan reused for this set
+				// carries its markers from now on.
+				backfillMarkers(s.GetGameCache(game), modCacheKey(game.ID, *mod), fileIDs)
+			}
+			if entry.Cached && mod.Variant != "" {
+				resolved = resolvedFromRef(&entry.Ref, mod.Variant)
+			}
 			if !entry.Cached {
-				downloadFailed := false
-				for _, file := range entry.Files {
-					progressFn := func(e Event) {
-						if forwardFetchStep(e, scope, emit) {
-							return
-						}
-						d, ok := e.(DownloadEvent)
-						if !ok || d.TotalBytes <= 0 {
-							return
-						}
-						emit(DownloadEvent{Scope: scope, Phase: SwitchDownloading, Percent: d.Percent})
+				mod.Variant = ""
+				fx := s.fomodInputFor(ctx, game, plan.Profile, &entry.Ref, entry.Ref.SourceID, entry.Ref.ModID, nil)
+				progressFn := func(e Event) {
+					if forwardFetchStep(e, scope, emit) {
+						return
 					}
-					downloadResult, err := s.downloadMod(ctx, entry.Ref.SourceID, game, mod, file, progressFn)
-					if err != nil {
-						emit(ModEvent{Scope: scope, Phase: SwitchDownloadFailed, Detail: fmt.Sprintf("download failed: %v", err)})
-						// Cannot use fail(): SwitchDownloadFailed above already
-						// renders this mod's Error line; fail() would emit a
-						// second SwitchInstallError and print a duplicate one.
-						result.recordFailure(profileApplyFailure(entry, fmt.Sprintf("download failed: %v", err)), failedVersion(entry))
-						downloadFailed = true
-						break
+					d, ok := e.(DownloadEvent)
+					if !ok || d.TotalBytes <= 0 {
+						return
 					}
-					checksums = appendChecksum(checksums, file.ID, downloadResult)
+					emit(DownloadEvent{Scope: scope, Phase: SwitchDownloading, Percent: d.Percent})
+				}
+				results, got, err := s.downloadModFiles(ctx, s.GetGameCache(game), entry.Ref.SourceID, game, mod, entry.Files, fx,
+					modFileHooks{sink: func(int, *domain.DownloadableFile) EventSink { return progressFn }, fileSet: true})
+				if err != nil {
+					emit(ModEvent{Scope: scope, Phase: SwitchDownloadFailed, Detail: fmt.Sprintf("download failed: %v", err)})
+					// Cannot use fail(): SwitchDownloadFailed above already
+					// renders this mod's Error line; fail() would emit a
+					// second SwitchInstallError and print a duplicate one.
+					result.recordFailure(profileApplyFailure(entry, fmt.Sprintf("download failed: %v", err)), failedVersion(entry))
 				}
 				// Fires on success AND failure: doProfileApply's own
 				// unconditional Println after the download loop, which
 				// terminates the carriage-returned progress line.
 				emit(StepEvent{Scope: scope, Phase: SwitchDownloadDone})
-
-				if downloadFailed {
+				if err != nil {
 					continue
+				}
+				resolved = got
+				for i, file := range entry.Files {
+					checksums = appendChecksum(checksums, file.ID, results[i])
 				}
 			}
 
@@ -981,15 +1277,21 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 			}
 
 			modRef := domain.ModReference{SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, FileIDs: fileIDs}
-			if err := pm.UpsertMod(ctx, game.ID, plan.Profile, modRef); err != nil {
-				// v2 Phase 3 Task 18: UpsertMod's own ctx.Err() guard can now
-				// be what makes this call fail, so a cancellation must stay
-				// fatal here exactly as it would at this loop's top-of-
-				// iteration check - not fall into the #294 warning path
-				// below, which is for a business refusal (a locked ref), or
-				// the run would report success despite never finishing.
+			fomodRec := fomodRecordOf(resolved)
+			if err := completeProfileWrite(ctx, func(ctx context.Context) error {
+				return refs.upsert(ctx, modRef, fomodRec)
+			}); err != nil {
+				// Ruling 16 (A), #663: the DB row and the deployment are
+				// already in place, so the ref that completes them is
+				// written even under a cancelled ctx, as switch's always
+				// was - and the cancellation stays fatal here exactly as
+				// it would at this loop's top-of-iteration check, not
+				// absorbed into the #294 warning below, which is for a
+				// business refusal (a locked ref), or the run would report
+				// success despite never finishing.
 				if ctxErr := ctx.Err(); ctxErr != nil {
-					return result, ctxErr
+					loopErr = ctxErr
+					break install
 				}
 				// #294 (Ruling 5), the Phase 3 behaviour fix ruling 9
 				// deferred: a refusal here (today, only a LOCKED ref, #143)
@@ -1010,6 +1312,16 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 			emit(ModEvent{Scope: scope, Phase: SwitchInstalled})
 		}
 	}
+	// #663: what the loop recorded is on disk before the merged-pak sync
+	// reads the profile (and writes its plugin list); a save that fails
+	// even on its retry is the warning a failed per-item write was, naming
+	// the installed mods the profile does not record.
+	if err := refs.close(); err != nil {
+		warn(Scope{Op: OpProfileApply}, SwitchInstallWarning, fmt.Sprintf("could not update profile: %v", err))
+	}
+	if loopErr != nil {
+		return result, loopErr
+	}
 
 	// #197: the sync's diagnostics are Warnings, not Notes - a failure here
 	// used to be silent by default.
@@ -1021,6 +1333,7 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 	// #445 gate 2, G2-1: the files it left for another game, and any
 	// original it could not put back, are this flow's to report.
 	s.takeCaptureWarnings(game.ID, OpProfileApply, SwitchInstallWarning, &result.Warnings, nil)
+	result.ReplacedFiles = s.takeReplacedFiles(game.ID)
 	// #546: this deployed the profile, so it ends with what a deploy says
 	// the user must still do for the mods to load (Diablo II: Resurrected's
 	// -mod argument): in the result for the CLI, which prints Warnings, and
@@ -1030,5 +1343,25 @@ func (s *Service) applyProfileApply(ctx context.Context, game *domain.Game, plan
 		emit(WarningEvent{Scope: Scope{Op: OpProfileApply}, Phase: SwitchInstallWarning, Message: w})
 	}
 
+	// #678: the old versions of what it installed or replaced go. Never
+	// fatal.
+	pruned, pruneWarnings := s.pruneAfterFlow(ctx, game, changedOutcomeMods(result.Outcomes), Scope{Op: OpProfileApply}, sink)
+	result.CachePruned = pruned
+	result.Warnings = append(result.Warnings, pruneWarnings...)
+
 	return result, nil
+}
+
+// clearPendingNote clears ref's pending-install mark (#687) in the loop's
+// held document when ref carries it, for an item recorded installed
+// without an upsert; a failure is a note, as a refused upsert is.
+func clearPendingNote(ctx context.Context, refs *profileRefBatch, ref domain.ModReference, result *ProfileApplyResult) {
+	if !ref.PendingInstall {
+		return
+	}
+	if err := completeProfileWrite(ctx, func(ctx context.Context) error {
+		return refs.clearPending(ctx, ref.SourceID, ref.ModID)
+	}); err != nil {
+		result.Notes = append(result.Notes, fmt.Sprintf("Warning: could not clear %s's pending mark: %v", domain.ModKey(ref.SourceID, ref.ModID), err))
+	}
 }

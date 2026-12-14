@@ -12,6 +12,7 @@
 // what the document carries, invent nothing.
 
 import { html } from "../render.js";
+import { failureSummary, splitFailures } from "../itemfailures.js";
 import { codeSpans } from "../errortext.js";
 import {
   adapterRefusalFor,
@@ -32,6 +33,7 @@ import {
   installFromFileOrigin,
 } from "./installfromfile.js";
 import { DocumentView } from "./documentview.js";
+import { answerKey, fomodQuestionFor, questionTitle } from "../fomod.js";
 
 /** loaderLabel spells a loader kind the way its own project does. An
  * unrecognised kind is shown as sent - kind is an open string. */
@@ -43,9 +45,11 @@ function loaderLabel(kind) {
  * ErrorDetails renders an error envelope's `details`, or nothing when there
  * are none. `actions`, when given, lets a failed download offer "Update from
  * file…" or "Install from file…" (DownloadPage); `headed` says the surface
- * already led with that download's headline (DownloadHeadline).
+ * already led with that download's headline (DownloadHeadline);
+ * `noDocument` drops the generic document view a details value with no
+ * shape of its own falls back to.
  */
-export function ErrorDetails({ details, actions, headed }) {
+export function ErrorDetails({ details, actions, headed, noDocument }) {
   if (!details) return null;
 
   const loader = loaderSetupFor(details);
@@ -53,6 +57,9 @@ export function ErrorDetails({ details, actions, headed }) {
 
   const refusal = adapterRefusalFor(details);
   if (refusal) return html`<${AdapterRefusal} refusal=${refusal} />`;
+
+  const question = fomodQuestionFor(details);
+  if (question) return html`<${FomodQuestionSummary} question=${question} />`;
 
   // Issue 513: a failed download names the mod's page. A Steam Workshop
   // failure is also a download failure, and its own keys (the tool's output
@@ -89,6 +96,9 @@ export function ErrorDetails({ details, actions, headed }) {
     `;
   }
 
+  // noDocument (issue 655): a surface that already listed the failure's
+  // per-mod lines does not want the whole result document under them.
+  if (noDocument) return null;
   return html`<${DocumentView} value=${details} />`;
 }
 
@@ -113,9 +123,13 @@ function isUpdatable(failure, actions) {
  */
 function downloadHeadline(failure, sourceName, updatable) {
   const mod = failure.modName || "this mod";
-  return updatable
-    ? `${sourceName} won't let lmm download the update for ${mod}.`
-    : `${sourceName} won't let lmm download ${mod}.`;
+  const what = updatable ? `the update for ${mod}` : mod;
+  // Issue 601: a refusal for the account, not the mod, says so - the user
+  // can do something about it that a mod author's opt-out never allows.
+  if (failure.accountRestricted) {
+    return `Your ${sourceName} account isn't Premium, so ${sourceName} won't let lmm download ${what}.`;
+  }
+  return `${sourceName} won't let lmm download ${what}.`;
 }
 
 /**
@@ -139,6 +153,62 @@ export function RawError({ text }) {
     <summary class="raw-error__summary">Details</summary>
     <p class="raw-error__text">${text}</p>
   </details>`;
+}
+
+/**
+ * ItemFailureList is a failure's per-mod lines (issue 655): each mod that
+ * failed or refused, its name and then why, and - for an import refused
+ * with nothing written - how many more were only held back behind them,
+ * counted on one line rather than listed (a big collection holds back
+ * hundreds). `summary` leads with failureSummary's line; `limit` caps the
+ * failed lines for a small surface, saying how many more there are.
+ */
+export function ItemFailureList({ items, limit, summary }) {
+  const list = items ?? [];
+  if (list.length === 0) return null;
+  const { failed, held } = splitFailures(list);
+  const shown = limit > 0 ? failed.slice(0, limit) : failed;
+  const more = failed.length - shown.length;
+  return html`
+    ${
+      summary &&
+      html`<p
+        class="item-failures__summary"
+        data-testid="item-failures-summary"
+      >
+        ${failureSummary(list)}
+      </p>`
+    }
+    <ul class="item-failures" data-testid="item-failures">
+      ${shown.map(
+        (item) =>
+          html`<li
+            key=${`${item.source_id}:${item.mod_id}`}
+            class="item-failures__item"
+            data-item=${`${item.source_id}:${item.mod_id}`}
+          >
+            <span class="item-failures__name"
+              >${item.name || `${item.source_id}:${item.mod_id}`}</span
+            >${": "}<span class="item-failures__reason"
+              >${codeSpans(item.reason)}</span
+            >
+          </li>`,
+      )}
+      ${
+        more > 0 &&
+        html`<li class="item-failures__more" data-testid="item-failures-more">
+          and ${more} more
+        </li>`
+      }
+      ${
+        held.length > 0 &&
+        html`<li class="item-failures__held" data-testid="item-failures-held">
+          ${held.length} ${held.length === 1 ? "mod" : "mods"} held back: not
+          written because another mod refused
+        </li>`
+      }
+    </ul>
+  `;
 }
 
 /**
@@ -221,6 +291,8 @@ export function LoaderSetup({ loader }) {
   const wanted = loader.loaderVersion
     ? `${loaderLabel(loader.kind)} ${loader.loaderVersion}`
     : loaderLabel(loader.kind);
+  // Issue 602: one refusal can stand for several mods.
+  const verb = loader.mods?.length > 1 ? "need" : "needs";
   return html`
     <div
       class="loader-setup"
@@ -229,7 +301,7 @@ export function LoaderSetup({ loader }) {
       data-version=${loader.loaderVersion || undefined}
     >
       <p class="loader-setup__title">
-        ${loader.modName || "This mod"} needs ${wanted}. To set it up for this
+        ${loader.modName || "This mod"} ${verb} ${wanted}. To set it up for this
         game:
       </p>
       <ol class="loader-setup__steps">
@@ -275,6 +347,31 @@ export function AdapterRefusal({ refusal }) {
           >, then try again.
         </p>`
       }
+    </div>
+  `;
+}
+
+/**
+ * FomodQuestionSummary is a FOMOD installer question (issue 615) as a
+ * failure shows it: which mods' installers have choices to make, and how
+ * many steps each shows so far. The wizard (fomodwizard.js) asks the rest;
+ * nothing was installed.
+ */
+export function FomodQuestionSummary({ question }) {
+  return html`
+    <div class="error-details__fomod" data-testid="fomod-question">
+      <p class="plan__note">
+        Nothing was installed yet: the installer needs your choices.
+      </p>
+      <ul class="plan__mods">
+        ${question.mods.map(
+          (m) =>
+            html`<li key=${answerKey(m)}>
+              ${questionTitle(m)}${m.module_name ? ` (${m.module_name})` : ""}:
+              ${" "}${m.steps.length} step${m.steps.length === 1 ? "" : "s"}
+            </li>`,
+        )}
+      </ul>
     </div>
   `;
 }

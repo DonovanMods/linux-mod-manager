@@ -54,7 +54,10 @@ export function displayVersion(mod) {
   // the revision date, or "-" when it has none.
   if (mod.display_version)
     return mod.display_version === "-" ? "—" : mod.display_version;
-  if (mod.external) return isoDate(mod.updated_at) || "—";
+  // issue 684: a mod another program manages is external too, but its
+  // version is a real version, not a Steam revision.
+  if (mod.external && !mod.managed_elsewhere)
+    return isoDate(mod.updated_at) || "—";
   return mod.version ?? "";
 }
 
@@ -72,4 +75,14 @@ export function displayUpdateTarget(update) {
   if (update.installed_mod?.external || update.installed_mod?.display_version)
     return "newer";
   return update.new_version ?? "";
+}
+
+/**
+ * reinstallReason words a converge plan's reason for reinstalling a mod at
+ * the version it already has (core.ReinstallFilesChanged, issue 639): the
+ * profile pins another set of its files. "" for no reason, so a plan line
+ * shows nothing extra.
+ */
+export function reinstallReason(reason) {
+  return reason === "files_changed" ? "reinstall: files changed" : "";
 }

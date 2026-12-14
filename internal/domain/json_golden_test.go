@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/fomod"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,6 +33,24 @@ var updateJSONGoldens = flag.Bool("update-json-goldens", false, "rewrite interna
 // fixedTime is the sample timestamp every golden with a time.Time field
 // uses, so a golden diff is never just "the clock moved."
 var fixedTime = time.Date(2026, 8, 27, 12, 0, 0, 0, time.UTC)
+
+// sampleFomodChoices is a recorded choice set with every shape a golden
+// should pin: two same-named options told apart by index, and a group
+// answered with nothing picked.
+func sampleFomodChoices() domain.FomodChoices {
+	second := 1
+	return domain.FomodChoices{
+		ConfigSHA256: "9f2c4e1d0b8a7c6e5f4d3c2b1a0918273645546372819a0b1c2d3e4f5a6b7c8d",
+		Steps: []fomod.StepChoice{{
+			Name: "Main Files",
+			Groups: []fomod.GroupChoice{
+				{Name: "Texture Resolution", Choices: []fomod.OptionChoice{{Name: "2K", Idx: 1}}},
+				{Name: "Patches", Choices: []fomod.OptionChoice{{Name: "USSEP", Idx: 0}, {Name: "USSEP", Idx: 2, Index: &second}}},
+				{Name: "Extras", Choices: []fomod.OptionChoice{}},
+			},
+		}},
+	}
+}
 
 func TestJSONGoldens(t *testing.T) {
 	endorsements := int64(500)
@@ -73,6 +92,17 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #680: the MD5 and SHA-1 a source declares beside SHA-256
+			// (CurseForge's hashes), omitted when it declares none.
+			"downloadable_file_hashes",
+			domain.DownloadableFile{
+				ID: "file-3", Name: "Main File", FileName: "TradeSkillMaster.zip",
+				Version: "4.15.9", Size: 4200, IsPrimary: true, Category: "Release",
+				MD5:  "098f6bcd4621d373cade4e832627b4f6",
+				SHA1: "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3",
+			},
+		},
+		{
 			"mod_reference",
 			domain.ModReference{
 				SourceID: "nexusmods",
@@ -87,6 +117,48 @@ func TestJSONGoldens(t *testing.T) {
 			// above), present when set.
 			"mod_reference_category",
 			domain.ModReference{SourceID: "nexusmods", ModID: "12345", Version: "2.0.0", Category: "User Interface"},
+		},
+		{
+			// #614: recorded FOMOD choices, in Vortex's choices shape plus
+			// lmm's optional index, beside the installer's config hash.
+			"mod_reference_fomod",
+			domain.ModReference{SourceID: "nexusmods", ModID: "12604", Version: "2.0.0", FileIDs: []string{"37471"}, Fomod: sampleFomodChoices()},
+		},
+		{
+			"fomod_choices",
+			sampleFomodChoices(),
+		},
+		{
+			// #634: choices recorded per file, keyed by file id, for a mod
+			// whose files each carry an installer.
+			"mod_reference_fomod_files",
+			domain.ModReference{SourceID: "nexusmods", ModID: "43532", Version: "1.0", FileIDs: []string{"100", "101"},
+				FomodFiles: domain.FomodFiles{"100": sampleFomodChoices(), "101": {ConfigSHA256: "cd34", Steps: []fomod.StepChoice{}}}},
+		},
+		{
+			// #634: with the layer-order hint a collection's rules set.
+			"mod_reference_fomod_order",
+			domain.ModReference{SourceID: "nexusmods", ModID: "43532", Version: "1.0", FileIDs: []string{"100", "101"},
+				FomodFiles: domain.FomodFiles{"100": {ConfigSHA256: "ab12", Steps: []fomod.StepChoice{}}, "101": {ConfigSHA256: "cd34", Steps: []fomod.StepChoice{}}},
+				FomodOrder: []string{"101", "100"}},
+		},
+		{
+			// #610: an exact file list and binary patches, keyed by the file
+			// id they describe; paths as the curator's tool wrote them.
+			"mod_reference_file_list_patches",
+			domain.ModReference{SourceID: "nexusmods", ModID: "5662", Version: "1.2.0", FileIDs: []string{"120872"},
+				FileList: domain.FileLists{"120872": {{Path: `FontSmasher\FontSmasher.dll`, MD5: "a8842e74aa57af6d038d163ef31df62f"}}},
+				Patches: domain.FilePatches{"120872": {{Path: `[CP] Animated Furniture and Stuff\content.json`, CRC32: "CABDDFC4",
+					SHA256: "0f3c4f2bd9f8c7d1ab2f0e3a0d5c6b7a8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b"}}}},
+		},
+		{
+			"file_list_entry",
+			domain.FileListEntry{Path: `r6\scripts\BrowserExtension\browser.reds`, MD5: "25aa7b0b0c4d9b7f4f3f6e5a1c2b3d4e"},
+		},
+		{
+			"file_patch",
+			domain.FilePatch{Path: `Ridgeside Village\RidgesideVillage\config.json`, CRC32: "A3A75AA6",
+				SHA256: "9b1c4f2bd9f8c7d1ab2f0e3a0d5c6b7a8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b"},
 		},
 		{
 			// #592: the source's category id (category) beside its name.
@@ -331,6 +403,58 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #605: a game that names its Wine/Proton prefix and the
+			// Windows user inside it. game.golden is the unset case, and
+			// stays byte-identical to what it was before these fields
+			// existed (both omitempty).
+			"game_prefix",
+			domain.Game{
+				ID:          "skyrim-se",
+				Name:        "Skyrim Special Edition",
+				InstallPath: "/home/user/Games/Heroic/Skyrim Special Edition",
+				ModPath:     "/home/user/Games/Heroic/Skyrim Special Edition/Data",
+				SourceIDs:   map[string]string{"nexusmods": "skyrimspecialedition"},
+				LinkMethod:  domain.LinkSymlink,
+				Prefix:      "/home/user/Games/Heroic/Prefixes/default/Skyrim Special Edition",
+				PrefixUser:  "dyoung",
+			},
+		},
+		{
+			// #606: `catalog:` names the known-games catalog entry a game
+			// is - a GOG or Epic install under a custom id. game.golden is
+			// the unset case and stays byte-identical (omitempty).
+			"game_catalog",
+			domain.Game{
+				ID:          "gog-skyrim",
+				Name:        "Skyrim Special Edition (GOG)",
+				InstallPath: "/home/user/Games/Heroic/Skyrim Special Edition",
+				ModPath:     "/home/user/Games/Heroic/Skyrim Special Edition/Data",
+				SourceIDs:   map[string]string{"nexusmods": "skyrimspecialedition"},
+				LinkMethod:  domain.LinkSymlink,
+				Adapter:     "bethesda",
+				Catalog:     "skyrim-se",
+			},
+		},
+		{
+			// #605: a Steam app whose compatdata prefix exists carries it,
+			// as information - the prefix lmm will derive. It is never
+			// written to the games.yaml the row configures.
+			"detected_game_prefix",
+			domain.DetectedGame{
+				Detector:    domain.DetectorSteam,
+				DetectorID:  "489830",
+				SteamAppID:  "489830",
+				Slug:        "skyrim-se",
+				Name:        "Skyrim Special Edition",
+				InstallPath: "/home/user/.steam/steam/steamapps/common/Skyrim Special Edition",
+				ModPath:     "/home/user/.steam/steam/steamapps/common/Skyrim Special Edition/Data",
+				NexusID:     "skyrimspecialedition",
+				Sources:     map[string]string{"nexusmods": "skyrimspecialedition"},
+				Known:       true,
+				Prefix:      "/home/user/.steam/steam/steamapps/compatdata/489830/pfx",
+			},
+		},
+		{
 			// A CURATED candidate: every field the known-games entry
 			// supplies, plus #206's "known": true.
 			"detected_game",
@@ -494,6 +618,117 @@ func TestJSONGoldens(t *testing.T) {
 					Install:   domain.HookExplicitFlags{AfterAll: true},
 					Uninstall: domain.HookExplicitFlags{AfterAll: true},
 				},
+			},
+		},
+		{
+			// #668: one known (intended) conflict, a directed mod pair.
+			"known_conflict",
+			domain.KnownConflict{Winner: "nexusmods:200", Loser: "nexusmods:100", Origin: domain.KnownConflictCollection},
+		},
+		{
+			// #668: an exported profile carries its known conflicts, so a
+			// snapshot restores them; absent when there are none.
+			"exported_profile_known_conflicts",
+			domain.ExportedProfile{
+				Name: "default", GameID: "cyberpunk2077",
+				KnownConflicts: domain.KnownConflicts{
+					{Winner: "nexusmods:200", Loser: "nexusmods:100", Origin: domain.KnownConflictCollection},
+					{Winner: "nexusmods:300", Loser: "nexusmods:200", Origin: domain.KnownConflictUser},
+				},
+			},
+		},
+		{
+			// #621: the collection format's portable game identity.
+			"collection_game",
+			domain.CollectionGame{
+				Name: "Cyberpunk 2077", SteamAppID: "1091500",
+				Sources:  map[string]string{"nexusmods": "cyberpunk2077"},
+				Versions: []string{"2.5.0.0"},
+			},
+		},
+		{
+			// #660: why a collection item is not installed.
+			"collection_todo",
+			domain.CollectionTodo{Reason: domain.TodoGonePin, Name: "Removed Mod", Detail: "NexusMods no longer offers file 5000",
+				FileIDs: []string{"5000", "5001"}, CanSkipFile: true},
+		},
+		{
+			"mod_reference_todo",
+			domain.ModReference{SourceID: "nexusmods", ModID: "4044", Version: "2.1", FileIDs: []string{"9000"}, FromCollection: true,
+				Todo: &domain.CollectionTodo{Reason: domain.TodoInstallerQuestions, Name: "FSMP", FomodReason: "stale"}},
+		},
+		{
+			// #687: an entry a profile import saved without installing it.
+			"mod_reference_pending_install",
+			domain.ModReference{SourceID: "curseforge", ModID: "26886", Version: "4.14.2", PendingInstall: true},
+		},
+		{
+			// #657: a gone pin an entry's current file stands in for.
+			"collection_pin",
+			domain.CollectionPin{Version: "4.3.8a", FileIDs: []string{"733846"}},
+		},
+		{
+			"mod_reference_substituted_for",
+			domain.ModReference{SourceID: "nexusmods", ModID: "266", Version: "4.3.9", FileIDs: []string{"800000"}, FromCollection: true,
+				SubstitutedFor: &domain.CollectionPin{Version: "4.3.8a", FileIDs: []string{"733846"}}},
+		},
+		{
+			"collection_origin",
+			domain.CollectionOrigin{SourceID: "nexusmods", Slug: "iszwwe", Revision: 484, URL: "https://www.nexusmods.com/games/cyberpunk2077/collections/iszwwe", Author: "curator"},
+		},
+		{
+			// #622: the origin of a profile imported from an https address.
+			"collection_origin_import_url",
+			domain.CollectionOrigin{Author: "curator", ImportURL: "https://example.invalid/shared/coop.lmmc"},
+		},
+		{
+			// #674: with the address's HTTP validators.
+			"collection_origin_import_url_validators",
+			domain.CollectionOrigin{ImportURL: "https://example.invalid/shared/coop.lmmc", ETag: `W/"5f2b-1a"`, LastModified: "Sun, 22 Nov 2026 10:00:00 GMT"},
+		},
+		{
+			"collection_external_item",
+			domain.CollectionExternalItem{Name: "Tool", URL: "https://example.invalid/tool", Instructions: "Install it by hand."},
+		},
+		{
+			// #616: a profile's plugins: block - its order and its rules.
+			"profile_plugins",
+			domain.ProfilePlugins{
+				Order: []domain.PluginEntry{{Name: "SkyUI_SE.esp", Enabled: true}, {Name: "Optional Thing.esp", Enabled: false}},
+				Rules: domain.PluginRules{
+					Groups:  []domain.PluginGroup{{Name: "Late Loaders", After: []string{"default"}}},
+					Plugins: []domain.PluginRule{{Name: "Patch.esp", Group: "Late Loaders", After: []string{"SkyUI_SE.esp"}}},
+				},
+			},
+		},
+		{
+			"plugin_entry",
+			domain.PluginEntry{Name: "Optional Thing.esp", Enabled: false},
+		},
+		{
+			"plugin_rules",
+			domain.PluginRules{Plugins: []domain.PluginRule{{Name: "Patch.esp", Req: []string{"Base.esm"}}}},
+		},
+		{
+			"plugin_group",
+			domain.PluginGroup{Name: "Late Loaders", After: []string{"default"}},
+		},
+		{
+			"plugin_rule",
+			domain.PluginRule{Name: "Patch.esp", Group: "Late Loaders", After: []string{"SkyUI_SE.esp"}, Req: []string{"Base.esm"}},
+		},
+		{
+			"collection_file_ref",
+			domain.CollectionFileRef{ID: "123", MD5: "25aa0000000000000000000000000000", Size: 1234567},
+		},
+		{
+			// A profile imported from a collection document: its identity
+			// (with the curator's origin) and its unfetchable items.
+			"collection_info",
+			domain.CollectionInfo{
+				ID: "2f8c7a3e-0000-4000-8000-000000000001", Version: 3, Title: "Welcome to Night City",
+				Author: "curator", Description: "A curated list.", InstallInstructions: "Run the game once first.",
+				Origin: &domain.CollectionOrigin{SourceID: "nexusmods", Slug: "iszwwe", Revision: 484},
 			},
 		},
 		{

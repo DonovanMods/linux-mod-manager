@@ -1,0 +1,21 @@
+{
+  "game_id": "wow",
+  "profile": "default",
+  "updates": [],
+  "replaced_files": [
+    {
+      "source_id": "curseforge",
+      "mod_id": "26886",
+      "mod_name": "TradeSkillMaster",
+      "paths": [
+        {
+          "path": "Interface/AddOns/TradeSkillMaster/App/API.lua"
+        },
+        {
+          "path": "Interface/AddOns/TradeSkillMaster/TradeSkillMaster.toc"
+        }
+      ],
+      "note": "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as an addon's own updater), and will be kept; the game will not get v4.15.11 until they are restored (`lmm mod restore 26886 -s curseforge`)"
+    }
+  ]
+}

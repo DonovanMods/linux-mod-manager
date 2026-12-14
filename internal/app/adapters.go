@@ -2,8 +2,11 @@ package app
 
 import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/bepinex"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/bethesda"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/cyberpunk2077"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/d2r"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/icarus"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/modtypes"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 )
 
@@ -35,9 +38,20 @@ import (
 // rules, the config routing, the loader precondition and the loader verify
 // tier come with it. Nothing in games.yaml has to change for that either.
 // d2r is never derived: only Battle.net detection's catalog entry for
-// Diablo II: Resurrected (#546) names it.
+// Diablo II: Resurrected (#546) names it. bethesda (#606) is never derived
+// either: the Steam catalog prefills it for the Tier 1 Bethesda games a
+// detection adds, and a game already in games.yaml gets it only from the
+// user (`lmm game edit --adapter bethesda`), which verify and the game page
+// suggest. The modtypes adapters (#635: witcher3, baldurs-gate-3) are the
+// same: the catalog prefills them, and nothing derives them, and so is
+// cyberpunk2077 (#620), whose archive load order the catalog brings with it.
 func RegisterAdapters(svc *core.Service) {
 	svc.RegisterAdapter(icarus.New())
 	svc.RegisterAdapter(bepinex.New())
 	svc.RegisterAdapter(d2r.New())
+	svc.RegisterAdapter(bethesda.New())
+	svc.RegisterAdapter(cyberpunk2077.New())
+	for _, a := range modtypes.All() {
+		svc.RegisterAdapter(a)
+	}
 }

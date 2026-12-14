@@ -20,8 +20,11 @@ const modulePrefix = "github.com/DonovanMods/linux-mod-manager/v2/"
 var adapterPackages = []string{
 	"internal/adapter",
 	"internal/adapter/bepinex",
+	"internal/adapter/bethesda",
+	"internal/adapter/cyberpunk2077",
 	"internal/adapter/icarus",
 	"internal/adapter/d2r",
+	"internal/adapter/modtypes",
 }
 
 // allowedImports are the intra-module packages an adapter package may

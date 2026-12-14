@@ -1,0 +1,35 @@
+{
+  "mod": {
+    "id": "26886",
+    "source_id": "curseforge",
+    "name": "TradeSkillMaster",
+    "version": "4.15.9",
+    "author": "",
+    "summary": "",
+    "description": "",
+    "game_id": "wow",
+    "category": "",
+    "downloads": 0,
+    "picture_url": "",
+    "source_url": "",
+    "files": [],
+    "dependencies": [],
+    "profile_name": "default",
+    "update_policy": "notify",
+    "installed_at": "2026-08-27T12:00:00Z",
+    "enabled": true,
+    "deployed": true,
+    "link_method": "symlink",
+    "manual_download": false,
+    "convert_paks": false,
+    "external": true,
+    "managed_elsewhere": true,
+    "managed_by": "TSM app"
+  },
+  "locked": false,
+  "update_policy": "notify",
+  "files_set_aside": 756,
+  "notes": [
+    "Warning: could not record the profile's enabled state: permission denied"
+  ]
+}

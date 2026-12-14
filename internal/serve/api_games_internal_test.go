@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/bethesda"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/app"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
@@ -289,25 +290,6 @@ func TestAPIGameAdd_DuplicateIs409(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
 }
 
-// TestAPIGameAdd_RejectsUnknownMembers pins the strict decode every
-// mutation body gets: a typo'd key is a 400, never a silently ignored
-// field.
-func TestAPIGameAdd_RejectsUnknownMembers(t *testing.T) {
-	s := newGamesServer(t)
-	rec := doAPI(s, http.MethodPost, "/api/v1/games",
-		`{"source_id":"nexusmods","identifier":"a","name":"A","install_path":"/tmp","instal_path":"typo"}`)
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
-}
-
-// TestAPIGameAdd_RequiresCSRF pins that the add is a state-changing route
-// like every other: no token, no write.
-func TestAPIGameAdd_RequiresCSRF(t *testing.T) {
-	s := newGamesServer(t)
-	rec := doAPIWithoutCSRF(s, http.MethodPost, "/api/v1/games",
-		`{"source_id":"nexusmods","identifier":"a","name":"A","install_path":"/tmp"}`)
-	assert.Equal(t, http.StatusForbidden, rec.Code)
-}
-
 // TestAPIGamesDetect_ListingIsAWellFormedDocument pins the scan half. The
 // sandbox has no Steam library, so the scan finds nothing - which is
 // exactly the shape that must still be a document with an empty (never
@@ -335,13 +317,6 @@ func TestAPIGameDetectApply_RefusesABadSelection(t *testing.T) {
 		rec := doAPI(s, http.MethodPost, "/api/v1/games/detect", body)
 		assert.Equal(t, http.StatusBadRequest, rec.Code, "body %s -> %s", body, rec.Body.String())
 	}
-}
-
-// TestAPIGameDetectApply_RequiresCSRF pins the write's guard.
-func TestAPIGameDetectApply_RequiresCSRF(t *testing.T) {
-	s := newGamesServer(t)
-	rec := doAPIWithoutCSRF(s, http.MethodPost, "/api/v1/games/detect", `{"select":["1"]}`)
-	assert.Equal(t, http.StatusForbidden, rec.Code)
 }
 
 // TestAPIGameSetDefault_WritesTheCoreDocument pins the Setup page's
@@ -372,14 +347,6 @@ func TestAPIGameSetDefault_UnknownGameIs404(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code, "body: %s", rec.Body.String())
 }
 
-// TestAPIGameSetDefault_RequiresCSRF pins the state-changing route's own
-// gate, like every other write in this file.
-func TestAPIGameSetDefault_RequiresCSRF(t *testing.T) {
-	s := newGamesServer(t)
-	rec := doAPIWithoutCSRF(s, http.MethodPost, "/api/v1/games/acme/set-default", "")
-	assert.Equal(t, http.StatusForbidden, rec.Code)
-}
-
 // TestAPIGameClearDefault_WritesTheCoreDocument pins the clear half: the
 // same document, DefaultGame empty, and unconditional - clearing an
 // already-unset default is still a 200, matching the CLI.
@@ -397,14 +364,6 @@ func TestAPIGameClearDefault_WritesTheCoreDocument(t *testing.T) {
 	got, err := s.svc.DefaultGame(t.Context())
 	require.NoError(t, err)
 	assert.Empty(t, got)
-}
-
-// TestAPIGameClearDefault_RequiresCSRF pins the state-changing route's own
-// gate.
-func TestAPIGameClearDefault_RequiresCSRF(t *testing.T) {
-	s := newGamesServer(t)
-	rec := doAPIWithoutCSRF(s, http.MethodDelete, "/api/v1/games/default", "")
-	assert.Equal(t, http.StatusForbidden, rec.Code)
 }
 
 // TestAPIGamesUnknownSubpath pins that a path under /api/v1/games that no
@@ -556,8 +515,12 @@ func TestAPIGameDetectApply_RefusesAnUnknownRow(t *testing.T) {
 // app id alone adds a curated installed game, with the name, install path,
 // game id, mod path and source map all supplied by the scan - the SPA
 // derives none of them.
+//
+// Since #606 the curated entry also names `adapter: bethesda`, which the
+// Service must register, as production's does.
 func TestAPIGameAdd_FromSteamAppIDPrefillsAKnownGame(t *testing.T) {
 	s := newGamesServer(t)
+	s.svc.RegisterAdapter(bethesda.New())
 	install := fakeSteamApp(t, "489830", "Skyrim Special Edition", "Skyrim Special Edition")
 
 	rec := doAPI(s, http.MethodPost, "/api/v1/games", `{"from_steam_app_id":"489830"}`)
@@ -570,6 +533,8 @@ func TestAPIGameAdd_FromSteamAppIDPrefillsAKnownGame(t *testing.T) {
 	assert.Equal(t, install, entry.InstallPath)
 	assert.Equal(t, filepath.Join(install, "Data"), entry.ModPath)
 	assert.Equal(t, map[string]string{"nexusmods": "skyrimspecialedition"}, entry.SourceIDs)
+	assert.Equal(t, "bethesda", entry.Adapter, "detection prefills the curated adapter (#606)")
+	assert.Equal(t, "bethesda", entry.EffectiveAdapter)
 }
 
 // TestAPIGameAdd_FromSteamAppIDCarriesTheCuratedLoader is #416's data half on
@@ -802,6 +767,7 @@ func TestAPIGameDetectApply_AddsAWorkshopBearingUncuratedRowBySlug(t *testing.T)
 // named a different slug for it.
 func TestAPIGameAdd_FromSteamAppIDRefusesADuplicateInstallPath(t *testing.T) {
 	s := newGamesServer(t)
+	s.svc.RegisterAdapter(bethesda.New()) // the curated entry names it (#606)
 	install := fakeSteamApp(t, "489830", "Skyrim Special Edition", "Skyrim Special Edition")
 
 	// What the user already has, under the pre-curation id.

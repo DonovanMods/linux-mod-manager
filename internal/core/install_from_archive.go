@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 )
 
 // ErrArchiveModInstalled is PlanImportArchive's refusal of an install from a
@@ -80,7 +81,7 @@ func (s *Service) identifyInstallArchive(ctx context.Context, game *domain.Game,
 
 	var matched *domain.DownloadableFile
 	if srcMod != nil {
-		files, err := s.GetModFiles(ctx, game, opts.SourceID, srcMod)
+		files, err := s.GetModFiles(withFreshFileLists(ctx), game, opts.SourceID, srcMod) // #676: matched against a file in hand - the source's own list
 		if err != nil {
 			warn("could not fetch %s's files from %s: %v", plan.Mod.Name, opts.SourceID, err)
 		} else {
@@ -91,12 +92,16 @@ func (s *Service) identifyInstallArchive(ctx context.Context, game *domain.Game,
 					plan.Expected.Version = domain.EffectiveInstalledVersion(srcMod.Version, []*domain.DownloadableFile{expected})
 				}
 			}
-			c := classifyArchive(files, name, plan.Expected)
+			c, err := classifyArchive(ctx, files, plan.Archive, name, plan.Expected, true)
+			if err != nil {
+				return err
+			}
 			plan.Match, plan.MatchedFile, plan.MatchNormalized, matched = c.match, c.ref, c.normalized, c.file
+			plan.SameName, plan.MatchedBy, plan.Candidates, plan.MatchNote = c.sameName, c.matchedBy, c.candidates, c.note
 		}
 	}
 
-	version, fileID, err := resolveArchiveVersion(plan.MatchedFile, name, opts.Version, opts.SourceID, opts.ModID)
+	version, fileID, err := resolveArchiveVersion(plan.MatchedFile, name, opts.Version, opts.SourceID, opts.ModID, plan.SameName, plan.MatchNote)
 	if err != nil {
 		return err
 	}
@@ -107,18 +112,38 @@ func (s *Service) identifyInstallArchive(ctx context.Context, game *domain.Game,
 	// A mismatch is not repeated here: Match/Expected/MatchedFile state it,
 	// and each frontend words it beside its own way to proceed.
 	if plan.Match != ArchiveMatchMismatch && fileID == "" {
-		warn("%s", noFileIDWarning(name))
+		noFileID(&plan.MatchNote, name, warn)
 	}
 	// The ingest caches straight under the resolved version, so there is no
 	// enrichment rename to make - and whether that entry already exists is
 	// asked of the version it will actually be written at.
 	plan.ident.version = version
-	plan.EntryPreExists = s.GetGameCache(game).Exists(game.ID, plan.ident.sourceID, plan.ident.modID, version)
+	// #639: the entry this archive's file fills - its own set's, not
+	// another's at the version.
+	entry := cache.Key{GameID: game.ID, SourceID: plan.ident.sourceID, ModID: plan.ident.modID, Version: version}
+	if fileID != "" {
+		entry = s.ingestEntry(ctx, game, profileName, domain.Mod{SourceID: plan.ident.sourceID, ID: plan.ident.modID, Version: version}, []string{fileID}, fileID, opts.Fomod)
+	} else if archiveEntryApplies(plan.ident.sourceID, nil) {
+		// #644: an archive no source file is fills its own entry.
+		entry, plan.archiveSum = s.archiveIngestEntry(ctx, game, profileName, domain.Mod{SourceID: plan.ident.sourceID, ID: plan.ident.modID, Version: version}, plan.Archive, opts.Fomod)
+	}
+	plan.EntryPreExists = s.GetGameCache(game).Exists(entry)
 
 	if srcMod != nil {
 		plan.UnmetDependencies = s.unmetDependencies(ctx, game, profileName, opts.SourceID, srcMod, plan.Mod.Name, warn)
 	}
 	return nil
+}
+
+// MismatchError is the refusal ApplyImportArchive returns for this install
+// from a file when it is a mismatch, for a frontend that words it
+// beforehand; nil when it is not.
+func (p *ImportArchivePlan) MismatchError() *ArchiveMismatchError {
+	if p.Match != ArchiveMatchMismatch || p.Expected == nil {
+		return nil
+	}
+	return &ArchiveMismatchError{ArchiveName: filepath.Base(p.Archive), Advertised: *p.Expected, Matched: p.MatchedFile, Install: true,
+		SameName: p.SameName, MatchedBy: p.MatchedBy, Candidates: p.Candidates}
 }
 
 // expectedInstallFile is the file an install of this mod would download:

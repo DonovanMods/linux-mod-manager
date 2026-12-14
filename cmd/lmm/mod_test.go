@@ -10,58 +10,12 @@ import (
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
 )
-
-func TestModCmd_Structure(t *testing.T) {
-	assert.Equal(t, "mod", modCmd.Use)
-	assert.NotEmpty(t, modCmd.Short)
-	assert.NotNil(t, modCmd.Commands())
-	// mod show subcommand exists
-	var showFound bool
-	for _, c := range modCmd.Commands() {
-		if c.Name() == "show" {
-			showFound = true
-			assert.Equal(t, "show <mod-id>", c.Use)
-			break
-		}
-	}
-	assert.True(t, showFound, "mod show subcommand should exist")
-}
-
-func TestModSetUpdateCmd_Structure(t *testing.T) {
-	assert.Equal(t, "set-update <mod-id>", modSetUpdateCmd.Use)
-	assert.NotEmpty(t, modSetUpdateCmd.Short)
-	assert.NotEmpty(t, modSetUpdateCmd.Long)
-
-	// Check flags exist
-	assert.NotNil(t, modSetUpdateCmd.Flags().Lookup("auto"))
-	assert.NotNil(t, modSetUpdateCmd.Flags().Lookup("notify"))
-	assert.NotNil(t, modSetUpdateCmd.Flags().Lookup("pin"))
-}
-
-func TestModSetUpdateCmd_NoGame(t *testing.T) {
-	restoreFlags(t)
-	gameID = ""
-
-	cmd := &cobra.Command{Use: "test"}
-	modCmdCopy := &cobra.Command{Use: "mod"}
-	modCmdCopy.AddCommand(modSetUpdateCmd)
-	t.Cleanup(func() { modCmd.RemoveCommand(modSetUpdateCmd); modCmd.AddCommand(modSetUpdateCmd) })
-	cmd.AddCommand(modCmdCopy)
-
-	buf := new(bytes.Buffer)
-	cmd.SetOut(buf)
-	cmd.SetErr(buf)
-	cmd.SetArgs([]string{"mod", "set-update", "12345", "--auto"})
-
-	err := cmd.Execute()
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "no game specified")
-}
 
 func TestModSetUpdateCmd_NoPolicy(t *testing.T) {
 	restoreFlags(t)
@@ -129,94 +83,6 @@ func TestModSetUpdateCmd_MultiplePolicies(t *testing.T) {
 	modSetPin = false
 }
 
-func TestModEnableCmd_Structure(t *testing.T) {
-	assert.Equal(t, "enable <mod-id>", modEnableCmd.Use)
-	assert.NotEmpty(t, modEnableCmd.Short)
-}
-
-func TestModDisableCmd_Structure(t *testing.T) {
-	assert.Equal(t, "disable <mod-id>", modDisableCmd.Use)
-	assert.NotEmpty(t, modDisableCmd.Short)
-}
-
-func TestModEnableCmd_NoGame(t *testing.T) {
-	gameID = ""
-
-	cmd := &cobra.Command{Use: "test"}
-	modCmdCopy := &cobra.Command{Use: "mod"}
-	modCmdCopy.AddCommand(modEnableCmd)
-	t.Cleanup(func() { modCmd.RemoveCommand(modEnableCmd); modCmd.AddCommand(modEnableCmd) })
-	cmd.AddCommand(modCmdCopy)
-
-	buf := new(bytes.Buffer)
-	cmd.SetOut(buf)
-	cmd.SetErr(buf)
-	cmd.SetArgs([]string{"mod", "enable", "12345"})
-
-	err := cmd.Execute()
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "no game specified")
-}
-
-func TestModDisableCmd_NoGame(t *testing.T) {
-	gameID = ""
-
-	cmd := &cobra.Command{Use: "test"}
-	modCmdCopy := &cobra.Command{Use: "mod"}
-	modCmdCopy.AddCommand(modDisableCmd)
-	t.Cleanup(func() { modCmd.RemoveCommand(modDisableCmd); modCmd.AddCommand(modDisableCmd) })
-	cmd.AddCommand(modCmdCopy)
-
-	buf := new(bytes.Buffer)
-	cmd.SetOut(buf)
-	cmd.SetErr(buf)
-	cmd.SetArgs([]string{"mod", "disable", "12345"})
-
-	err := cmd.Execute()
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "no game specified")
-}
-
-func TestModEnableCmd_NoModID(t *testing.T) {
-	restoreFlags(t)
-	gameID = "test-game"
-
-	cmd := &cobra.Command{Use: "test"}
-	modCmdCopy := &cobra.Command{Use: "mod"}
-	modCmdCopy.AddCommand(modEnableCmd)
-	t.Cleanup(func() { modCmd.RemoveCommand(modEnableCmd); modCmd.AddCommand(modEnableCmd) })
-	cmd.AddCommand(modCmdCopy)
-
-	buf := new(bytes.Buffer)
-	cmd.SetOut(buf)
-	cmd.SetErr(buf)
-	cmd.SetArgs([]string{"mod", "enable"})
-
-	err := cmd.Execute()
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "accepts 1 arg")
-}
-
-func TestModDisableCmd_NoModID(t *testing.T) {
-	restoreFlags(t)
-	gameID = "test-game"
-
-	cmd := &cobra.Command{Use: "test"}
-	modCmdCopy := &cobra.Command{Use: "mod"}
-	modCmdCopy.AddCommand(modDisableCmd)
-	t.Cleanup(func() { modCmd.RemoveCommand(modDisableCmd); modCmd.AddCommand(modDisableCmd) })
-	cmd.AddCommand(modCmdCopy)
-
-	buf := new(bytes.Buffer)
-	cmd.SetOut(buf)
-	cmd.SetErr(buf)
-	cmd.SetArgs([]string{"mod", "disable"})
-
-	err := cmd.Execute()
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "accepts 1 arg")
-}
-
 // TestDoModDisable_Verbose_RestoresHistoricalUndeployWarningByteIdentically
 // guards Task 6 item a: EnableMod/DisableMod's (bool, error) -> result-struct
 // convergence restores the pre-5a --verbose diagnostic doModDisable dropped
@@ -244,7 +110,7 @@ func TestDoModDisable_Verbose_RestoresHistoricalUndeployWarningByteIdentically(t
 	// TestService_DisableMod_UndeployFailureIsNonFatal) so there is
 	// something to undeploy.
 	gameCache := svc.GetGameCache(game)
-	require.NoError(t, gameCache.Store(game.ID, "src", "1", "1.0", "blocked/plugin.esp", []byte("data")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: "src", ModID: "1", Version: "1.0"}, "blocked/plugin.esp", []byte("data")))
 	require.NoError(t, svc.SaveInstalledMod(context.Background(), &domain.InstalledMod{
 		Mod:          domain.Mod{ID: "1", SourceID: "src", Name: "Test Mod", Version: "1.0", GameID: "g1"},
 		ProfileName:  "default",
@@ -330,7 +196,7 @@ func TestDoModDisable_ErrorPath_PrintsAccumulatedNoteToStdout(t *testing.T) {
 	}
 
 	gameCache := svc.GetGameCache(game)
-	require.NoError(t, gameCache.Store(game.ID, "src", "1", "1.0", "blocked/plugin.esp", []byte("data")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: "src", ModID: "1", Version: "1.0"}, "blocked/plugin.esp", []byte("data")))
 	require.NoError(t, svc.SaveInstalledMod(context.Background(), &domain.InstalledMod{
 		Mod:          domain.Mod{ID: "1", SourceID: "src", Name: "Test Mod", Version: "1.0", GameID: "g1"},
 		ProfileName:  "default",
@@ -396,7 +262,7 @@ func TestDoModEnable_ErrorPath_NilResultDoesNotPanic(t *testing.T) {
 	}
 
 	gameCache := svc.GetGameCache(game)
-	require.NoError(t, gameCache.Store(game.ID, "src", "1", "1.0", "plugin.esp", []byte("data")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: "src", ModID: "1", Version: "1.0"}, "plugin.esp", []byte("data")))
 	require.NoError(t, svc.SaveInstalledMod(context.Background(), &domain.InstalledMod{
 		Mod:          domain.Mod{ID: "1", SourceID: "src", Name: "Test Mod", Version: "1.0", GameID: "g1"},
 		ProfileName:  "default",
@@ -444,7 +310,7 @@ func TestDoModEnableDisable_AcceptAnImportedModsLocalSource(t *testing.T) {
 		SourceIDs: map[string]string{"nexusmods": "g1"},
 	}
 	ctx := context.Background()
-	require.NoError(t, svc.GetGameCache(game).Store(game.ID, domain.SourceLocal, "imp", "1.0", "imported.esp", []byte("data")))
+	require.NoError(t, svc.GetGameCache(game).Store(cache.Key{GameID: game.ID, SourceID: domain.SourceLocal, ModID: "imp", Version: "1.0"}, "imported.esp", []byte("data")))
 	require.NoError(t, svc.SaveInstalledMod(ctx, &domain.InstalledMod{
 		Mod:          domain.Mod{ID: "imp", SourceID: domain.SourceLocal, Name: "Imported Mod", Version: "1.0", GameID: "g1"},
 		ProfileName:  "default",

@@ -39,7 +39,15 @@ import { PurgePlanView } from "./plan_purge.js";
 import { ProfileSyncPlanView } from "./plan_profile_sync.js";
 import { RelinkPlanView } from "./plan_mod_relink.js";
 import { CopyModPlanView } from "./plan_mod_copy.js";
+import { FomodReconfigurePlanView } from "./plan_mod_fomod.js";
+import { RestoreReplacedPlanView } from "./plan_mod_restore.js";
 import { SnapshotRestorePlanView } from "./plan_snapshot_restore.js";
+import { CollectionUpdatePlanView } from "./plan_collection_update.js";
+import { ProfileFillPlanView } from "./plan_profile_fill.js";
+import { CollectionFinishPlanView } from "./plan_collection_finish.js";
+import { GamePrunePlanView } from "./plan_game_prune.js";
+import { ProfileRemoveEntryPlanView } from "./plan_profile_remove_entry.js";
+import { CachePrunePlanView } from "./plan_cache_prune.js";
 
 // issue 332 (issue 330 carry-2's own promise kept): "updates", "verify_fix" and
 // "profile_import" each get their real renderer here, replacing the
@@ -74,10 +82,32 @@ const renderers = {
   mod_relink: RelinkPlanView,
   // issue 437: "Copy to profile…" on a library row and the mod panel.
   mod_copy: CopyModPlanView,
+  // issue 615: "Reconfigure installer…" - its questions follow in the
+  // installer wizard.
+  mod_fomod: FomodReconfigurePlanView,
+  // issue 683: "Restore lmm's files…" on a Health row of files replaced
+  // outside lmm - every file it overwrites, listed.
+  mod_restore: RestoreReplacedPlanView,
+  // issue 613: "Update collection…" in the profiles modal.
+  collection_update: CollectionUpdatePlanView,
+  // issue 608: filling a collection profile's pending mods from the
+  // archives the user dropped.
+  profile_fill: ProfileFillPlanView,
+  // issue 660: Finish collection - resolving a collection profile's items
+  // left to finish.
+  collection_finish: CollectionFinishPlanView,
   // issue 350's one job-shaped snapshot operation. Create and delete are
   // single-step writes with nothing to preview (api_snapshots.go), so
   // they have no plan kind and need no renderer.
   snapshot_restore: SnapshotRestorePlanView,
+  // issue 678: Setup > Storage's "Prune…" - every version it removes, with
+  // its size.
+  cache_prune: CachePrunePlanView,
+  // issue 687: Setup > Games' "Unknown games" - lmm's records of game ids
+  // games.yaml does not list, and the one-entry removal a Health row's
+  // "Remove from profile…" opens.
+  game_prune: GamePrunePlanView,
+  profile_remove_entry: ProfileRemoveEntryPlanView,
 };
 
 /** GenericPlanView is the fallback: the plan document, rendered as data. */

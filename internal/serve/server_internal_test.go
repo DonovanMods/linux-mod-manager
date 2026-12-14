@@ -56,9 +56,10 @@ func TestServeGraceful_InFlightRequestCompletesAfterCancel(t *testing.T) {
 	var respErr error
 	var status int
 	respDone := make(chan struct{})
+	client := privateHTTPClient(t)
 	go func() {
 		defer close(respDone)
-		resp, err := http.Get("http://" + ln.Addr().String() + "/")
+		resp, err := client.Get("http://" + ln.Addr().String() + "/")
 		if err != nil {
 			respErr = err
 			return
@@ -122,8 +123,9 @@ func TestServeGraceful_ExpiredGracePeriodStillReturns(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- serveGraceful(ctx, httpSrv, ln, 50*time.Millisecond, nil) }()
 
+	client := privateHTTPClient(t)
 	go func() {
-		resp, err := http.Get("http://" + ln.Addr().String() + "/")
+		resp, err := client.Get("http://" + ln.Addr().String() + "/")
 		if err == nil {
 			_ = resp.Body.Close()
 		}
@@ -177,8 +179,9 @@ func TestServer_Options_ShutdownGrace_ReachesServe(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ctx) }()
 
+	client := privateHTTPClient(t)
 	go func() {
-		resp, err := http.Get("http://" + srv.ln.Addr().String() + "/__test/slow")
+		resp, err := client.Get("http://" + srv.ln.Addr().String() + "/__test/slow")
 		if err == nil {
 			_ = resp.Body.Close()
 		}

@@ -116,7 +116,7 @@ func doModUnskipUpdate(ctx context.Context, service *core.Service, game *domain.
 // itself, or, for a Workshop item whose version is a content id (#428),
 // "the newer revision".
 func skippedTarget(service *core.Service, mod domain.InstalledMod, version string) string {
-	if workshopVersioned(service, &mod.Mod, mod.External) {
+	if workshopVersioned(service, &mod.Mod, mod.SourceExternal()) {
 		return "to the newer revision"
 	}
 	return version

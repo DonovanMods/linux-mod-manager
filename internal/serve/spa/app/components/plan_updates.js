@@ -29,6 +29,8 @@ import {
 } from "../modrows.js";
 import { displayVersion, displayUpdateTarget } from "../version.js";
 import { PlanAdvanced, ApplyOption } from "./planoptions.js";
+import { PlanCachePrune } from "./planprune.js";
+import { ReplacedFilesNotes } from "./planwarnings.js";
 
 /** rowKey identifies one UpdateBatchPlan row - the same "source:id" key
  * the plan's own request/mods took, and NotFound already reports in. */
@@ -90,6 +92,7 @@ export function UpdatesBatchPlanView({ plan, modal, actions }) {
       <p class="plan__summary">
         ${`${updates.length} update${updates.length === 1 ? "" : "s"} selected.`}
       </p>
+      <${ReplacedFilesNotes} groups=${plan.replaced_files} />
       ${
         lockedCount > 0 &&
         html`<h3 class="plan__heading plan__heading--warn">
@@ -140,7 +143,7 @@ export function UpdatesBatchPlanView({ plan, modal, actions }) {
                     : `${displayVersion(u.installed_mod)} → ${displayUpdateTarget(u)}`;
               return html`
                 <li key=${key} class="plan__mod">
-                  <label>
+                  <label class="form-check">
                     <input
                       type="checkbox"
                       checked
@@ -148,10 +151,13 @@ export function UpdatesBatchPlanView({ plan, modal, actions }) {
                       aria-label=${`Drop ${u.installed_mod.name} from this batch`}
                       onChange=${() => drop(key)}
                     />
-                    <span class="plan__mod-name">${u.installed_mod.name}</span
-                    >${" "}
-                    <span class="plan__mod-detail ${skipped ? "" : "mono"}"
-                      >${detail}</span
+                    <span
+                      ><span class="plan__mod-name"
+                        >${u.installed_mod.name}</span
+                      >${" "}
+                      <span class="plan__mod-detail ${skipped ? "" : "mono"}"
+                        >${detail}</span
+                      ></span
                     >
                   </label>
                 </li>
@@ -175,6 +181,10 @@ export function UpdatesBatchPlanView({ plan, modal, actions }) {
           </section>
         `
       }
+      <${PlanCachePrune}
+        summary=${plan.cache_prune}
+        testID="updates-cache-prune"
+      />
 
       <${PlanAdvanced}>
         <${ApplyOption}

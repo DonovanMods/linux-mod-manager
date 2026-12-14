@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,16 +18,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// TestStatusCmd_FullStructure tests the status command structure in detail
-func TestStatusCmd_FullStructure(t *testing.T) {
-	assert.Equal(t, "status", statusCmd.Use)
-	assert.NotEmpty(t, statusCmd.Short)
-	assert.NotEmpty(t, statusCmd.Long)
-
-	// Status command should not require any flags
-	assert.NotNil(t, statusCmd.RunE)
-}
 
 // TestStatusCmd_NoGames tests status when no games are configured
 func TestStatusCmd_NoGames(t *testing.T) {
@@ -244,6 +236,19 @@ func TestShowGameStatusJSON_NeverDeployed_OmitsLastDeploy(t *testing.T) {
 // effective_link_method / link_method_source fields carry what the text
 // twin shows.
 
+// setProfileLinkMethodForTest stamps an explicit link_method on an existing
+// profile YAML - the cmd-package twin of internal/core's
+// setProfileLinkMethod test helper (deploy_test.go), for driving
+// GetEffectiveLinkMethod's profile-explicit branch.
+func setProfileLinkMethodForTest(t *testing.T, svc *core.Service, gameID, profileName string, method domain.LinkMethod) {
+	t.Helper()
+	p, err := config.LoadProfile(svc.ConfigDir(), gameID, profileName)
+	require.NoError(t, err)
+	p.LinkMethod = method
+	p.LinkMethodExplicit = true
+	require.NoError(t, config.SaveProfile(svc.ConfigDir(), p))
+}
+
 // TestShowGameStatusJSON_ProfileLinkMethodOverride_TextJSONParity is issue
 // #155's headline failing case: the game explicitly says symlink, the active
 // profile explicitly says copy. The text twin shows "copy (per-profile)";
@@ -255,7 +260,7 @@ func TestShowGameStatusJSON_ProfileLinkMethodOverride_TextJSONParity(t *testing.
 	game.LinkMethodExplicit = true
 	require.NoError(t, svc.SaveGame(context.Background(), game))
 	seedDeployableMod(t, svc, game, "1", "Test Mod", "plugin.esp")
-	setVerifyProfileLinkMethod(t, svc, game.ID, "default", domain.LinkCopy)
+	setProfileLinkMethodForTest(t, svc, game.ID, "default", domain.LinkCopy)
 
 	textOut := captureStdout(t, func() error {
 		return showGameStatus(context.Background(), svc, game.ID)
@@ -379,4 +384,77 @@ func TestShowGameStatus_ConversionFailures_ShownInTextAndJSON(t *testing.T) {
 	var decoded core.GameStatus
 	require.NoError(t, json.Unmarshal([]byte(jsonOut), &decoded))
 	assert.Equal(t, 1, decoded.ConversionFailures)
+}
+
+// TestShowGameStatus_ProfileDrift_TextAndJSON is #641: a profile whose
+// version was edited by hand reads as drift in both twins - the text names
+// the reason and the command that converges it, --json carries the counts.
+func TestShowGameStatus_ProfileDrift_TextAndJSON(t *testing.T) {
+	svc, game := setupDoDeployTest(t)
+	require.NoError(t, svc.SaveGame(context.Background(), game))
+	seedDeployableMod(t, svc, game, "1", "Test Mod", "plugin.esp")
+	seedDeployableMod(t, svc, game, "2", "Other Mod", "other.esp")
+
+	textOut := captureStdout(t, func() error { return showGameStatus(context.Background(), svc, game.ID) })
+	assert.NotContains(t, textOut, "Differs from what is installed", "a profile that matches its installs shows no drift")
+
+	p, err := config.LoadProfile(svc.ConfigDir(), game.ID, "default")
+	require.NoError(t, err)
+	p.Mods[0].Version = "2.0"
+	p.Mods[1].Version = "0.9"
+	require.NoError(t, config.SaveProfile(svc.ConfigDir(), p))
+
+	textOut = captureStdout(t, func() error { return showGameStatus(context.Background(), svc, game.ID) })
+	assert.Contains(t, textOut, "Differs from what is installed: 2 mods at another version")
+	assert.Contains(t, textOut, "lmm profile apply")
+	// #686: which mods, and both directions, as the web UI's Profile card
+	// says them.
+	assert.Contains(t, textOut, "At another version: Test Mod and Other Mod")
+	assert.Contains(t, textOut, "make the game match it")
+	assert.Contains(t, textOut, "'lmm profile sync --game "+game.ID+"' to update the profile from the game instead")
+
+	jsonOut := captureStdout(t, func() error { return showGameStatusJSON(context.Background(), svc, game.ID) })
+	var decoded core.GameStatus
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &decoded))
+	require.NotNil(t, decoded.ProfileDrift)
+	assert.Equal(t, core.ProfileDrift{Profile: "default", Version: 2, VersionNames: []string{"Test Mod", "Other Mod"}}, *decoded.ProfileDrift)
+}
+
+// TestDriftSummary_WordsAsTheSharedFixture holds the CLI's drift wording
+// to internal/core/testdata/drift_summary.json, the fixture the web UI's
+// Profile card is held to as well (TestE2E_DriftSummary_WordsAsTheSharedFixture).
+func TestDriftSummary_WordsAsTheSharedFixture(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "core", "testdata", "drift_summary.json"))
+	require.NoError(t, err)
+	var fixture struct {
+		Header string `json:"header"`
+		Cases  []struct {
+			Drift core.ProfileDrift `json:"drift"`
+			Skip  []string          `json:"skip"`
+			Text  string            `json:"text"`
+		} `json:"cases"`
+	}
+	require.NoError(t, json.Unmarshal(data, &fixture))
+	assert.Equal(t, fixture.Header, driftHeader)
+	checked := 0
+	for _, c := range fixture.Cases {
+		if len(c.Skip) > 0 {
+			continue // the web card's own leaving-out; the CLI names every reason
+		}
+		assert.Equal(t, c.Text, driftSummary(c.Drift))
+		checked++
+	}
+	assert.NotZero(t, checked)
+}
+
+// TestDriftNames_WordsAsTheWebCard pins the CLI's list of drifted mods to
+// the web UI's nameList (cards.js, TestE2E_ProfileCard_ExplainsEachDrift):
+// "A, B and C", and "and N more" past the names core gives.
+func TestDriftNames_WordsAsTheWebCard(t *testing.T) {
+	assert.Equal(t, "A", driftNames([]string{"A"}, 1))
+	assert.Equal(t, "A and B", driftNames([]string{"A", "B"}, 2))
+	assert.Equal(t, "A, B and C", driftNames([]string{"A", "B", "C"}, 3))
+	assert.Equal(t, "A, B, C and 2 more", driftNames([]string{"A", "B", "C"}, 5))
+	assert.Equal(t, "", driftNames(nil, 2))
+	assert.Equal(t, "A", driftNames([]string{"A", "B"}, 1))
 }

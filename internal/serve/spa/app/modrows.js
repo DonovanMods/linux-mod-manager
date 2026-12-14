@@ -9,6 +9,7 @@
 // anything: a rendering bug and a join bug cannot hide behind each other.
 
 import { displayUpdateTarget } from "./version.js";
+import { isInformational } from "./verify.js";
 
 /** The wire key a mod is addressed by everywhere but the URL (domain.ModKey:
  * "sourceID:modID") - core.ConflictModRef.Key and every /api/v1/updates row
@@ -131,6 +132,9 @@ export function isManualOnly(modOrUpdate) {
  *     assumption the finding itself already makes.
  *   - conflicts: core.ConflictReport's "conflicts" array (core.
  *     ProfileConflict), matched by the owner/also_in ConflictModRef keys.
+ *     Only an unresolved conflict makes hasConflict; a mod whose every
+ *     conflict is known - intended (issue 668) - gets hasKnownConflict
+ *     instead, a muted mark.
  *   - verified: whether a core.VerifyResult exists at all (issue 418).
  *     Without it "no findings for this mod" is ambiguous between "checked,
  *     nothing wrong" and "never checked", and those are opposite things to
@@ -146,13 +150,17 @@ export function buildRows(mods, updates, findings, conflicts, verified) {
   // "issues", so they offer no Repair and match no "Unhealthy" filter.
   const problems = new Map();
   for (const f of verified ? (findings ?? []) : []) {
-    if (f.status === "ok") continue;
+    // issue 630: an overridden mod file is the profile's choice, not a
+    // problem - it makes no row "issues".
+    if (f.status === "ok" || isInformational(f)) continue;
     problems.set(f.mod_id, (problems.get(f.mod_id) ?? 0) + 1);
   }
   const conflictKeys = new Set();
+  const knownConflictKeys = new Set();
   for (const c of conflicts ?? []) {
-    conflictKeys.add(c.owner.key);
-    for (const also of c.also_in) conflictKeys.add(also.key);
+    const keys = c.known ? knownConflictKeys : conflictKeys;
+    keys.add(c.owner.key);
+    for (const also of c.also_in) keys.add(also.key);
   }
 
   return (mods ?? []).map((mod, index) => {
@@ -178,6 +186,10 @@ export function buildRows(mods, updates, findings, conflicts, verified) {
       // the flag verbatim from domain.InstalledMod so the badge, the hidden
       // actions and the deployable counts all read one fact.
       isExternal: Boolean(mod.external),
+      // issue 684: the second kind of external - a mod another program
+      // manages, named by managedLabel. isExternal is true for it too (lmm
+      // owns neither kind's files), so this only changes the wording.
+      isManaged: Boolean(mod.managed_elsewhere),
       // issue 543: the source will not serve this mod's files, so no batch
       // downloads its update - from the row, or from the update the check
       // just reported.
@@ -193,6 +205,7 @@ export function buildRows(mods, updates, findings, conflicts, verified) {
           : "ok",
       findingCount: problems.get(mod.id) ?? 0,
       hasConflict: conflictKeys.has(key),
+      hasKnownConflict: !conflictKeys.has(key) && knownConflictKeys.has(key),
     };
   });
 }
@@ -263,7 +276,29 @@ export function sortRows(rows, sort) {
  * made.
  */
 export function countExternal(mods) {
-  return (mods ?? []).reduce((n, m) => n + (m.external ? 1 : 0), 0);
+  return (mods ?? []).reduce(
+    (n, m) => n + (m.external && !m.managed_elsewhere ? 1 : 0),
+    0,
+  );
+}
+
+/** Counts mods managed by another program (issue 684) - reported beside
+ * the Steam count, and apart from it, for the same reason. */
+export function countManagedElsewhere(mods) {
+  return (mods ?? []).reduce((n, m) => n + (m.managed_elsewhere ? 1 : 0), 0);
+}
+
+/** managedLabel is what a mod managed by another program (issue 684) is
+ * managed by: its free-text note, or "another program" - core's
+ * domain.InstalledMod.ManagedByLabel. */
+export function managedLabel(mod) {
+  return mod?.managed_by || "another program";
+}
+
+/** externalOwner names who owns an external row's files: Steam, or the
+ * program a managed-elsewhere row names (issue 684). */
+export function externalOwner(mod) {
+  return mod?.managed_elsewhere ? managedLabel(mod) : "Steam";
 }
 
 /**

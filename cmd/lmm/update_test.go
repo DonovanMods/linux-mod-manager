@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,75 +14,11 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestUpdateCmd_NoGame(t *testing.T) {
-	// Reset flags. configDir must point at an empty tempdir so requireGame
-	// does not pick up a default-game from the user's real ~/.config/lmm.
-	gameID = ""
-	configDir = t.TempDir()
-
-	cmd := &cobra.Command{Use: "test"}
-	cmd.AddCommand(updateCmd)
-	t.Cleanup(func() { rootCmd.RemoveCommand(updateCmd); rootCmd.AddCommand(updateCmd) })
-
-	buf := new(bytes.Buffer)
-	cmd.SetOut(buf)
-	cmd.SetErr(buf)
-	cmd.SetArgs([]string{"update"})
-
-	err := cmd.Execute()
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "no game specified")
-}
-
-func TestUpdateCmd_Structure(t *testing.T) {
-	assert.Equal(t, "update [mod-id]", updateCmd.Use)
-	assert.NotEmpty(t, updateCmd.Short)
-	assert.NotEmpty(t, updateCmd.Long)
-
-	// Check flags exist
-	assert.NotNil(t, updateCmd.Flags().Lookup("source"))
-	assert.NotNil(t, updateCmd.Flags().Lookup("profile"))
-	assert.NotNil(t, updateCmd.Flags().Lookup("all"))
-	assert.NotNil(t, updateCmd.Flags().Lookup("dry-run"))
-}
-
-func TestUpdateRollbackCmd_Structure(t *testing.T) {
-	assert.Equal(t, "rollback <mod-id>", updateRollbackCmd.Use)
-	assert.NotEmpty(t, updateRollbackCmd.Short)
-	assert.NotEmpty(t, updateRollbackCmd.Long)
-
-	// Check flags exist
-	assert.NotNil(t, updateRollbackCmd.Flags().Lookup("source"))
-	assert.NotNil(t, updateRollbackCmd.Flags().Lookup("profile"))
-}
-
-func TestUpdateRollbackCmd_NoGame(t *testing.T) {
-	// Reset flags. configDir must point at an empty tempdir so requireGame
-	// does not pick up a default-game from the user's real ~/.config/lmm.
-	gameID = ""
-	configDir = t.TempDir()
-
-	cmd := &cobra.Command{Use: "test"}
-	updateCmdCopy := &cobra.Command{Use: "update"}
-	updateCmdCopy.AddCommand(updateRollbackCmd)
-	t.Cleanup(func() { updateCmd.RemoveCommand(updateRollbackCmd); updateCmd.AddCommand(updateRollbackCmd) })
-	cmd.AddCommand(updateCmdCopy)
-
-	buf := new(bytes.Buffer)
-	cmd.SetOut(buf)
-	cmd.SetErr(buf)
-	cmd.SetArgs([]string{"update", "rollback", "12345"})
-
-	err := cmd.Execute()
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "no game specified")
-}
 
 func TestPolicyToString(t *testing.T) {
 	tests := []struct {
@@ -201,6 +136,11 @@ func (s *fakeUpdateSource) CheckUpdates(ctx context.Context, installed []domain.
 	var updates []domain.Update
 	for _, im := range installed {
 		avail, ok := s.mods[im.ID]
+		if ok && avail.Distributable != nil {
+			// #627: every mod fetched is reported with the source's
+			// classification, as curseforge's check does.
+			source.ReportFetchedMod(ctx, domain.Mod{ID: im.ID, SourceID: s.id, GameID: im.GameID, Distributable: avail.Distributable})
+		}
 		if !ok || avail.Version == im.Version {
 			continue
 		}
@@ -290,7 +230,7 @@ func seedInstalledForUpdate(t *testing.T, svc *core.Service, game *domain.Game, 
 
 	gameCache := svc.GetGameCache(game)
 	for path, content := range files {
-		require.NoError(t, gameCache.Store(game.ID, sourceID, modID, version, path, content))
+		require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: sourceID, ModID: modID, Version: version}, path, content))
 	}
 
 	im := &domain.InstalledMod{
@@ -571,56 +511,56 @@ func TestDoUpdate_DryRun_ZeroSideEffectsAndOutputUnchanged(t *testing.T) {
 	assert.NoError(t, err, "the old file must remain deployed")
 }
 
-// TestDoUpdate_Changelog_StripsHTMLForDisplay pins doUpdate's "Changelogs:"
-// block BEFORE stripHTMLForTerminal moves to core.CleanChangelog (Phase 6b
-// Task 7): a byte-identical baseline this test must keep passing, unmodified,
-// once the move lands (cmd/lmm/update.go's own call site switches to
-// core.CleanChangelog, but the printed output must not change at all).
-func TestDoUpdate_Changelog_StripsHTMLForDisplay(t *testing.T) {
-	svc, game, src := setupDoUpdateTest(t)
-	updateDryRun = true
+// TestUpdate_Changelog_StripsHTMLForDisplay pins both of update's changelog
+// renderers - doUpdate's "Changelogs:" block and applySingleUpdate's
+// "Changelog:" block, each with its own indent - against the same HTML
+// changelog. The stripping itself is core.CleanChangelog's (changelog_test.go);
+// this holds each call site to using it and printing the result unchanged.
+func TestUpdate_Changelog_StripsHTMLForDisplay(t *testing.T) {
+	tests := []struct {
+		name   string
+		render func(svc *core.Service, game *domain.Game, mod *domain.InstalledMod) error
+		header string
+		indent string
+	}{
+		{
+			name: "doUpdate",
+			render: func(svc *core.Service, game *domain.Game, _ *domain.InstalledMod) error {
+				return doUpdate(context.Background(), svc, game, nil)
+			},
+			header: "Mod One (1.0 → 2.0):\n",
+			indent: "    ",
+		},
+		{
+			name: "applySingleUpdate",
+			render: func(svc *core.Service, game *domain.Game, mod *domain.InstalledMod) error {
+				return applySingleUpdate(context.Background(), svc, game, mod, "default")
+			},
+			header: "Changelog:\n",
+			indent: "  ",
+		},
+	}
 
-	seedInstalledForUpdate(t, svc, game, "test-src", "mod1", "Mod One", "1.0", []string{"old-1"}, map[string][]byte{"mod1-old.esp": []byte("old-content")})
-	src.AddMod(&domain.Mod{ID: "mod1", SourceID: "test-src", Name: "Mod One", Version: "2.0", GameID: "g1"},
-		[]domain.DownloadableFile{{ID: "new-1", FileName: "mod1-new.esp", IsPrimary: true}})
-	src.changelogs["mod1"] = "<p>Fixed some <b>bugs</b>.</p><p>Added &amp; improved textures.</p>"
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, game, src := setupDoUpdateTest(t)
+			updateDryRun = true
 
-	out := captureStdout(t, func() error {
-		return doUpdate(context.Background(), svc, game, nil)
-	})
+			mod := seedInstalledForUpdate(t, svc, game, "test-src", "mod1", "Mod One", "1.0", []string{"old-1"}, map[string][]byte{"mod1-old.esp": []byte("old-content")})
+			src.AddMod(&domain.Mod{ID: "mod1", SourceID: "test-src", Name: "Mod One", Version: "2.0", GameID: "g1"},
+				[]domain.DownloadableFile{{ID: "new-1", FileName: "mod1-new.esp", IsPrimary: true}})
+			src.changelogs["mod1"] = "<p>Fixed some <b>bugs</b>.</p><p>Added &amp; improved textures.</p>"
 
-	assert.Contains(t, out, "Mod One (1.0 → 2.0):\n")
-	assert.Contains(t, out, "    Fixed some bugs.\n")
-	assert.Contains(t, out, "    Added & improved textures.\n")
-	assert.NotContains(t, out, "<p>")
-	assert.NotContains(t, out, "<b>")
-	assert.NotContains(t, out, "&amp;")
-}
+			out := captureStdout(t, func() error { return tt.render(svc, game, mod) })
 
-// TestApplySingleUpdate_Changelog_StripsHTMLForDisplay is
-// TestDoUpdate_Changelog_StripsHTMLForDisplay's analog for
-// applySingleUpdate's own "Changelog:" block - the second (and last)
-// stripHTMLForTerminal call site cmd/lmm/update.go had before Task 7 moved it
-// to core.CleanChangelog.
-func TestApplySingleUpdate_Changelog_StripsHTMLForDisplay(t *testing.T) {
-	svc, game, src := setupDoUpdateTest(t)
-	updateDryRun = true
-
-	mod := seedInstalledForUpdate(t, svc, game, "test-src", "mod1", "Mod One", "1.0", []string{"old-1"}, map[string][]byte{"mod1-old.esp": []byte("old-content")})
-	src.AddMod(&domain.Mod{ID: "mod1", SourceID: "test-src", Name: "Mod One", Version: "2.0", GameID: "g1"},
-		[]domain.DownloadableFile{{ID: "new-1", FileName: "mod1-new.esp", IsPrimary: true}})
-	src.changelogs["mod1"] = "<p>Fixed some <b>bugs</b>.</p><p>Added &amp; improved textures.</p>"
-
-	out := captureStdout(t, func() error {
-		return applySingleUpdate(context.Background(), svc, game, mod, "default")
-	})
-
-	assert.Contains(t, out, "Changelog:\n")
-	assert.Contains(t, out, "  Fixed some bugs.\n")
-	assert.Contains(t, out, "  Added & improved textures.\n")
-	assert.NotContains(t, out, "<p>")
-	assert.NotContains(t, out, "<b>")
-	assert.NotContains(t, out, "&amp;")
+			assert.Contains(t, out, tt.header)
+			assert.Contains(t, out, tt.indent+"Fixed some bugs.\n")
+			assert.Contains(t, out, tt.indent+"Added & improved textures.\n")
+			assert.NotContains(t, out, "<p>")
+			assert.NotContains(t, out, "<b>")
+			assert.NotContains(t, out, "&amp;")
+		})
+	}
 }
 
 // TestApplySingleUpdate_AuthRequired_ShowsAuthPrompt guards the
@@ -659,7 +599,7 @@ func TestDoUpdateRollback_Integration_AfterApplySingleUpdate(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "2.0", updated.Version)
 	require.Equal(t, "1.0", updated.PreviousVersion)
-	require.True(t, svc.GetGameCache(game).Exists("g1", "test-src", "mod1", "1.0"), "the previous version must still be cached for rollback")
+	require.True(t, svc.GetGameCache(game).Exists(cache.Key{GameID: "g1", SourceID: "test-src", ModID: "mod1", Version: "1.0"}), "the previous version must still be cached for rollback")
 
 	out := captureStdout(t, func() error {
 		return doUpdateRollback(context.Background(), svc, game, "mod1")

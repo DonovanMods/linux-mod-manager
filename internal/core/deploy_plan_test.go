@@ -69,7 +69,7 @@ func seedNarrowedStaleMod(t *testing.T, svc *core.Service, game *domain.Game, mo
 	})
 	seedProfileWithMod(t, svc, game.ID, "default", "src", modID, "1.0")
 
-	versionDir := svc.GetGameCache(game).ModPath(game.ID, "src", modID, "1.0")
+	versionDir := svc.GetGameCache(game).ModPath(cache.Key{GameID: game.ID, SourceID: "src", ModID: modID, Version: "1.0"})
 	require.NoError(t, cache.MarkFileCompleteWithMembers(versionDir, "exmodz", nil))
 	require.NoError(t, os.WriteFile(filepath.Join(versionDir, cache.RetainedSourceName("exmodz")), []byte("zip"), 0o644))
 	require.NoError(t, os.Symlink(filepath.Join(versionDir, stalePath), filepath.Join(game.ModPath, stalePath)))
@@ -268,10 +268,7 @@ func TestPlanDeploy_Purge_LinkAndRemove_MatchWhatApplyDeployThenDid(t *testing.T
 // created paths are covered by Link UNION {Merged.Artifact}, never by Link
 // alone.
 func TestPlanDeploy_Compile_LinkAndRemove_MatchWhatApplyDeployThenDid(t *testing.T) {
-	cfg := core.ServiceConfig{ConfigDir: t.TempDir(), DataDir: t.TempDir(), CacheDir: t.TempDir()}
-	svc, err := core.NewService(cfg)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	svc := newBareService(t)
 	registerCompileSource(svc, &fakeCompilerSource{})
 	game := setupCompileReadoutGame(t, svc)
 
@@ -531,10 +528,7 @@ func TestApplyDeploy_NilPlan_IsRefused(t *testing.T) {
 // rides it, and RawFallbacks names the ConvertPaks-opted-out paks that
 // deploy raw instead.
 func TestPlanDeploy_Compile_MergePlanNamesArtifactSourcesAndRawFallbacks(t *testing.T) {
-	cfg := core.ServiceConfig{ConfigDir: t.TempDir(), DataDir: t.TempDir(), CacheDir: t.TempDir()}
-	svc, err := core.NewService(cfg)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	svc := newBareService(t)
 	registerCompileSource(svc, &fakeCompilerSource{})
 	game := setupCompileReadoutGame(t, svc)
 

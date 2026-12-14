@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"sort"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
@@ -28,12 +29,26 @@ type ConflictModRef struct {
 // flags a conflict whose DB owner disagrees with the load-order winner (the
 // profile was reordered - or historically, deploy order was nondeterministic
 // - since the last deploy), meaning a redeploy would change which file wins.
+//
+// Known (#668) says the conflict is intended: the profile's known_conflicts
+// list marks LoadOrderWinner over every other provider of the path - each
+// pair (LoadOrderWinner, provider), in that direction. One provider the
+// list does not cover in that direction leaves the path unknown, and so
+// does a reorder that makes another provider the winner: the marks record
+// who was meant to win. Stale is independent of it - a known conflict can
+// still need a redeploy.
 type ProfileConflict struct {
-	Path            string           `json:"path"`
-	Owner           ConflictModRef   `json:"owner"`
-	AlsoIn          []ConflictModRef `json:"also_in"`
-	LoadOrderWinner ConflictModRef   `json:"load_order_winner"`
-	Stale           bool             `json:"stale"`
+	// Path is relative to Root, in slash form.
+	Path string `json:"path"`
+	// Root is absent for the mod_path, "install_path" for a file deployed
+	// under the game root (#629); a frontend shows the latter as
+	// "<game root>/<path>".
+	Root            domain.DeployRoot `json:"root,omitzero"`
+	Owner           ConflictModRef    `json:"owner"`
+	AlsoIn          []ConflictModRef  `json:"also_in"`
+	LoadOrderWinner ConflictModRef    `json:"load_order_winner"`
+	Stale           bool              `json:"stale"`
+	Known           bool              `json:"known"`
 }
 
 // ConflictReport is the document `lmm conflicts` (and serve) renders:
@@ -107,14 +122,17 @@ func (s *Service) profileConflicts(ctx context.Context, game *domain.Game, profi
 		return nil, fmt.Errorf("getting installed mods: %w", err)
 	}
 
-	// #269: external mods never contend for a game path lmm can see. Their
-	// files live under Steam's own workshop tree, not under mod_path, and
-	// lmm cannot see inside a game's own Workshop loader - so including
-	// them here could only ever produce an empty provider list, or worse, a
-	// conflict report that cannot explain itself. Documented limitation.
+	// #269: Steam Workshop items never contend for a game path lmm can
+	// see. Their files live under Steam's own workshop tree, not under
+	// mod_path, and lmm cannot see inside a game's own Workshop loader - so
+	// including them here could only ever produce an empty provider list,
+	// or worse, a conflict report that cannot explain itself. Documented
+	// limitation. A mod managed by another program (#684) does take part:
+	// its files are where the game reads them, and another mod writing
+	// over them is what this report is for.
 	var enabled []domain.InstalledMod
 	for _, m := range mods {
-		if m.Enabled && !m.External {
+		if m.Enabled && !m.SourceExternal() {
 			enabled = append(enabled, m)
 		}
 	}
@@ -138,52 +156,32 @@ func (s *Service) profileConflicts(ctx context.Context, game *domain.Game, profi
 		return ConflictModRef{Key: key, Name: name}
 	}
 
-	// Collect every path each enabled mod PROVIDES (its cache manifest) and
-	// which mods provide it. A mod with no cache entry contributes nothing.
-	gameCache := s.GetGameCache(game)
-	// #353: one adapter resolution for the whole sweep - a games.yaml
-	// naming an adapter this build does not ship is a config error worth
-	// surfacing here rather than per mod. The refusal is returned as the
-	// typed *AdapterRefusedError (#455): which mod wins a path is a
-	// question about the layout, and a refused game has none, so there is
-	// no partial answer worth giving instead.
-	gameAdapter, err := s.AdapterFor(game)
+	fileToKeys, err := s.conflictProviders(ctx, game, enabled)
 	if err != nil {
 		return nil, err
-	}
-	fileToKeys := make(map[string][]string)
-	for _, m := range enabled {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		files, err := deployableFiles(gameCache, gameAdapter, game, m.SourceID, m.ID, m.Version)
-		if err != nil {
-			// A missing cache entry (e.g. manually deleted) just means the mod
-			// provides nothing; any OTHER read failure (permissions, corruption)
-			// would silently under-report conflicts if skipped, so it aborts.
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			return nil, fmt.Errorf("listing cache files for %s: %w", domain.ModKey(m.SourceID, m.ID), err)
-		}
-		key := domain.ModKey(m.SourceID, m.ID)
-		for _, f := range files {
-			fileToKeys[f] = append(fileToKeys[f], key)
-		}
 	}
 
 	// Load order: position in orderByProfile's ordering (unlisted providers
 	// first sorted by key, then profile.Mods order; last = winner). A
 	// load-failed profile degrades to nil, per the doc comment above.
-	profile, err := s.NewProfileManager().Get(ctx, game.ID, profileName)
+	saved, err := s.NewProfileManager().Get(ctx, game.ID, profileName)
 	if err != nil {
-		profile = nil
+		saved = nil
 	}
+	profile := saved
 	if order != nil {
 		// The proposed-order preview: an in-memory stand-in whose Mods are
 		// the order being previewed. Only orderByProfile reads it, and it
 		// reads nothing but Mods.
 		profile = &domain.Profile{Name: profileName, GameID: game.ID, Mods: order}
+	}
+	// #668: the marks are the saved profile's whichever order is asked
+	// about, so a preview that flips a winner shows its pair unknown.
+	// Indexed once: a collection's thousands of pairs would otherwise be
+	// scanned once per provider of every contested path.
+	var known domain.KnownConflictSet
+	if saved != nil && len(saved.KnownConflicts) > 0 {
+		known = saved.KnownConflicts.Set()
 	}
 	orderIndex := make(map[string]int, len(enabled))
 	for i, m := range orderByProfile(profile, enabled) {
@@ -196,7 +194,7 @@ func (s *Service) profileConflicts(ctx context.Context, game *domain.Game, profi
 			continue
 		}
 
-		ownerSourceID, ownerModID, found, err := s.GetFileOwner(ctx, game.ID, profileName, path)
+		ownerSourceID, ownerModID, found, err := s.conflictOwner(ctx, game.ID, profileName, path)
 		if err != nil {
 			// GetFileOwner errs only on storage failure; conflating that with
 			// "no owner recorded" would silently under-report conflicts.
@@ -221,14 +219,109 @@ func (s *Service) profileConflicts(ctx context.Context, game *domain.Game, profi
 		}
 
 		conflicts = append(conflicts, ProfileConflict{
-			Path:            path,
+			Path:            relOf(path),
+			Root:            rootOf(path),
 			Owner:           ref(ownerKey),
 			AlsoIn:          alsoIn,
 			LoadOrderWinner: ref(winnerKey),
 			Stale:           ownerKey != winnerKey,
+			Known:           pathKnown(known, winnerKey, keys),
 		})
 	}
 
-	sort.Slice(conflicts, func(i, j int) bool { return conflicts[i].Path < conflicts[j].Path })
+	sort.Slice(conflicts, func(i, j int) bool {
+		if conflicts[i].Root != conflicts[j].Root {
+			return conflicts[i].Root < conflicts[j].Root // mod_path files first (#629)
+		}
+		return conflicts[i].Path < conflicts[j].Path
+	})
 	return conflicts, nil
+}
+
+// conflictProviders maps every deploy path one of mods PROVIDES (its cache
+// manifest) to the mods providing it (domain.ModKey), in mods' order.
+func (s *Service) conflictProviders(ctx context.Context, game *domain.Game, mods []domain.InstalledMod) (map[domain.DeployPath][]string, error) {
+	// Collect every path each enabled mod PROVIDES (its cache manifest) and
+	// which mods provide it. A mod with no cache entry contributes nothing.
+	gameCache := s.GetGameCache(game)
+	// #353: one adapter resolution for the whole sweep - a games.yaml
+	// naming an adapter this build does not ship is a config error worth
+	// surfacing here rather than per mod. The refusal is returned as the
+	// typed *AdapterRefusedError (#455): which mod wins a path is a
+	// question about the layout, and a refused game has none, so there is
+	// no partial answer worth giving instead.
+	gameAdapter, err := s.AdapterFor(game)
+	if err != nil {
+		return nil, err
+	}
+	fileToKeys := make(map[domain.DeployPath][]string)
+	for _, m := range mods {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		files, err := deployableFiles(gameCache, gameAdapter, game, modCacheKey(game.ID, m.Mod), m.ModType)
+		if err != nil {
+			// A missing cache entry (e.g. manually deleted) just means the mod
+			// provides nothing; any OTHER read failure (permissions, corruption)
+			// would silently under-report conflicts if skipped, so it aborts.
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, fmt.Errorf("listing cache files for %s: %w", domain.ModKey(m.SourceID, m.ID), err)
+		}
+		key := domain.ModKey(m.SourceID, m.ID)
+		for _, f := range files {
+			fileToKeys[f.path] = append(fileToKeys[f.path], key)
+		}
+	}
+	// #684: a managed-elsewhere mod also provides the paths its set-aside
+	// records name - all it provides when lmm has no cached copy (a mod
+	// adopted where it sat).
+	for _, m := range mods {
+		if !m.ManagedElsewhere {
+			continue
+		}
+		held, err := s.db.ManagedElsewherePaths(ctx, game.ID, m.ProfileName, m.SourceID, m.ID)
+		if err != nil {
+			return nil, fmt.Errorf("listing the files of %s: %w", domain.ModKey(m.SourceID, m.ID), err)
+		}
+		key := domain.ModKey(m.SourceID, m.ID)
+		for _, p := range held {
+			if !slices.Contains(fileToKeys[p], key) {
+				fileToKeys[p] = append(fileToKeys[p], key)
+			}
+		}
+	}
+	return fileToKeys, nil
+}
+
+// conflictOwner is the mod whose copy of path is in place, for the
+// conflict report: the deployed-file ledger's owner, else the
+// managed-elsewhere mod whose set-aside records name the path (#684) -
+// another program keeps that mod's files there, and no lmm deploy has
+// taken the path since.
+func (s *Service) conflictOwner(ctx context.Context, gameID, profileName string, path domain.DeployPath) (sourceID, modID string, found bool, err error) {
+	sourceID, modID, found, err = s.fileOwner(ctx, gameID, profileName, path)
+	if err != nil || found {
+		return sourceID, modID, found, err
+	}
+	owner, err := s.db.ManagedElsewhereFileOwner(ctx, gameID, profileName, path)
+	if err != nil || owner == nil {
+		return "", "", false, err
+	}
+	return owner.SourceID, owner.ModID, true, nil
+}
+
+// pathKnown reports whether known marks winner over each other of keys (a
+// path's providers, winner among them): the whole path intended (#668).
+func pathKnown(known domain.KnownConflictSet, winner string, keys []string) bool {
+	if len(known) == 0 {
+		return false
+	}
+	for _, k := range keys {
+		if k != winner && !known.Has(winner, k) {
+			return false
+		}
+	}
+	return true
 }

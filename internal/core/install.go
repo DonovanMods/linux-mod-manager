@@ -14,6 +14,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
@@ -148,6 +150,14 @@ type InstallPlan struct {
 	// nothing to pick - Files already names the only candidate there is.
 	// Empty (like every other single-mod field) on a Batch plan.
 	FilePool []domain.DownloadableFile `json:"file_pool,omitempty"`
+
+	// FileCopies is each FilePool file's copy group, by file id, named by
+	// the id of the group's first file (#662, domain.GroupCopies): two main
+	// files in one group are copies of one file, so only those must share
+	// a version, and a picker offers a version choice only among them. Set
+	// only when the pool's main files are of more than one group; absent,
+	// every main file is a copy of one file. Additive.
+	FileCopies map[string]string `json:"file_copies,omitempty"`
 
 	// ShowArchived is the showArchived value PlanInstall was called with -
 	// stored on the plan (Phase 5b Task 2) so ApplyInstall can resolve each
@@ -405,7 +415,10 @@ func (s *Service) PlanInstall(ctx context.Context, game *domain.Game, profileNam
 		}
 	}
 
-	files, err := s.GetModFiles(ctx, game, sourceID, mod)
+	// #676 review: an install the user asked for picks the mod's current
+	// file, so its list is the source's own, never a stored one inside the
+	// change signal's lag.
+	files, err := s.GetModFiles(withFreshFileLists(ctx), game, sourceID, mod)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get mod files: %w", err)
 	}
@@ -419,6 +432,7 @@ func (s *Service) PlanInstall(ctx context.Context, game *domain.Game, profileNam
 		return nil, fmt.Errorf("no downloadable files available for this mod")
 	}
 	plan.FilePool = files
+	plan.FileCopies = fileCopyKeys(files)
 	selected, _, err := selectDeployFiles(files, nil, false)
 	if err != nil {
 		return nil, fmt.Errorf("failed to select files: %w", err)
@@ -449,8 +463,22 @@ func (s *Service) PlanInstall(ctx context.Context, game *domain.Game, profileNam
 	// the existing "never fails the plan" policy still applies - the
 	// installer's resolution simply doesn't get to say whether this
 	// specific plan conflicts with anything already on disk.
+	//
+	// #639: read from the entry the install will actually use - the
+	// selected files' own (fileSetEntry), at the version they install as -
+	// so a preview never shows the conflicts of another set's tree that
+	// happens to sit at the same version. Not cached there, it previews
+	// none, as before.
 	if installer, err := s.getInstallerForProfile(ctx, game, profileName); err == nil {
-		if conflicts, err := installer.GetConflicts(ctx, game, mod, profileName); err == nil {
+		target := *mod
+		target.Version = domain.EffectiveInstalledVersion(mod.Version, selected)
+		ids := make([]string, len(selected))
+		for i, f := range selected {
+			ids[i] = f.ID
+		}
+		key, _ := s.fileSetEntry(ctx, s.GetGameCache(game), modCacheKey(game.ID, target), ids, false)
+		target.Variant = key.Variant
+		if conflicts, err := installer.GetConflicts(ctx, game, &target, profileName); err == nil {
 			plan.Conflicts = conflicts
 		}
 	}
@@ -552,7 +580,7 @@ func (s *Service) PlanInstallMany(ctx context.Context, game *domain.Game, profil
 			continue
 		}
 
-		files, err := s.GetModFiles(ctx, game, mod.SourceID, mod)
+		files, err := s.GetModFiles(withFreshFileLists(ctx), game, mod.SourceID, mod) // #676 review: as PlanInstall
 		if err != nil {
 			entry.FetchError = fmt.Sprintf("failed to get mod files: %v", err)
 			continue
@@ -626,6 +654,9 @@ func (s *Service) resolveInstallDependencies(ctx context.Context, sourceID, game
 		stack[key] = true
 		defer delete(stack, key)
 
+		if sourceID == domain.SourceCollection {
+			return // #623: a collection's bundled item has no dependencies
+		}
 		modDeps, err := s.GetDependencies(source.WithGame(ctx, s.gameOrNil(gameID)), sourceID, mod)
 		if err != nil {
 			// Degrade to "no dependencies for this mod" either way - but
@@ -726,6 +757,16 @@ type InstallOptions struct {
 	// installs plan.Files.
 	TargetFileIDs []string
 
+	// Fomod answers FOMOD installer questions (#614): the choices for a
+	// mod, keyed by domain.ModKey(sourceID, modID), in the profile's
+	// `fomod:` shape (ConfigSHA256 may be left empty). An install whose
+	// installer needs answers refuses with *FomodChoicesRequiredError, with
+	// nothing written and the download kept; the frontend asks, then
+	// re-runs Apply with the answers here. A mod with no entry installs with
+	// the choices its profile reference records, if any. Answers that leave
+	// a later step unanswered are asked about again.
+	Fomod map[string]domain.FomodChoices
+
 	// SkipVerify mirrors doInstall's --skip-verify: when true, a downloaded
 	// file's checksum is neither saved (SaveFileChecksum) nor reported via
 	// an InstallChecksumComputed event, matching downloadSelectedFiles' "if
@@ -780,6 +821,14 @@ type InstallOptions struct {
 	// own separate, always-non-blocking inline conflict warning - and it
 	// already computed its conflicts after its own download.
 	AcceptConflicts bool
+
+	// fomodReconfigure, set only by ApplyFomodReconfigure (#615), names the
+	// mod (domain.ModKey) whose FOMOD installer asks even when its recorded
+	// choices fit, unless Fomod answers it.
+	fomodReconfigure string
+	// fomodReconfigureFile narrows it to one file's installer of a mod
+	// whose files each carry one (#634); "" asks every installer.
+	fomodReconfigureFile string
 }
 
 // InstalledRef identifies one mod on an InstallResult.Installed/Skipped/
@@ -793,6 +842,9 @@ type InstalledRef struct {
 	Name     string `json:"name"`
 	Version  string `json:"version,omitempty"`
 	Reason   string `json:"reason,omitempty"`
+	// Refusal is ItemFailure.Refusal's code, for a Failed entry of an
+	// install that refused before writing anything (#602).
+	Refusal string `json:"refusal,omitempty"`
 }
 
 // skippedRef builds the InstalledRef a flow records when a mod is not
@@ -895,6 +947,23 @@ type InstallResult struct {
 	// happens. Empty unless one did.
 	ReenabledDependencies []InstalledRef `json:"reenabled_dependencies,omitempty"`
 
+	// Refused is true when the Apply refused before writing anything
+	// (#602): an item needed an answer - today, a mod loader the game does
+	// not declare - discovered only after its download, so no item was
+	// written. Every item is then in the failure list, each with its
+	// Refusal code. omitzero, so an ordinary document is unchanged.
+	Refused bool `json:"refused,omitzero"`
+	// LoaderRequired is the loader refusal behind Refused, when that is
+	// what it was: the same document `lmm install --json` carries in its
+	// error envelope for a single mod, naming every mod that needs the
+	// loader, with the setup steps both frontends render.
+	LoaderRequired *LoaderRequiredError `json:"loader_required,omitempty"`
+	// FomodChoicesRequired is the FOMOD question behind Refused, when the
+	// refusal includes one (#614): the question document for every mod
+	// whose installer needs answers, which the frontend answers and sends
+	// back in the Apply's Options.Fomod.
+	FomodChoicesRequired *FomodChoicesRequiredError `json:"fomod_choices_required,omitempty"`
+
 	Warnings []string `json:"warnings,omitempty"`
 	Notes    []string `json:"notes,omitempty"`
 }
@@ -921,6 +990,32 @@ func ensureProfileExists(ctx context.Context, pm *ProfileManager, gameID, profil
 	return nil
 }
 
+// reinstallsSameFiles reports whether a same-version reinstall of row
+// installs the very files its entry holds (#639), so the transaction may
+// replace that entry in place: the row records exactly ids, or - a row
+// from before lmm recorded its files - the entry's markers name exactly
+// ids, or it is gone (the wiped-entry recovery the transaction exists
+// for). Any other set is another tree, which must never overwrite the live
+// one (another row may deploy it).
+func (s *Service) reinstallsSameFiles(game *domain.Game, row *domain.InstalledMod, ids []string) bool {
+	if len(row.FileIDs) > 0 {
+		return sameFileIDs(row.FileIDs, ids)
+	}
+	c, k := s.GetGameCache(game), modCacheKey(game.ID, row.Mod)
+	if !c.Exists(k) {
+		return true
+	}
+	manifests, err := c.FileManifests(k)
+	if err != nil || len(manifests) == 0 {
+		return false
+	}
+	marked := make([]string, 0, len(manifests))
+	for id := range manifests {
+		marked = append(marked, id)
+	}
+	return sameFileIDs(marked, ids)
+}
+
 // reinstallCacheTransaction stages a same-version reinstall's freshly
 // downloaded files in a temporary cache, separate from the live game cache,
 // so a failure partway through (download, deploy, or DB save) can restore
@@ -937,10 +1032,8 @@ type reinstallCacheTransaction struct {
 	snapshot *cache.Cache
 	staged   *cache.Cache
 	tempDir  string
-	gameID   string
-	sourceID string
-	modID    string
-	version  string
+	// key is the live entry the reinstall replaces, variant included (#614).
+	key cache.Key
 	// hasOriginal distinguishes a genuinely absent cache entry from an empty
 	// one. The latter still has a directory CloneMod can restore; the former
 	// must be removed again on rollback rather than materialized as empty.
@@ -953,7 +1046,12 @@ type reinstallCacheTransaction struct {
 	published bool
 }
 
-func prepareReinstallCacheTransaction(ctx context.Context, live *cache.Cache, gameID, sourceID, modID, version string, logger *slog.Logger) (*reinstallCacheTransaction, error) {
+func prepareReinstallCacheTransaction(ctx context.Context, live *cache.Cache, key cache.Key, logger *slog.Logger) (*reinstallCacheTransaction, error) {
+	// A directory that is another key's entry (#614) is not this mod's to
+	// snapshot, replace or restore.
+	if err := live.Claim(key); err != nil {
+		return nil, err
+	}
 	tempDir, err := os.MkdirTemp("", "lmm-reinstall-cache-*")
 	if err != nil {
 		return nil, fmt.Errorf("creating cache snapshot: %w", err)
@@ -967,23 +1065,20 @@ func prepareReinstallCacheTransaction(ctx context.Context, live *cache.Cache, ga
 		snapshot: snapshot,
 		staged:   staged,
 		tempDir:  tempDir,
-		gameID:   gameID,
-		sourceID: sourceID,
-		modID:    modID,
-		version:  version,
+		key:      key,
 	}
 
 	// A wiped cache entry is the precise recovery case this transaction must
 	// allow: the reinstall will download a replacement. Check the entry itself
 	// before cloning, rather than treating any ENOENT from CloneMod as absent;
 	// a missing member underneath an existing entry is still an I/O failure.
-	if _, err := os.Lstat(live.ModPath(gameID, sourceID, modID, version)); err != nil {
+	if _, err := os.Lstat(live.ModPath(key)); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			// ReplaceWithOldCache needs an old-side cache directory even when
 			// there are no old files to remove. This empty snapshot represents
 			// the missing entry only for the forward replace; hasOriginal keeps
 			// recovery from restoring it as a new empty live entry.
-			if err := os.MkdirAll(snapshot.ModPath(gameID, sourceID, modID, version), 0755); err != nil {
+			if err := os.MkdirAll(snapshot.ModPath(key), 0755); err != nil {
 				_ = os.RemoveAll(tempDir)
 				return nil, fmt.Errorf("preparing empty cache snapshot: %w", err)
 			}
@@ -992,7 +1087,7 @@ func prepareReinstallCacheTransaction(ctx context.Context, live *cache.Cache, ga
 		_ = os.RemoveAll(tempDir)
 		return nil, fmt.Errorf("checking existing cache: %w", err)
 	}
-	if err := live.CloneMod(ctx, snapshot, gameID, sourceID, modID, version); err != nil {
+	if err := live.CloneMod(ctx, snapshot, key); err != nil {
 		_ = os.RemoveAll(tempDir)
 		return nil, fmt.Errorf("snapshotting existing cache: %w", err)
 	}
@@ -1014,11 +1109,11 @@ func (s *reinstallCacheTransaction) Activate(ctx context.Context) error {
 	if s.activated {
 		return nil
 	}
-	if err := s.live.Delete(s.gameID, s.sourceID, s.modID, s.version); err != nil {
+	if err := s.live.Delete(s.key); err != nil {
 		return err
 	}
 	s.activated = true
-	if err := s.staged.CloneMod(ctx, s.live, s.gameID, s.sourceID, s.modID, s.version); err != nil {
+	if err := s.staged.CloneMod(ctx, s.live, s.key); err != nil {
 		return err
 	}
 	s.published = true
@@ -1043,14 +1138,14 @@ func (s *reinstallCacheTransaction) RestoreLive(ctx context.Context) error {
 		s.activated = false
 		return nil
 	}
-	if err := s.live.Delete(s.gameID, s.sourceID, s.modID, s.version); err != nil {
+	if err := s.live.Delete(s.key); err != nil {
 		return err
 	}
 	if !s.hasOriginal {
 		s.activated = false
 		return nil
 	}
-	if err := s.snapshot.CloneMod(ctx, s.live, s.gameID, s.sourceID, s.modID, s.version); err != nil {
+	if err := s.snapshot.CloneMod(ctx, s.live, s.key); err != nil {
 		return err
 	}
 	s.activated = false
@@ -1156,7 +1251,7 @@ func (s *Service) resolveInstallTargetVersion(ctx context.Context, plan *Install
 	}
 
 	primary := plan.Mod // local, addressable copy - distinct from plan.Mod
-	pool, err := s.resolveInstallCandidatePool(ctx, s.gameOrNil(plan.GameID), primary.SourceID, &primary, plan.ShowArchived, opts.TargetVersion)
+	pool, err := s.resolveInstallCandidatePool(ctx, s.gameOrNil(plan.GameID), primary.SourceID, &primary, plan.ShowArchived, opts.TargetVersion, opts.TargetFileIDs)
 	if err != nil {
 		return "", false
 	}
@@ -1179,12 +1274,19 @@ func (s *Service) resolveInstallTargetVersion(ctx context.Context, plan *Install
 // by ApplyInstall's up-front primary resolution on both paths (#140) and the
 // #143 lock gate's dry-run derivation, so the gate can never judge a
 // different selection than the install performs.
-func (s *Service) resolveInstallCandidatePool(ctx context.Context, game *domain.Game, sourceID string, mod *domain.Mod, showArchived bool, targetVersion string) ([]domain.DownloadableFile, error) {
-	files, err := s.GetModFiles(ctx, game, sourceID, mod)
+//
+// want is the file IDs the install pins (#676): a stored list that lacks
+// one is fetched again, and so is one in which targetVersion does not
+// resolve, before either is an error.
+func (s *Service) resolveInstallCandidatePool(ctx context.Context, game *domain.Game, sourceID string, mod *domain.Mod, showArchived bool, targetVersion string, want []string) ([]domain.DownloadableFile, error) {
+	files, stored, err := s.modFilesFrom(ctx, game, sourceID, mod, want)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get mod files: %w", err)
 	}
-	return installCandidatePool(sourceID, files, showArchived, targetVersion)
+	_, pool, err := reselectFresh(ctx, s, game, sourceID, mod, want, files, stored, func(files []domain.DownloadableFile) ([]domain.DownloadableFile, error) {
+		return installCandidatePool(sourceID, files, showArchived, targetVersion)
+	})
+	return pool, err
 }
 
 // installCandidatePool narrows a mod's listed files to the ones an install
@@ -1308,7 +1410,7 @@ func (s *Service) resolveStrictInstallFiles(ctx context.Context, plan *InstallPl
 		return nil, nil
 	}
 	primary := plan.Mod // local, addressable copy - distinct from plan.Mod
-	pool, err := s.resolveInstallCandidatePool(ctx, s.gameOrNil(plan.GameID), plan.SourceID, &primary, plan.ShowArchived, opts.TargetVersion)
+	pool, err := s.resolveInstallCandidatePool(ctx, s.gameOrNil(plan.GameID), plan.SourceID, &primary, plan.ShowArchived, opts.TargetVersion, opts.TargetFileIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -1455,7 +1557,7 @@ func (s *Service) applyInstall(ctx context.Context, game *domain.Game, plan *Ins
 	var primaryOverrideFiles []domain.DownloadableFile
 	if len(plan.Dependencies) > 0 && (opts.TargetVersion != "" || len(opts.TargetFileIDs) > 0) {
 		primary := plan.Mod // local, addressable copy - distinct from plan.Mod
-		pool, err := s.resolveInstallCandidatePool(ctx, game, primary.SourceID, &primary, plan.ShowArchived, opts.TargetVersion)
+		pool, err := s.resolveInstallCandidatePool(ctx, game, primary.SourceID, &primary, plan.ShowArchived, opts.TargetVersion, opts.TargetFileIDs)
 		if err != nil {
 			return result, err
 		}
@@ -1531,13 +1633,13 @@ func (s *Service) applyInstall(ctx context.Context, game *domain.Game, plan *Ins
 		}
 	}
 
-	if err := runHook(ctx, opts.SkipHooks, runner, &hookCtx, "install.before_all", hooks.GetInstallBeforeAll()); err != nil {
-		if !opts.Force {
-			return result, fmt.Errorf("install.before_all hook failed: %w", err)
+	// The BATCH path runs install.before_all inside runInstallBatch, once
+	// every mod is acquired (#602); the STRICT path's single cache fill is
+	// already done above.
+	if len(plan.Dependencies) == 0 {
+		if err := runInstallBeforeAll(ctx, opts, runner, hooks, &hookCtx, result, emit); err != nil {
+			return result, err
 		}
-		msg := fmt.Sprintf("install.before_all hook failed (forced): %v", err)
-		result.Warnings = append(result.Warnings, msg)
-		emit(HookEvent{Scope: Scope{Op: OpInstall}, Phase: InstallBeforeAllForced, Stage: "install.before_all", Detail: msg})
 	}
 
 	// deferredWarnings holds every install.after_each (BATCH path: every mod
@@ -1566,18 +1668,22 @@ func (s *Service) applyInstall(ctx context.Context, game *domain.Game, plan *Ins
 		// construction above); every dependency iteration gets nil and
 		// re-derives its own selection exactly as before.
 		total := len(mods)
+		targets := make([]batchTarget, 0, total)
 		for idx, mod := range mods {
-			if err := ctx.Err(); err != nil {
-				return result, err
-			}
 			target := batchTarget{mod: mod, idx: idx, total: total, dependency: idx < total-1}
 			if idx == total-1 {
 				target.files = primaryOverrideFiles
 			}
-			if warn := s.applyInstallBatchMod(ctx, game, plan, target, linkMethod, pm, opts, hooks, runner, result, emit); warn != nil {
-				deferredWarnings = append(deferredWarnings, *warn)
-			}
+			targets = append(targets, target)
 		}
+		warnings, refused, err := s.runInstallBatch(ctx, game, plan, targets, linkMethod, pm, opts, hooks, runner, result, emit)
+		if err != nil {
+			return result, err
+		}
+		if refused {
+			return result, nil
+		}
+		deferredWarnings = append(deferredWarnings, warnings...)
 		// The primary is mods' LAST entry, so a cancellation inside its own
 		// iteration never reaches the head-of-loop check above - without
 		// this, install.after_all would run and ApplyInstall would return
@@ -1595,6 +1701,10 @@ func (s *Service) applyInstall(ctx context.Context, game *domain.Game, plan *Ins
 			deferredWarnings = append(deferredWarnings, *afterEachWarning)
 		}
 	}
+
+	// #616: the game's plugin list is written before install.after_all, so
+	// the hook sees the final Plugins.txt; the sync below reports it.
+	ctx = s.syncPluginListBeforeHooks(ctx, game, plan.Profile)
 
 	hookCtx.ModID, hookCtx.ModName, hookCtx.ModVersion = "", "", ""
 	if err := runHook(ctx, opts.SkipHooks, runner, &hookCtx, "install.after_all", hooks.GetInstallAfterAll()); err != nil {
@@ -1681,26 +1791,10 @@ func (s *Service) applyInstallBatch(ctx context.Context, game *domain.Game, plan
 		return result, err
 	}
 	hookCtx := hookContextFor(game)
-	if err := runHook(ctx, opts.SkipHooks, runner, &hookCtx, "install.before_all", hooks.GetInstallBeforeAll()); err != nil {
-		if !opts.Force {
-			return result, fmt.Errorf("install.before_all hook failed: %w", err)
-		}
-		msg := fmt.Sprintf("install.before_all hook failed (forced): %v", err)
-		result.Warnings = append(result.Warnings, msg)
-		emit(HookEvent{Scope: Scope{Op: OpInstall}, Phase: InstallBeforeAllForced, Stage: "install.before_all", Detail: msg})
-	}
-
-	// deferredWarnings mirrors the dependency path's own convention (itself
-	// modeled on batchInstallMods' printHookWarnings, which accumulated hook
-	// errors across the WHOLE loop and printed them together only after
-	// everything else had already happened).
-	var deferredWarnings []Event
 
 	total := len(plan.Batch)
+	targets := make([]batchTarget, 0, total)
 	for idx, entry := range plan.Batch {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
 		// A local copy: the engine stamps the effective version onto the
 		// mod it installs, and a plan a caller may re-inspect (or re-apply
 		// after ErrStalePlan) must not be quietly rewritten by applying it.
@@ -1709,9 +1803,18 @@ func (s *Service) applyInstallBatch(ctx context.Context, game *domain.Game, plan
 		if entry.File != nil {
 			target.files = []domain.DownloadableFile{*entry.File}
 		}
-		if warn := s.applyInstallBatchMod(ctx, game, plan, target, linkMethod, pm, opts, hooks, runner, result, emit); warn != nil {
-			deferredWarnings = append(deferredWarnings, *warn)
-		}
+		targets = append(targets, target)
+	}
+	// deferredWarnings mirrors the dependency path's own convention (itself
+	// modeled on batchInstallMods' printHookWarnings, which accumulated hook
+	// errors across the WHOLE loop and printed them together only after
+	// everything else had already happened).
+	deferredWarnings, refused, err := s.runInstallBatch(ctx, game, plan, targets, linkMethod, pm, opts, hooks, runner, result, emit)
+	if err != nil {
+		return result, err
+	}
+	if refused {
+		return result, nil
 	}
 	// A cancellation inside the LAST entry's own iteration never reaches the
 	// head-of-loop check above - without this, install.after_all would run
@@ -1719,6 +1822,10 @@ func (s *Service) applyInstallBatch(ctx context.Context, game *domain.Game, plan
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
+
+	// #616: the game's plugin list is written before install.after_all, so
+	// the hook sees the final Plugins.txt; the sync below reports it.
+	ctx = s.syncPluginListBeforeHooks(ctx, game, plan.Profile)
 
 	hookCtx.ModID, hookCtx.ModName, hookCtx.ModVersion = "", "", ""
 	if err := runHook(ctx, opts.SkipHooks, runner, &hookCtx, "install.after_all", hooks.GetInstallAfterAll()); err != nil {
@@ -1768,64 +1875,167 @@ type batchTarget struct {
 	planError string
 }
 
-// applyInstallBatchMod installs one mod from the BATCH path's combined
-// [Dependencies..., primary] list - a dependency OR the primary, treated
-// COMPLETELY identically - matching cmd/lmm/install.go's pre-extraction
-// batchInstallMods per-mod loop byte-for-byte (Fix wave 1 restored the
-// primary's participation in this exact mechanism; Task 2's original design
-// special-cased the primary onto fillPrimaryCache/deployPrimary's strict mechanics even
-// when Dependencies was non-empty - see task-2-report.md's "Fix wave 1"
-// entry for the review trace this fixes). Any failure (hook, fetch, files,
-// download, conflict aside, deploy, or save) skips this mod and continues -
-// never Force-gated, never fatal to the overall ApplyInstall call, primary
-// included. No Replace/reinstall-cache-transaction (an existing same-key
-// install is uninstalled+cache-deleted first, then a fresh Install always),
-// no interactive selection (the filtered list's primary-or-first file,
-// re-resolved here - plan.Files is never consulted; the primary's
-// --version/--file pins arrive pre-resolved via overrideFiles, #96/#140),
-// a non-blocking inline conflict warning (never a blocking prompt). Returns
-// the install.after_each warning event to defer (nil if none), matching
-// ApplyInstall's deferredWarnings convention.
+// runInstallBeforeAll runs install.before_all: a failure aborts the
+// install unless forced, in which case it is a warning.
+func runInstallBeforeAll(ctx context.Context, opts InstallOptions, runner *HookRunner, hooks *ResolvedHooks, hookCtx *HookContext, result *InstallResult, emit func(Event)) error {
+	if err := runHook(ctx, opts.SkipHooks, runner, hookCtx, "install.before_all", hooks.GetInstallBeforeAll()); err != nil {
+		if !opts.Force {
+			return fmt.Errorf("install.before_all hook failed: %w", err)
+		}
+		msg := fmt.Sprintf("install.before_all hook failed (forced): %v", err)
+		result.Warnings = append(result.Warnings, msg)
+		emit(HookEvent{Scope: Scope{Op: OpInstall}, Phase: InstallBeforeAllForced, Stage: "install.before_all", Detail: msg})
+	}
+	return nil
+}
+
+// runInstallBatch drives a BATCH install's mods through the acquire /
+// decide / commit engine (acquire_engine.go, #602): every mod is acquired -
+// selected, lock-checked, downloaded - before install.before_all runs and
+// before any mod is written, then each is committed in order
+// (commitBatchMod). Failures that do not block keep the batch's per-mod
+// skip-and-continue counting. A refusal that blocks (an answerable one: a
+// mod loader the game does not declare) refuses the WHOLE batch with
+// nothing written and no hook run: refused is true, and result lists every
+// mod with its refusal code (refusedInstall). It returns the after_each
+// warnings to defer.
+func (s *Service) runInstallBatch(ctx context.Context, game *domain.Game, plan *InstallPlan, targets []batchTarget, linkMethod domain.LinkMethod, pm *ProfileManager, opts InstallOptions, hooks *ResolvedHooks, runner *HookRunner, result *InstallResult, emit func(Event)) (deferred []Event, refused bool, err error) {
+	failed := make(map[string]string)
+	run := acquireRun[*batchStaged]{
+		policy: acquirePolicy{mode: acquirePhased},
+		n:      len(targets),
+		key:    func(i int) string { return domain.ModKey(targets[i].mod.SourceID, targets[i].mod.ID) },
+		acquire: func(ctx context.Context, i int) (*batchStaged, *acquireFailure) {
+			return s.acquireBatchMod(ctx, game, plan, targets[i], pm, opts, result, emit, failed)
+		},
+		begin: func(ctx context.Context) error {
+			hookCtx := hookContextFor(game)
+			return runInstallBeforeAll(ctx, opts, runner, hooks, &hookCtx, result, emit)
+		},
+		commit: func(ctx context.Context, _ int, st *batchStaged) error {
+			if warn := s.commitBatchMod(ctx, game, plan, st, linkMethod, pm, opts, hooks, runner, result, emit); warn != nil {
+				deferred = append(deferred, *warn)
+			}
+			return nil
+		},
+		release: func(st *batchStaged, blocked bool) { s.releaseAcquired(st.files, blocked) },
+	}
+	err = runAcquire(ctx, run)
+	var acq *AcquireRefusedError
+	if errors.As(err, &acq) {
+		refusedInstall(targets, acq, failed, result)
+		return nil, true, nil
+	}
+	return deferred, false, err
+}
+
+// refusedInstall shapes a BATCH install the engine refused (#602) into the
+// InstallResult a batch with failed mods already had: Skipped and Failed list
+// EVERY mod - each refused one with its refusal code, each one that failed
+// on its own with its reason, each one held back with RefusalHeldBack -
+// and Refused is set, with the loader refusal (when that is what it was)
+// under LoaderRequired. Nothing was written and no hook ran.
+func refusedInstall(targets []batchTarget, refused *AcquireRefusedError, failed map[string]string, result *InstallResult) {
+	byKey := make(map[string]AcquireRefusal, len(refused.Refusals))
+	for _, r := range refused.Refusals {
+		byKey[domain.ModKey(r.SourceID, r.ModID)] = r
+	}
+	result.Refused = true
+	result.Skipped, result.Failed = nil, nil
+	listed := make(map[string]bool, len(targets))
+	for _, t := range targets {
+		key := domain.ModKey(t.mod.SourceID, t.mod.ID)
+		if listed[key] {
+			continue // a duplicate the engine skipped (acquireRun.key)
+		}
+		listed[key] = true
+		ref := InstalledRef{SourceID: t.mod.SourceID, ModID: t.mod.ID, Name: t.mod.Name, Version: t.mod.Version}
+		switch r, isRefused := byKey[key]; {
+		case isRefused:
+			ref.Reason, ref.Refusal = failed[key], refusalCode(r.Err)
+		case failed[key] != "":
+			ref.Reason = failed[key]
+		default:
+			ref.Reason, ref.Refusal = heldBackReason, RefusalHeldBack
+		}
+		recordBatchFailure(result, ref)
+	}
+	var loaderErr *LoaderRequiredError
+	if errors.As(refused, &loaderErr) {
+		result.LoaderRequired = loaderErr
+	}
+	var fomodErr *FomodChoicesRequiredError
+	if errors.As(refused, &fomodErr) {
+		result.FomodChoicesRequired = fomodErr
+	}
+}
+
+// batchStaged is one BATCH-path mod between its acquire and its commit.
+type batchStaged struct {
+	t     batchTarget
+	mod   *domain.Mod
+	scope Scope
+	// files are the acquired files, in selection order; checksums what
+	// their downloads computed (#372), saved once the DB row exists.
+	files     []*acquiredFile
+	checksums []fileChecksum
+	// fomod is the mod's FOMOD resolve outcome (#614), recorded on its
+	// profile ref; nil when no file was an installer.
+	fomod *fomodResolved
+}
+
+// recordBatchFailure counts one failed BATCH-path mod: Skipped and Failed
+// hold the same entries, in the same order (see InstallResult).
+func recordBatchFailure(result *InstallResult, ref InstalledRef) {
+	result.Skipped = append(result.Skipped, ref)
+	result.Failed = append(result.Failed, ref)
+}
+
+// acquireBatchMod is acquire for one mod of the BATCH path's combined
+// [Dependencies..., primary] list (or a multi-select batch's entry): file
+// selection, the #143 lock gate, and the download of every selected file -
+// writing nothing (#602). It mirrors cmd/lmm's pre-extraction
+// batchInstallMods per-mod loop, as applyInstallBatchMod did, with one
+// ruled move: install.before_each runs in commitBatchMod, immediately before
+// the mod's writes, so no hook fires for an install that then writes
+// nothing.
 //
-// t carries the mod, its position in the batch, and the two things the two
-// callers resolve differently - see batchTarget.
-func (s *Service) applyInstallBatchMod(ctx context.Context, game *domain.Game, plan *InstallPlan, t batchTarget, linkMethod domain.LinkMethod, pm *ProfileManager, opts InstallOptions, hooks *ResolvedHooks, runner *HookRunner, result *InstallResult, emit func(Event)) *WarningEvent {
+// A failure is reported LIVE - the same InstallDepSkipped/InstallLockRefusal
+// event, at the same point in the mod's own lines - and COUNTED only when it
+// settles (recordBatchFailure), so an install the engine refuses counts
+// nothing. failed receives each failure's reason, for the refused document.
+func (s *Service) acquireBatchMod(ctx context.Context, game *domain.Game, plan *InstallPlan, t batchTarget, pm *ProfileManager, opts InstallOptions, result *InstallResult, emit func(Event), failed map[string]string) (*batchStaged, *acquireFailure) {
 	mod, overrideFiles := t.mod, t.files
 	scope := Scope{Op: OpInstall, Index: t.idx + 1, Total: t.total, ModName: mod.Name, Mod: &domain.ModReference{SourceID: mod.SourceID, ModID: mod.ID}}
-	// fail records this mod's failure on the result; every caller pairs it
-	// with an event of its own, because the skip reason and the sentence a
-	// frontend prints are not always the same string (see the lock gate).
-	fail := func(reason string) {
+	key := domain.ModKey(mod.SourceID, mod.ID)
+	// fail records this mod's failure for its settle; every caller pairs
+	// it with an event of its own, because the skip reason and the sentence
+	// a frontend prints are not always the same string (see the lock gate).
+	fail := func(reason string, err error) *acquireFailure {
+		failed[key] = reason
 		ref := InstalledRef{SourceID: mod.SourceID, ModID: mod.ID, Name: mod.Name, Version: mod.Version, Reason: reason}
-		result.Skipped = append(result.Skipped, ref)
-		result.Failed = append(result.Failed, ref)
+		if err == nil {
+			err = errors.New(reason)
+		}
+		return &acquireFailure{
+			refusal: AcquireRefusal{SourceID: mod.SourceID, ModID: mod.ID, Name: mod.Name, Err: err},
+			settle:  func() { recordBatchFailure(result, ref) },
+		}
 	}
-	skip := func(label, reason string) {
+	skip := func(label, reason string, err error) *acquireFailure {
 		emit(ModEvent{Scope: scope, Phase: InstallDepSkipped, Detail: fmt.Sprintf("%s: %s", label, reason)})
-		fail(reason)
+		return fail(reason, err)
 	}
 
 	emit(ModEvent{Scope: scope, Phase: InstallDepInstalling, Version: mod.Version})
 
-	hookCtx := hookContextFor(game)
-	hookCtx.ModID, hookCtx.ModName, hookCtx.ModVersion = mod.ID, mod.Name, mod.Version
-	if err := runHook(ctx, opts.SkipHooks, runner, &hookCtx, "install.before_each", hooks.GetInstallBeforeEach()); err != nil {
-		skip("Skipped", fmt.Sprintf("install.before_each hook failed: %v", err))
-		return nil
-	}
-
 	// A plan-time file-resolution failure (PlanInstallMany's own GetModFiles
 	// /empty-list step, which the dependency path performs inline below
-	// instead) is reported HERE - after install.before_each, before anything
-	// is removed - so the pre-lift ordering holds either way: the mod's
-	// header line, then its hook, then the Error line, with its previous
-	// installation still intact.
+	// instead) is reported HERE, right under the mod's header line, with
+	// its previous installation still intact.
 	if t.planError != "" {
-		skip("Error", t.planError)
-		return nil
+		return nil, skip("Error", t.planError, nil)
 	}
-
-	installer := s.newInstallerWithLinker(game, s.getLinker(linkMethod))
 
 	// mod.SourceID (NOT plan.SourceID) is used for every source call below,
 	// matching batchInstallMods' own `sourceID := mod.SourceID` exactly -
@@ -1833,53 +2043,56 @@ func (s *Service) applyInstallBatchMod(ctx context.Context, game *domain.Game, p
 	// case InstallPlan.Dependencies' doc comment already documents as
 	// unreachable via any registered source in practice.
 	//
-	// File selection is derived BEFORE the uninstall-existing block below
-	// (#143 review finding F2, mirroring cmd/lmm's batchInstallMods after
-	// its own F1 reorder): the #143 lock check must judge the selected
-	// version before anything is removed, and a fetch/selection failure now
-	// skips this mod while its previous installation is still intact.
+	// File selection is derived BEFORE anything is removed (#143 review
+	// finding F2, mirroring cmd/lmm's batchInstallMods after its own F1
+	// reorder): the #143 lock check must judge the selected version before
+	// anything is removed, and a fetch/selection failure skips this mod
+	// while its previous installation is still intact.
 	var selected []*domain.DownloadableFile
 	if overrideFiles != nil {
 		// #96/#140: the primary's --version/--file-resolved FINAL selection,
 		// already fetched and matched by ApplyInstall before the loop
-		// started - see this function's own doc comment.
+		// started - see batchTarget.files.
 		selected = make([]*domain.DownloadableFile, len(overrideFiles))
 		for i := range overrideFiles {
 			selected[i] = &overrideFiles[i]
 		}
 	} else {
-		files, err := s.GetModFiles(ctx, game, mod.SourceID, mod)
+		listCtx := ctx
+		if t.dependency {
+			// #676 re-review: an install the user asked for installs its
+			// dependencies' current files, as PlanInstall picks the
+			// primary's - never from a stored list inside the change
+			// signal's lag. The primary's own list was fetched fresh by its
+			// plan a moment ago.
+			listCtx = withFreshFileLists(ctx)
+		}
+		files, err := s.GetModFiles(listCtx, game, mod.SourceID, mod)
 		if err != nil {
-			skip("Error", fmt.Sprintf("failed to get mod files: %v", err))
-			return nil
+			return nil, skip("Error", fmt.Sprintf("failed to get mod files: %v", err), err)
 		}
 		files = FilterAndSortFiles(files, plan.ShowArchived)
 		if len(files) == 0 {
-			skip("Error", "no downloadable files available")
-			return nil
+			return nil, skip("Error", "no downloadable files available", nil)
 		}
 		selected, _, err = selectDeployFiles(files, nil, false)
 		if err != nil {
-			skip("Error", err.Error())
-			return nil
+			return nil, skip("Error", err.Error(), err)
 		}
 	}
 	mod.Version = domain.EffectiveInstalledVersion(mod.Version, selected) // #94
 
 	// #143: a LOCKED profile ref converges only via explicit lock/unlock -
 	// skip (batch per-mod semantics) when the selected version differs from
-	// the lock, BEFORE the uninstall-existing block and this mod's
-	// download/deploy. This is NOT redundant with ApplyInstall's up-front
-	// lockedInstallRefusal, for the PRIMARY included: that gate deliberately
-	// passes when its own derivation fails transiently (ok=false), and a
-	// locked, already-installed primary with a missing dependency then
-	// reaches this loop (review finding F2 - the earlier post-uninstall
-	// placement let that fallthrough uninstall the deployed lock target and
-	// delete its cache before skipping). It equally covers a DEPENDENCY
-	// whose ref is locked in the profile but absent from the DB (drift) -
-	// only a ref without a DB row still resolves as a dependency - which
-	// would otherwise deploy and leave drift behind UpsertMod's refusal
-	// Note below.
+	// the lock, BEFORE this mod's download. This is NOT redundant with
+	// ApplyInstall's up-front lockedInstallRefusal, for the PRIMARY
+	// included: that gate deliberately passes when its own derivation
+	// fails transiently (ok=false), and a locked, already-installed primary
+	// with a missing dependency then reaches this loop (review finding F2).
+	// It equally covers a DEPENDENCY whose ref is locked in the profile but
+	// absent from the DB (drift) - only a ref without a DB row still
+	// resolves as a dependency - which would otherwise deploy and leave
+	// drift behind UpsertMod's refusal Note.
 	if prof, err := pm.Get(ctx, game.ID, plan.Profile); err == nil {
 		if ref := prof.FindRef(mod.SourceID, mod.ID); ref != nil && ref.Locked && ref.Version != mod.Version {
 			// InstallLockRefusal, not the generic InstallDepSkipped: the
@@ -1888,53 +2101,37 @@ func (s *Service) applyInstallBatchMod(ctx context.Context, game *domain.Game, p
 			// this one line differently (see InstallLockRefusal's doc
 			// comment).
 			emit(ModEvent{Scope: scope, Phase: InstallLockRefusal, Detail: lockedRefRefusalMessage(*mod, plan.Profile, ref)})
-			fail(LockedRefRefusalError(*mod, plan.Profile, ref).Error())
-			return nil
+			lockErr := LockedRefRefusalError(*mod, plan.Profile, ref)
+			return nil, fail(lockErr.Error(), lockErr)
 		}
 	} else if cerr := ctx.Err(); cerr != nil {
 		// Ruling 16 (C): a cancelled read must not degrade this lock gate
-		// open. skip() (not a bare nil) for the same reason the file-loop
-		// check below does it - review finding I2.
-		skip("Error", fmt.Sprintf("cancelled: %v", cerr))
-		return nil
+		// open.
+		return nil, &acquireFailure{abort: cerr}
 	}
 
-	if existing, err := s.GetInstalledMod(ctx, mod.SourceID, mod.ID, game.ID, plan.Profile); err == nil && existing != nil {
-		emit(ModEvent{Scope: scope, Phase: InstallDepReinstalling})
-		if err := installer.Uninstall(ctx, game, &existing.Mod, plan.Profile); err != nil {
-			msg := fmt.Sprintf("Warning: could not remove old files: %v", err)
-			result.Notes = append(result.Notes, msg)
-			emit(StepEvent{Scope: scope, Phase: InstallNote, Detail: msg})
-		}
-		// #445 gate 2, G2-2: not while another row still uses it.
-		if usedBy, err := s.removeCacheEntry(ctx, game, plan.Profile, existing.SourceID, existing.ID, existing.Version); err != nil {
-			msg := fmt.Sprintf("Warning: could not clear old cache: %v", err)
-			result.Notes = append(result.Notes, msg)
-			emit(StepEvent{Scope: scope, Phase: InstallNote, Detail: msg})
-		} else if len(usedBy) > 0 {
-			msg := cacheKeptNote(existing.SourceID, existing.ID, existing.Version, usedBy)
-			result.Notes = append(result.Notes, msg)
-			emit(StepEvent{Scope: scope, Phase: InstallNote, Detail: msg})
-		}
-	}
-
-	// #140: overrideFiles may pin several files (--file A,B) - download and
-	// record EVERY selected file, in order, matching the STRICT path's own
+	st := &batchStaged{t: t, mod: mod, scope: scope}
+	// #140: overrideFiles may pin several files (--file A,B) - download
+	// EVERY selected file, in order, matching the STRICT path's own
 	// plan.Files loop. The nil-override derivation above always selects
 	// exactly one file, so dependencies and unpinned primaries keep
-	// batchInstallMods' historical single-file mechanics (and event stream)
-	// unchanged.
-	fileIDs := make([]string, 0, len(selected))
-	var checksums []fileChecksum
-	filesExtracted := 0
+	// batchInstallMods' historical single-file mechanics (and event
+	// stream) unchanged.
+	gameCache := s.GetGameCache(game)
+	// #614: a FOMOD installer installs with this run's answers, else the
+	// profile's recorded choices (a reinstall).
+	recorded := s.recordedRef(ctx, game.ID, plan.Profile, mod.SourceID, mod.ID)
+	fx := s.fomodInputFor(ctx, game, plan.Profile, recorded, mod.SourceID, mod.ID, opts.Fomod)
+	mod.ModType = statedType(recorded) // #607
+	// The mod's files are not in the run's item set until this returns, so
+	// a panic in a later file's acquire releases the earlier ones here
+	// (#628).
+	defer releaseOnPanic(func() { s.releaseAcquired(st.files, false) })
+	var asks modFomodAsks // #634: every file's installer asks in one round
 	for _, file := range selected {
 		if err := ctx.Err(); err != nil {
-			// skip() (not a bare nil) so the mod lands in Skipped AND
-			// Failed: the primary is the last entry in the batch loop by
-			// construction, so a silent return made ApplyInstall exit 0
-			// having installed nothing (review finding I2).
-			skip("Error", fmt.Sprintf("cancelled: %v", err))
-			return nil
+			s.releaseAcquired(st.files, false)
+			return nil, &acquireFailure{abort: err}
 		}
 		emit(StepEvent{Scope: scope, Phase: InstallDepFileSelected, File: file})
 
@@ -1949,7 +2146,7 @@ func (s *Service) applyInstallBatchMod(ctx context.Context, game *domain.Game, p
 			}
 			emit(DownloadEvent{Scope: scope, Phase: InstallDepDownloading, Percent: d.Percent})
 		}
-		downloadResult, err := s.downloadMod(ctx, mod.SourceID, game, mod, file, progressFn)
+		a, err := s.acquireFile(ctx, gameCache, mod.SourceID, game, mod, file, fx, progressFn)
 
 		// Unconditional (success OR failure alike), mirroring batchInstallMods'
 		// own `fmt.Println()` immediately after the download call returns -
@@ -1958,18 +2155,109 @@ func (s *Service) applyInstallBatchMod(ctx context.Context, game *domain.Game, p
 		emit(StepEvent{Scope: scope, Phase: InstallDepDownloadDone})
 
 		if err != nil {
+			if asks.take(err, file) {
+				continue
+			}
+			f := skip("Error", fmt.Sprintf("download failed: %v", err), err)
+			// The mod's earlier files go with the failure, so a refusal
+			// that blocks retains them too.
+			f.release = s.releaseFilesFunc(st.files)
+			return nil, f
+		}
+		st.files = append(st.files, a)
+
+		if !opts.SkipVerify && a.checksum != "" {
+			emit(StepEvent{Scope: scope, Phase: InstallChecksumComputed, Detail: a.checksum})
+			st.checksums = append(st.checksums, fileChecksum{fileID: file.ID, checksum: a.checksum})
+		}
+	}
+	if err := asks.finish(mod, fx, st.files); err != nil {
+		f := skip("Error", fmt.Sprintf("download failed: %v", err), err)
+		f.release = s.releaseFilesFunc(st.files)
+		return nil, f
+	}
+	// #634: a mod with several installers comes back in its layer order.
+	ordered, resolved, err := unifyFomod(mod, st.files, fx.orderHint)
+	if err != nil {
+		f := skip("Error", err.Error(), err)
+		f.release = s.releaseFilesFunc(st.files)
+		return nil, f
+	}
+	// #639: the files commit to the entry that is exactly their tree,
+	// never into another set's of the same version.
+	s.restampFileSet(ctx, gameCache, game.ID, mod, ordered)
+	st.files = ordered
+	st.fomod = resolved
+	return st, nil
+}
+
+// commitBatchMod is commit for one acquired BATCH-path mod: its
+// install.before_each hook, then - only if that passes - the old
+// installation's removal, the cache commit, the deployment, the DB row and
+// the profile ref, under the Ruling 16 pairing the single loop had. Any
+// failure (hook, cache commit, deploy, or save) skips this mod and continues
+// - never Force-gated, never fatal to the overall ApplyInstall call, primary
+// included. No Replace/reinstall-cache-transaction (an existing same-key
+// install is uninstalled+cache-deleted first, then a fresh Install always),
+// and a non-blocking inline conflict warning (never a blocking prompt).
+// Returns the install.after_each warning event to defer (nil if none),
+// matching ApplyInstall's deferredWarnings convention.
+func (s *Service) commitBatchMod(ctx context.Context, game *domain.Game, plan *InstallPlan, st *batchStaged, linkMethod domain.LinkMethod, pm *ProfileManager, opts InstallOptions, hooks *ResolvedHooks, runner *HookRunner, result *InstallResult, emit func(Event)) *WarningEvent {
+	mod, t, scope := st.mod, st.t, st.scope
+	fail := func(reason string) {
+		recordBatchFailure(result, InstalledRef{SourceID: mod.SourceID, ModID: mod.ID, Name: mod.Name, Version: mod.Version, Reason: reason})
+	}
+	skip := func(label, reason string) {
+		emit(ModEvent{Scope: scope, Phase: InstallDepSkipped, Detail: fmt.Sprintf("%s: %s", label, reason)})
+		fail(reason)
+	}
+
+	// #602: before_each runs here, immediately before this mod's writes,
+	// rather than before its download - every mod is acquired before any
+	// is committed, so a hook that ran in acquire could fire for an
+	// install that then refuses with nothing written. Its environment
+	// (hookContextFor + the mod's id, name and version) is unchanged; the
+	// version is the selected one.
+	hookCtx := hookContextFor(game)
+	hookCtx.ModID, hookCtx.ModName, hookCtx.ModVersion = mod.ID, mod.Name, mod.Version
+	if err := runHook(ctx, opts.SkipHooks, runner, &hookCtx, "install.before_each", hooks.GetInstallBeforeEach()); err != nil {
+		skip("Skipped", fmt.Sprintf("install.before_each hook failed: %v", err))
+		return nil
+	}
+
+	installer := s.newInstallerWithLinker(game, s.getLinker(linkMethod))
+
+	if existing, err := s.GetInstalledMod(ctx, mod.SourceID, mod.ID, game.ID, plan.Profile); err == nil && existing != nil {
+		emit(ModEvent{Scope: scope, Phase: InstallDepReinstalling})
+		if err := installer.Uninstall(ctx, game, &existing.Mod, plan.Profile); err != nil {
+			msg := fmt.Sprintf("Warning: could not remove old files: %v", err)
+			result.Notes = append(result.Notes, msg)
+			emit(StepEvent{Scope: scope, Phase: InstallNote, Detail: msg})
+		}
+		// #445 gate 2, G2-2: not while another row still uses it.
+		if usedBy, err := s.removeCacheEntry(ctx, game, plan.Profile, modCacheKey(game.ID, existing.Mod)); err != nil {
+			msg := fmt.Sprintf("Warning: could not clear old cache: %v", err)
+			result.Notes = append(result.Notes, msg)
+			emit(StepEvent{Scope: scope, Phase: InstallNote, Detail: msg})
+		} else if len(usedBy) > 0 {
+			msg := cacheKeptNote(existing.SourceID, existing.ID, existing.Version, usedBy)
+			result.Notes = append(result.Notes, msg)
+			emit(StepEvent{Scope: scope, Phase: InstallNote, Detail: msg})
+		}
+	}
+
+	fileIDs := make([]string, 0, len(st.files))
+	filesExtracted := 0
+	for _, a := range st.files {
+		res, err := s.commitAcquired(ctx, a)
+		if err != nil {
 			skip("Error", fmt.Sprintf("download failed: %v", err))
 			return nil
 		}
-
-		if !opts.SkipVerify && downloadResult.Checksum != "" {
-			emit(StepEvent{Scope: scope, Phase: InstallChecksumComputed, Detail: downloadResult.Checksum})
-			checksums = append(checksums, fileChecksum{fileID: file.ID, checksum: downloadResult.Checksum})
-		}
-
-		filesExtracted += downloadResult.FilesExtracted
-		fileIDs = append(fileIDs, file.ID)
+		filesExtracted += res.FilesExtracted
+		fileIDs = append(fileIDs, a.file.ID)
 	}
+	checksums := st.checksums
 
 	if !opts.Force {
 		if conflicts, err := installer.GetConflicts(ctx, game, mod, plan.Profile); err == nil && len(conflicts) > 0 {
@@ -2029,6 +2317,8 @@ func (s *Service) applyInstallBatchMod(ctx context.Context, game *domain.Game, p
 		emit(StepEvent{Scope: scope, Phase: InstallNote, Detail: msg})
 	}
 	modRef := domain.ModReference{SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, FileIDs: fileIDs}
+	fomodRec := fomodRecordOf(st.fomod)
+	disowns := reconfigures(opts, modRef) || installEditsRef(s.recordedRef(ctx, game.ID, plan.Profile, mod.SourceID, mod.ID), modRef, fomodRec)
 	// Ruling 16 (A): the DB row and the deployment are already in place, so
 	// the profile ref that completes them is written even under a cancelled
 	// ctx. Returning here skips this mod's Installed entry and its
@@ -2036,7 +2326,7 @@ func (s *Service) applyInstallBatchMod(ctx context.Context, game *domain.Game, p
 	// (review finding I2), which turns the cancellation into ApplyInstall's
 	// own fatal return.
 	if err := completeProfileWrite(ctx, func(ctx context.Context) error {
-		return pm.UpsertMod(ctx, game.ID, plan.Profile, modRef)
+		return pm.upsertModRef(ctx, game.ID, plan.Profile, modRef, fomodRec, disowns)
 	}); err != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -2145,15 +2435,17 @@ func (s *Service) recordFileChecksums(ctx context.Context, sourceID, modID, game
 // a fresh download once produced. A fileID with no recorded members (a
 // legacy pre-manifest entry) returns "" - honest emptiness, the same
 // convention ingestLocalToCache's own empty-directory case uses.
-func checksumFromCache(gameCache *cache.Cache, gameID, sourceID, modID, version, fileID string) (string, error) {
-	retainedPath := gameCache.GetFilePath(gameID, sourceID, modID, version, cache.RetainedSourceName(fileID))
+//
+// k names the entry, variant included (#614).
+func checksumFromCache(gameCache *cache.Cache, k cache.Key, fileID string) (string, error) {
+	retainedPath := gameCache.GetFilePath(k, cache.RetainedSourceName(fileID))
 	if _, err := os.Stat(retainedPath); err == nil {
 		return md5File(retainedPath)
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
 
-	manifests, err := gameCache.FileManifests(gameID, sourceID, modID, version)
+	manifests, err := gameCache.FileManifests(k)
 	if err != nil {
 		return "", err
 	}
@@ -2161,7 +2453,7 @@ func checksumFromCache(gameCache *cache.Cache, gameID, sourceID, modID, version,
 	if len(members) == 0 {
 		return "", nil
 	}
-	return digestDirectoryMembers(gameCache.ModPath(gameID, sourceID, modID, version), members)
+	return digestDirectoryMembers(gameCache.ModPath(k), members)
 }
 
 // primaryStage is the STRICT path's cache fill handed to its deploy half.
@@ -2191,6 +2483,10 @@ type primaryStage struct {
 	// guards (#96/#138) already behave.
 	downloadedFileIDs []string
 	checksums         []fileChecksum
+	// fomod is the FOMOD resolve outcome when the mod is an installer
+	// (#614): its choices are recorded on the profile ref, and mod.Variant
+	// is its variant. Nil otherwise.
+	fomod *fomodResolved
 }
 
 // rollback restores the live cache when a reinstall transaction is still
@@ -2250,13 +2546,51 @@ func (s *Service) fillPrimaryCache(ctx context.Context, game *domain.Game, plan 
 	st.installer = s.newInstallerWithLinker(game, s.getLinker(linkMethod))
 	downloadCache := s.GetGameCache(game)
 
-	if plan.Replaces != nil && plan.Replaces.Version == mod.Version {
-		txn, txnErr := prepareReinstallCacheTransaction(ctx, s.GetGameCache(game), game.ID, plan.Replaces.SourceID, plan.Replaces.ID, plan.Replaces.Version, s.logger())
+	// #614: a FOMOD installer is installed with this run's answers, else
+	// the profile's recorded choices; recorded (canonical) choices name the
+	// entry a warm cache already holds (fomodVariant). Answers that are not
+	// canonical - no config hash, say - name no entry, so they always
+	// download, which is slower but never wrong.
+	recorded := s.recordedRef(ctx, game.ID, plan.Profile, mod.SourceID, mod.ID)
+	fx := s.fomodInputFor(ctx, game, plan.Profile, recorded, mod.SourceID, mod.ID, opts.Fomod)
+	mod.ModType = statedType(recorded) // #607
+	st.mod.ModType = mod.ModType       // st holds its own copy, made above
+	// #615: a reconfigure asks about choices that fit, so the installer
+	// must be read again - never skipped for a warm entry.
+	fx.ask = opts.fomodReconfigure != "" && opts.fomodReconfigure == domain.ModKey(mod.SourceID, mod.ID) && !fx.answered
+	if fx.ask {
+		// #634: one file's installer of a mod with several, or every one.
+		fx.askFile = opts.fomodReconfigureFile
+	}
+	// #634: the warm entry is the one these files' canonical order names.
+	fx.fileIDs = plannedFileIDsOf(plan.Files)
+	expectedVariant := fx.expectedVariant()
+
+	// A same-version reinstall stages its download apart from the live
+	// entry whatever tree it will resolve to: which variant it is is known
+	// only after the download, and committing over a live deployed entry is
+	// exactly what the transaction exists to avoid (#614 review).
+	//
+	// #639: only a reinstall of the same files replaces the live entry in
+	// place. Another set of the version's files is another tree, which
+	// lands in the entry fileSetEntry names for it (a variant of its own
+	// while the live entry holds the old set), so nothing another row
+	// deploys is overwritten.
+	plannedFileIDs := make([]string, 0, len(plan.Files))
+	for i := range plan.Files {
+		plannedFileIDs = append(plannedFileIDs, plan.Files[i].ID)
+	}
+	if plan.Replaces != nil && plan.Replaces.Version == mod.Version &&
+		s.reinstallsSameFiles(game, plan.Replaces, plannedFileIDs) {
+		txn, txnErr := prepareReinstallCacheTransaction(ctx, s.GetGameCache(game), modCacheKey(game.ID, plan.Replaces.Mod), s.logger())
 		if txnErr != nil {
 			return st, fmt.Errorf("preparing reinstall cache: %w", txnErr)
 		}
 		st.reinstallTxn = txn
 		downloadCache = txn.staged
+		if s.reinstallTxnOpened != nil {
+			s.reinstallTxnOpened(txn.key)
+		}
 	}
 
 	// Resolve the source the plan names - the download still needs it -
@@ -2264,7 +2598,9 @@ func (s *Service) fillPrimaryCache(ctx context.Context, game *domain.Game, plan 
 	// (#221). Since U2 (#412) the adapter is the only thing asked: the
 	// source type-assertion that stood beside it is gone, so a .pak served
 	// by any source compiles for a compiling game.
-	src, err := s.GetSource(plan.SourceID)
+	// sourceByID: the install path, so a collection's admitted bundled
+	// item (#623, lmm-collection, never registered) installs too.
+	src, err := s.sourceByID(plan.SourceID)
 	if err != nil {
 		return st, fmt.Errorf("resolving source %q: %w", plan.SourceID, err)
 	}
@@ -2280,10 +2616,6 @@ func (s *Service) fillPrimaryCache(ctx context.Context, game *domain.Game, plan 
 	// complete entry behind, so the accept re-run reads warm and downloads
 	// nothing. A same-version reinstall routes into the transaction's EMPTY
 	// staged cache, so it never reads warm and always re-downloads.
-	plannedFileIDs := make([]string, 0, len(plan.Files))
-	for i := range plan.Files {
-		plannedFileIDs = append(plannedFileIDs, plan.Files[i].ID)
-	}
 	//
 	// A LOCAL-serving source (a directory source) is deliberately never
 	// skipped: its cache entry MIRRORS a directory on disk that can change
@@ -2293,9 +2625,29 @@ func (s *Service) fillPrimaryCache(ctx context.Context, game *domain.Game, plan 
 	// downloadModToCache gates its own file:// ingest branch on.
 	lfs, servesLocal := src.(source.LocalFileServer)
 	servesLocalFiles := servesLocal && lfs.ServesLocalFiles()
-	cacheWarm := !servesLocalFiles &&
-		len(plannedFileIDs) > 0 &&
-		downloadCache.HasFileIDs(game.ID, mod.SourceID, mod.ID, mod.Version, plannedFileIDs)
+	warmKey := modCacheKey(game.ID, mod)
+	warmKey.Variant = expectedVariant
+	warm := downloadCache.HasFileIDs(warmKey, plannedFileIDs)
+	if st.reinstallTxn == nil {
+		// #639: the entry these files are, which is never another set's.
+		warmKey, warm = s.fileSetEntry(ctx, downloadCache, warmKey, plannedFileIDs, true)
+	}
+	cacheWarm := !servesLocalFiles && !fx.ask &&
+		len(plannedFileIDs) > 0 && warm
+	if cacheWarm && warmKey.Variant == "" && holdsFomodInstaller(downloadCache, warmKey) {
+		// #614: a plain entry that still holds a FOMOD installer is a legacy
+		// raw install's (another profile's, from before lmm ran installers):
+		// not this install's tree. Download and resolve, which asks.
+		cacheWarm = false
+	}
+	if cacheWarm && warmKey.Variant != "" {
+		// The entry these choices (#614) or these files (#639) build is
+		// cached: nothing to resolve.
+		mod.Variant = warmKey.Variant
+		if expectedVariant != "" {
+			st.fomod = fx.warmResolved(warmKey.Variant)
+		}
+	}
 
 	// compiledFiles accumulates every file this loop actually compiled (game
 	// DeployCompile + a ".exmodz" file - the same condition
@@ -2307,52 +2659,78 @@ func (s *Service) fillPrimaryCache(ctx context.Context, game *domain.Game, plan 
 	// implements MergeCompiler, matching the ingest path's predicate.
 	var compiledFiles []*domain.DownloadableFile
 	filesTotal := len(plan.Files)
+	if !cacheWarm {
+		// #614: every file is acquired before any is committed
+		// (downloadModFiles), so a mod whose installer is not its first file
+		// still lands in one entry, the resolved variant's, committed
+		// unseeded so it replaces whatever an earlier resolve left there.
+		fileScope := func(i int) Scope {
+			fs := scope
+			fs.Index, fs.Total = i+1, filesTotal
+			return fs
+		}
+		failedEmitted := false
+		_, resolved, dlErr := s.downloadModFiles(ctx, downloadCache, plan.SourceID, game, &mod, selectedFiles, fx, modFileHooks{
+			checkCtx: true,
+			// #639: a reinstall's staged cache is empty; every other
+			// install keeps out of another set's entry.
+			fileSet: st.reinstallTxn == nil,
+			before: func(i int, file *domain.DownloadableFile) {
+				emit(StepEvent{Scope: fileScope(i), Phase: InstallDownloadStarted, File: file})
+			},
+			sink: func(i int, file *domain.DownloadableFile) EventSink {
+				fs := fileScope(i)
+				return func(e Event) {
+					collectDownloadWarning(e, &result.Warnings)
+					if forwardFetchStep(e, fs, emit) {
+						return
+					}
+					d, ok := e.(DownloadEvent)
+					if !ok {
+						return
+					}
+					emit(DownloadEvent{
+						Scope: fs, Phase: InstallDownloading, File: file,
+						Percent: d.Percent, Downloaded: d.Downloaded, TotalBytes: d.TotalBytes,
+					})
+				}
+			},
+			after: func(i int, file *domain.DownloadableFile, checksum string, err error) {
+				fs := fileScope(i)
+				emit(StepEvent{Scope: fs, Phase: InstallDownloadDone, File: file})
+				if err != nil {
+					emit(ModEvent{Scope: fs, Phase: InstallDownloadFailed, Detail: fmt.Sprintf("download failed: %v", err)})
+					failedEmitted = true
+					return
+				}
+				if !opts.SkipVerify && checksum != "" {
+					emit(StepEvent{Scope: fs, Phase: InstallChecksumComputed, File: file, Detail: checksum})
+					st.checksums = append(st.checksums, fileChecksum{fileID: file.ID, checksum: checksum})
+				}
+			},
+		})
+		if dlErr != nil {
+			if cerr := ctx.Err(); cerr != nil && errors.Is(dlErr, cerr) {
+				return st, dlErr
+			}
+			if !failedEmitted {
+				emit(ModEvent{Scope: scope, Phase: InstallDownloadFailed, Detail: fmt.Sprintf("download failed: %v", dlErr)})
+			}
+			if (errors.Is(dlErr, source.ErrManualDownload) || errors.Is(dlErr, source.ErrAccountRestricted)) && mod.PageURL() != "" {
+				return st, fmt.Errorf("download unavailable via API: %w", dlErr)
+			}
+			return st, fmt.Errorf("download failed: %w", dlErr)
+		}
+		st.fomod = resolved
+	}
+
 	for i := range plan.Files {
 		if err := ctx.Err(); err != nil {
 			return st, err
 		}
 		file := &plan.Files[i]
 
-		if !cacheWarm {
-			fileScope := scope
-			fileScope.Index, fileScope.Total = i+1, filesTotal
-
-			emit(StepEvent{Scope: fileScope, Phase: InstallDownloadStarted, File: file})
-
-			progressFn := func(e Event) {
-				collectDownloadWarning(e, &result.Warnings)
-				if forwardFetchStep(e, fileScope, emit) {
-					return
-				}
-				d, ok := e.(DownloadEvent)
-				if !ok {
-					return
-				}
-				emit(DownloadEvent{
-					Scope: fileScope, Phase: InstallDownloading, File: file,
-					Percent: d.Percent, Downloaded: d.Downloaded, TotalBytes: d.TotalBytes,
-				})
-			}
-
-			downloadResult, dlErr := s.downloadModToCache(ctx, downloadCache, plan.SourceID, game, &mod, file, progressFn)
-
-			emit(StepEvent{Scope: fileScope, Phase: InstallDownloadDone, File: file})
-
-			if dlErr != nil {
-				reason := fmt.Sprintf("download failed: %v", dlErr)
-				emit(ModEvent{Scope: fileScope, Phase: InstallDownloadFailed, Detail: reason})
-				if errors.Is(dlErr, source.ErrManualDownload) && mod.PageURL() != "" {
-					return st, fmt.Errorf("download unavailable via API: %w", dlErr)
-				}
-				return st, fmt.Errorf("download failed: %w", dlErr)
-			}
-
-			if !opts.SkipVerify && downloadResult.Checksum != "" {
-				emit(StepEvent{Scope: fileScope, Phase: InstallChecksumComputed, File: file, Detail: downloadResult.Checksum})
-				st.checksums = append(st.checksums, fileChecksum{fileID: file.ID, checksum: downloadResult.Checksum})
-			}
-
-		} else if !opts.SkipVerify {
+		if cacheWarm && !opts.SkipVerify {
 			// Ruling 2 (task-8 review, Important 2): the cache-first guard
 			// skips the download for ANY install, not only the accept
 			// re-run - so this is the only place left that can still save a
@@ -2362,7 +2740,7 @@ func (s *Service) fillPrimaryCache(ctx context.Context, game *domain.Game, plan 
 			// warm fill prints nothing at all - see the CHANGELOG's #303
 			// bullet), and this is a silent DB-only repair of that gap, not
 			// a new user-visible step.
-			if checksum, csErr := checksumFromCache(downloadCache, game.ID, mod.SourceID, mod.ID, mod.Version, file.ID); csErr == nil && checksum != "" {
+			if checksum, csErr := checksumFromCache(downloadCache, modCacheKey(game.ID, mod), file.ID); csErr == nil && checksum != "" {
 				st.checksums = append(st.checksums, fileChecksum{fileID: file.ID, checksum: checksum})
 			}
 		}
@@ -2396,7 +2774,32 @@ func (s *Service) fillPrimaryCache(ctx context.Context, game *domain.Game, plan 
 	// (service.go's "Count extracted files") - so a 2-file mod reported
 	// a + (a+b). files_deployed is a json-tagged contract field; both fills
 	// now report the same, correct number.
-	if files, lerr := downloadCache.ListFiles(game.ID, mod.SourceID, mod.ID, mod.Version); lerr == nil {
+	// #614: the entry the fill committed to - the resolved installer's
+	// variant - is the one the conflict gate, the deploy, the row and the
+	// ref all name. A same-version reinstall's transaction swaps exactly
+	// the entry it snapshotted, so it cannot take a different tree.
+	st.mod.Variant = mod.Variant
+	if st.reinstallTxn != nil && mod.Variant != st.reinstallTxn.key.Variant {
+		// The reinstall resolved to ANOTHER tree than the installed one: a
+		// different entry, so nothing live is overwritten. Publish the
+		// staged entry beside the old one and drop the transaction; the
+		// deploy replaces the old tree with it and its cache entry goes as
+		// any replaced entry does.
+		live := s.GetGameCache(game)
+		newKey := modCacheKey(game.ID, mod)
+		// Built beside any entry of that variant already there and swapped
+		// in, so a failed publish leaves it as it was (PublishMod).
+		if err := downloadCache.PublishMod(ctx, live, newKey); err != nil {
+			return st, fmt.Errorf("publishing the reinstalled tree: %w", err)
+		}
+		if err := st.reinstallTxn.Rollback(context.WithoutCancel(ctx)); err != nil {
+			s.logger().Debug("dropping the reinstall transaction", "err", err)
+		}
+		st.reinstallTxn = nil
+		downloadCache = live
+	}
+
+	if files, lerr := downloadCache.ListFiles(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}); lerr == nil {
 		result.FilesDeployed += len(files)
 	}
 
@@ -2452,20 +2855,20 @@ func (s *Service) deployPrimary(ctx context.Context, game *domain.Game, plan *In
 	downloadedFileIDs := st.downloadedFileIDs
 	var oldOnlyRecords []db.DeployedFileRecord
 	if st.reinstallTxn != nil && !st.reinstallTxn.hasOriginal && plan.Replaces != nil {
-		newFiles, err := deployableFiles(st.reinstallTxn.staged, installer.adapter, game, mod.SourceID, mod.ID, mod.Version)
+		newFiles, err := deployableFiles(st.reinstallTxn.staged, installer.adapter, game, modCacheKey(game.ID, mod), mod.ModType)
 		if err != nil {
 			return nil, fmt.Errorf("resolving repaired files: %w", err)
 		}
-		newSet := make(map[string]bool, len(newFiles))
+		newSet := make(map[domain.DeployPath]bool, len(newFiles))
 		for _, file := range newFiles {
-			newSet[filepath.ToSlash(file)] = true
+			newSet[file.path] = true
 		}
 		oldRecords, err := s.db.DeployedFileRecordsForMod(ctx, game.ID, plan.Profile, plan.Replaces.SourceID, plan.Replaces.ID)
 		if err != nil {
 			return nil, fmt.Errorf("reading old deployment: %w", err)
 		}
 		for _, rec := range oldRecords {
-			if !newSet[rec.RelativePath] {
+			if !newSet[rec.Path] {
 				oldOnlyRecords = append(oldOnlyRecords, rec)
 			}
 		}
@@ -2474,7 +2877,7 @@ func (s *Service) deployPrimary(ctx context.Context, game *domain.Game, plan *In
 		var errs []error
 		for _, rec := range oldOnlyRecords {
 			if err := s.db.RecordDeployedFile(ctx, rec); err != nil {
-				errs = append(errs, fmt.Errorf("restoring old deployment record %s: %w", rec.RelativePath, err))
+				errs = append(errs, fmt.Errorf("restoring old deployment record %s: %w", rec.Path, err))
 			}
 		}
 		return errors.Join(errs...)
@@ -2541,6 +2944,17 @@ func (s *Service) deployPrimary(ctx context.Context, game *domain.Game, plan *In
 		FileIDs:      downloadedFileIDs,
 	}
 	installedMod.GameID = game.ID
+	if opts.fomodReconfigure != "" && plan.Replaces != nil {
+		// #615: a reconfigure changes the choices, not the version, so the
+		// update before it stays the rollback target: the replaced row's
+		// Previous* move forward rather than being dropped.
+		installedMod.PreviousVersion = plan.Replaces.PreviousVersion
+		installedMod.PreviousFileIDs = plan.Replaces.PreviousFileIDs
+		installedMod.PreviousVariant = plan.Replaces.PreviousVariant
+		installedMod.PreviousFomod = plan.Replaces.PreviousFomod
+		installedMod.PreviousFomodFiles = plan.Replaces.PreviousFomodFiles
+		installedMod.PreviousFomodOrder = plan.Replaces.PreviousFomodOrder
+	}
 
 	if s.beforeSaveInstalled != nil {
 		s.beforeSaveInstalled()
@@ -2609,11 +3023,13 @@ func (s *Service) deployPrimary(ctx context.Context, game *domain.Game, plan *In
 		emit(StepEvent{Scope: modScope, Phase: InstallNote, Detail: msg})
 	}
 	modRef := domain.ModReference{SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, FileIDs: downloadedFileIDs}
+	fomodRec := fomodRecordOf(st.fomod)
+	disowns := reconfigures(opts, modRef) || installEditsRef(s.recordedRef(ctx, game.ID, plan.Profile, mod.SourceID, mod.ID), modRef, fomodRec)
 	// Ruling 16 (A): the DB row and the deployment are already in place, so
 	// the profile ref that completes them is written even under a cancelled
 	// ctx; the cancellation is then fatal to ApplyInstall as a whole.
 	if err := completeProfileWrite(ctx, func(ctx context.Context) error {
-		return pm.UpsertMod(ctx, game.ID, plan.Profile, modRef)
+		return pm.upsertModRef(ctx, game.ID, plan.Profile, modRef, fomodRec, disowns)
 	}); err != nil {
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, cerr
@@ -2630,9 +3046,9 @@ func (s *Service) deployPrimary(ctx context.Context, game *domain.Game, plan *In
 		emit(StepEvent{Scope: modScope, Phase: InstallNote, Detail: msg})
 	}
 
-	if plan.Replaces != nil && plan.Replaces.Version != mod.Version {
+	if plan.Replaces != nil && (plan.Replaces.Version != mod.Version || plan.Replaces.Variant != mod.Variant) {
 		// #445 gate 2, G2-2: not while another row still uses it.
-		if usedBy, err := s.removeCacheEntry(ctx, game, plan.Profile, plan.Replaces.SourceID, plan.Replaces.ID, plan.Replaces.Version); err != nil {
+		if usedBy, err := s.removeCacheEntry(ctx, game, plan.Profile, modCacheKey(game.ID, plan.Replaces.Mod)); err != nil {
 			msg := fmt.Sprintf("Warning: could not clear old cache: %v", err)
 			result.Notes = append(result.Notes, msg)
 			emit(StepEvent{Scope: modScope, Phase: InstallNote, Detail: msg})
@@ -2652,4 +3068,66 @@ func (s *Service) deployPrimary(ctx context.Context, game *domain.Game, plan *In
 		return &WarningEvent{Scope: modScope, Phase: InstallWarning, Message: msg}, nil
 	}
 	return nil, nil
+}
+
+// plannedFileIDsOf is files' ids.
+func plannedFileIDsOf(files []domain.DownloadableFile) []string {
+	ids := make([]string, len(files))
+	for i := range files {
+		ids[i] = files[i].ID
+	}
+	return ids
+}
+
+// reconfigures reports whether opts is a FOMOD reconfigure of ref's mod
+// (#615): the user re-answering its installer, which makes the entry
+// theirs (#613: its from_collection marker is cleared in the same write).
+func reconfigures(opts InstallOptions, ref domain.ModReference) bool {
+	return opts.fomodReconfigure != "" && opts.fomodReconfigure == domain.ModKey(ref.SourceID, ref.ModID)
+}
+
+// installEditsRef reports whether an install writes ref differently from
+// prev, the entry the profile records (#613 re-review, owner ruling):
+// another version, another file set, or other installer answers - the
+// user's edit, which clears from_collection. What prev leaves unsaid (no
+// version, no files) is not a difference, and answers are compared by the
+// steps, groups and options they pick, not by the installer hash an
+// install adds to a curator's recording.
+func installEditsRef(prev *domain.ModReference, ref domain.ModReference, rec fomodRecord) bool {
+	if prev == nil {
+		return false
+	}
+	if prev.Version != "" && prev.Version != ref.Version {
+		return true
+	}
+	if len(prev.FileIDs) > 0 && !sameFileIDs(prev.FileIDs, ref.FileIDs) {
+		return true
+	}
+	switch rec.op {
+	case fomodSet:
+		return !slices.Equal(fomodPickLines(prev.FomodRecord()), fomodPickLines(rec.rec))
+	case fomodClear:
+		return !prev.FomodRecord().IsZero()
+	}
+	return false
+}
+
+// fomodPickLines is r's picks as comparable lines, per file in file order
+// for the per-file form.
+func fomodPickLines(r domain.FomodRecord) []string {
+	if !r.PerFile() {
+		return installerChoiceLines(r.Choices)
+	}
+	ids := make([]string, 0, len(r.Files))
+	for id := range r.Files {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var out []string
+	for _, id := range ids {
+		for _, line := range installerChoiceLines(r.Files[id]) {
+			out = append(out, id+": "+line)
+		}
+	}
+	return out
 }

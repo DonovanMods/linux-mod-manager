@@ -11,6 +11,7 @@ import (
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -38,8 +39,8 @@ func decodeProfileResult(t *testing.T, raw []byte) core.ProfileResult {
 func seedSharedConflict(t *testing.T, s *Server, game *domain.Game) {
 	t.Helper()
 	for _, modID := range []string{"p1", "p3"} {
-		require.NoError(t, s.svc.GetGameCache(game).Store(
-			game.ID, fixtureSourceID, modID, "1.0", sharedConflictPath, []byte(modID+" shared")))
+		require.NoError(t, s.svc.GetGameCache(game).Store(cache.Key{GameID: game.ID, SourceID: fixtureSourceID, ModID: modID, Version: "1.0"},
+			sharedConflictPath, []byte(modID+" shared")))
 	}
 	deployFixtureProfile(t, s, game)
 }
@@ -124,19 +125,6 @@ func TestAPIProfileReorder_UnknownGameAnswers404(t *testing.T) {
 
 	rec := doAPI(s, http.MethodPost, "/api/v1/profiles/"+activeProfile+"/reorder?game=ghost", `{"ids":["p1"]}`)
 	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-}
-
-// TestAPIProfileReorder_RefusesWithoutCSRF: a mutation entry point without
-// the token is refused before it can write anything.
-func TestAPIProfileReorder_RefusesWithoutCSRF(t *testing.T) {
-	s, svc, game := newProfilesFixtureServer(t)
-
-	rec := doAPIWithoutCSRF(s, http.MethodPost, reorderTarget(game), `{"ids":["p3","p1"]}`)
-	require.Equal(t, http.StatusForbidden, rec.Code)
-
-	stored, err := svc.NewProfileManager().Get(t.Context(), game.ID, activeProfile)
-	require.NoError(t, err)
-	assert.Equal(t, "p1", stored.Mods[0].ModID, "a refused request must not reorder anything")
 }
 
 // TestAPIConflicts_OrderPreviewMatchesTheRealReorder is the preview

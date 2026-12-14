@@ -47,8 +47,10 @@
 // hidden - the row still names why) whenever the mod is locked, mirroring
 // what ApplyRollback/ApplyUpdate would refuse server-side anyway.
 
+import { deployedKey, deployedPath } from "../deploypath.js";
 import { html, useEffect, useMemo, useState } from "../render.js";
-import { contextPath } from "../router.js";
+import { refusal } from "../describe.js";
+import { contextPath, modPageKey } from "../router.js";
 import { loadModJobHistory, candidateJobKey } from "../jobhistory.js";
 import { mutationLabel, jobStateLabel } from "../progress.js";
 import { InlineJob } from "./jobprogress.js";
@@ -60,6 +62,7 @@ import {
 } from "./updatefromfile.js";
 import { AwayBar } from "./awaybar.js";
 import { findingLabel } from "../verify.js";
+import { conflictRole } from "../conflicts.js";
 import { pendingToggleLabel, toggleRequestFor } from "../toggleack.js";
 import { displayVersion } from "../version.js";
 import { RichText } from "../richtext.js";
@@ -67,6 +70,7 @@ import { RichText } from "../richtext.js";
 import { authorTitle, displayAuthor } from "../author.js";
 import {
   ModSettingsControls,
+  ManagedByProgram,
   ManagedBySteam,
   findingsFor,
   findingsHeading,
@@ -78,7 +82,7 @@ import {
 export function FullModPage({ state, route, onThemeChange, actions }) {
   const home = contextPath(route.game, route.profile);
   const modPage = state.modPage;
-  const key = `${route.sourceID}/${route.modID}`;
+  const key = modPageKey(route);
 
   const header = html`
     <${AwayBar}
@@ -165,6 +169,13 @@ export function FullModPage({ state, route, onThemeChange, actions }) {
     (state.docStamps?.mods ?? 0) >= (modPage.filesStamp ?? 0);
   const enabled =
     (listingIsFresher ? listing?.enabled : undefined) ?? installedMod.enabled;
+  // issue 615: what core.PlanFomodReconfigure refuses, said up front.
+  const fomodRefusal =
+    sourceID === "local"
+      ? "Imported from a local archive: import the archive again to answer its installer."
+      : enabled === false
+        ? "Enable this mod to change its installer choices."
+        : "";
   const settingsRow = settingsSource && {
     source_id: sourceID,
     id: modID,
@@ -177,6 +188,10 @@ export function FullModPage({ state, route, onThemeChange, actions }) {
     // explicitly - without it the two surfaces disagreed about the same mod,
     // and this one offered a policy SetModUpdatePolicy refuses server-side.
     external: Boolean(settingsSource.external),
+    // issue 667: ModSettingsControls says, beside the Locked box, that
+    // unlocking a collection's mod takes it out of the collection's hands -
+    // carried across for the same reason as external above.
+    locked_by_collection: Boolean(settingsSource.locked_by_collection),
   };
 
   const findings = findingsFor(state.health, modID);
@@ -196,6 +211,16 @@ export function FullModPage({ state, route, onThemeChange, actions }) {
   // library-first source as the lock - the listing embeds the installed row.
   const skippedVersion = settingsSource?.skipped_version;
   const lockedActions = Boolean(settingsSource?.locked);
+  // Neither the library listing nor the live ModDetail has answered, and the
+  // library read is still in flight (a direct load of this page, before the
+  // background library read lands): the lock is unknown for now, so a
+  // lock-gated action waits rather than offering itself for a moment on a
+  // mod that may well be locked. Once the library read has FAILED it never
+  // answers, so the action falls back to enabled - core refuses a locked
+  // re-link server-side regardless (issue 394), and a control disabled for
+  // good with no stated reason would be worse.
+  const libraryPending = state.mods == null && !state.fetchErrors?.mods;
+  const lockUnknown = settingsSource === undefined && libraryPending;
   const manual = Boolean(
     installedMod.manual_only || modPage.detail?.mod?.manual_only,
   );
@@ -239,7 +264,15 @@ export function FullModPage({ state, route, onThemeChange, actions }) {
       ${
         installedMod.external &&
         html`<div class="mod-page__section">
-          <${ManagedBySteam} row=${installedMod} />
+          ${
+            // issue 684: the second kind of external row.
+            installedMod.managed_elsewhere
+              ? html`<${ManagedByProgram}
+                  row=${installedMod}
+                  actions=${actions}
+                />`
+              : html`<${ManagedBySteam} row=${installedMod} />`
+          }
         </div>`
       }
       ${
@@ -342,21 +375,87 @@ export function FullModPage({ state, route, onThemeChange, actions }) {
             type="button"
             class="button"
             data-action="relink"
-            disabled=${lockedActions}
-            title=${lockedActions ? "Unlock this mod to re-link it" : undefined}
-            onClick=${() =>
-              actions.openPlan({
-                kind: "mod_relink",
-                origin: origin("relink"),
-                title: `Re-link ${installedMod.name}`,
-                confirmLabel: "Re-link",
-                options: { mod_id: modID, source_id: sourceID },
-              })}
+            disabled=${lockUnknown && !lockedActions}
+            ...${refusal(
+              lockedActions && "Unlock this mod to re-link it.",
+              "Points this mod at another source or mod page, keeping its files (lmm mod edit).",
+            )}
+            onClick=${
+              lockedActions
+                ? undefined
+                : () =>
+                    actions.openPlan({
+                      kind: "mod_relink",
+                      origin: origin("relink"),
+                      title: `Re-link ${installedMod.name}`,
+                      confirmLabel: "Re-link",
+                      options: { mod_id: modID, source_id: sourceID },
+                    })
+            }
           >
             Re-link…
           </button>`
         }
+        ${
+          // issue 615: a mod installed through a FOMOD installer can have
+          // its choices changed - the installer asks again, preselected.
+          installed?.fomod &&
+          !installedMod.external &&
+          html`<button
+            type="button"
+            class="button"
+            data-action="reconfigure-fomod"
+            ...${refusal(
+              fomodRefusal,
+              "Asks this mod's installer questions again and reinstalls it with the new answers (lmm mod fomod).",
+            )}
+            onClick=${
+              fomodRefusal
+                ? undefined
+                : () =>
+                    actions.openPlan({
+                      kind: "mod_fomod",
+                      origin: origin("fomod"),
+                      title: `Reconfigure ${installedMod.name}`,
+                      confirmLabel: "Continue",
+                      options: { source_id: sourceID, mod_id: modID },
+                      // The wizard opens once the job asks, after this page has
+                      // re-read: focus goes back to this control, found afresh.
+                      openerSelector: '[data-action="reconfigure-fomod"]',
+                    })
+            }
+          >
+            Reconfigure installer…
+          </button>`
+        }
       </div>
+      ${
+        // issue 615: a FOMOD mod installed before lmm ran installers has its
+        // whole archive deployed; reconfiguring it runs the installer.
+        installed?.fomod_not_run &&
+        !fomodRefusal &&
+        html`<p
+          class="mod-page__hint empty-state__hint"
+          data-testid="mod-page-fomod-not-run"
+        >
+          Installed before lmm ran FOMOD installers: every option in its archive
+          is deployed. Reconfigure installer… runs its installer.
+        </p>`
+      }
+      ${
+        // issue 615: the reasons the reconfigure plan refuses, said where
+        // a keyboard user can read them (the disabled button's title is
+        // out of reach, issue 394).
+        installed?.fomod &&
+        !installedMod.external &&
+        fomodRefusal &&
+        html`<p
+          class="mod-page__hint empty-state__hint"
+          data-testid="mod-page-fomod-refused"
+        >
+          ${fomodRefusal}
+        </p>`
+      }
       ${
         // issue 394's own aside: a title on a DISABLED button is invisible
         // to a keyboard user, because a disabled button is not focusable.
@@ -404,13 +503,9 @@ export function FullModPage({ state, route, onThemeChange, actions }) {
             <ul class="plan__paths">
               ${conflicts.map(
                 (c) =>
-                  html`<li key=${c.path} class="mono">
-                    ${c.path}
-                    ${
-                      c.load_order_winner.key === `${sourceID}:${modID}`
-                        ? " (wins)"
-                        : ` (loses to ${c.load_order_winner.name})`
-                    }
+                  html`<li key=${deployedKey(c.path, c.root)} class="mono">
+                    ${deployedPath(c.path, c.root)}
+                    ${conflictRole(c, `${sourceID}:${modID}`)}
                   </li>`,
               )}
             </ul>
@@ -530,8 +625,8 @@ function FilesSection({ filesReport }) {
                   <tbody>
                     ${filesReport.files.map(
                       (f) =>
-                        html`<tr key=${f.path}>
-                          <td class="mono">${f.path}</td>
+                        html`<tr key=${deployedKey(f.path, f.root)}>
+                          <td class="mono">${deployedPath(f.path, f.root)}</td>
                           <td class="mono">${formatBytes(f.size)}</td>
                           <td>${f.deployed ? "yes" : "no"}</td>
                         </tr>`,
@@ -616,16 +711,22 @@ function VersionsSection({
           <button
             type="button"
             class="button"
-            disabled=${locked}
-            title=${locked ? "Unlock this mod to roll it back" : undefined}
-            onClick=${() =>
-              actions.openPlan({
-                kind: "rollback",
-                origin: origin("rollback"),
-                title: "Roll back to the previous version",
-                confirmLabel: "Roll back",
-                options: { source_id: sourceID, mod_id: modID },
-              })}
+            ...${refusal(
+              locked && "Unlock this mod to roll it back.",
+              "Shows a plan to reinstall the version this mod had before its last update (lmm update rollback).",
+            )}
+            onClick=${
+              locked
+                ? undefined
+                : () =>
+                    actions.openPlan({
+                      kind: "rollback",
+                      origin: origin("rollback"),
+                      title: "Roll back to the previous version",
+                      confirmLabel: "Roll back",
+                      options: { source_id: sourceID, mod_id: modID },
+                    })
+            }
           >
             Roll back to the previous version
           </button>
@@ -757,22 +858,24 @@ function VersionsTable({
                         <button
                           type="button"
                           class="button button--small"
-                          disabled=${locked || manual}
-                          title=${
+                          ...${refusal(
                             locked
-                              ? "Unlock this mod to change its version"
-                              : manual
-                                ? MANUAL_DOWNLOAD_NOTE
-                                : undefined
+                              ? "Unlock this mod to change its version."
+                              : manual && MANUAL_DOWNLOAD_NOTE,
+                            `Shows a plan to install version ${v} of this mod (lmm update).`,
+                          )}
+                          onClick=${
+                            locked || manual
+                              ? undefined
+                              : () =>
+                                  actions.openPlan({
+                                    kind: "updates",
+                                    origin: origin(`update:${v}`),
+                                    title: `Update to ${v}`,
+                                    confirmLabel: "Update",
+                                    options: { mods: [`${sourceID}:${modID}`] },
+                                  })
                           }
-                          onClick=${() =>
-                            actions.openPlan({
-                              kind: "updates",
-                              origin: origin(`update:${v}`),
-                              title: `Update to ${v}`,
-                              confirmLabel: "Update",
-                              options: { mods: [`${sourceID}:${modID}`] },
-                            })}
                         >
                           Update to ${v}
                         </button>

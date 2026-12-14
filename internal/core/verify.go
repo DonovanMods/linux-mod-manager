@@ -6,11 +6,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/source/httpclient"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/config"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/db"
 )
@@ -74,6 +78,14 @@ type VerifyOptions struct {
 	// the case the memo exists for.
 	Force bool `json:"force,omitempty"`
 
+	// Refresh makes the full tier's version check ask every mod's source
+	// again (#672): without it, a mod whose recorded version verify already
+	// confirmed, and that its source says has not changed since, is not
+	// asked about again (VerifyResult.VersionUnchanged). `lmm verify
+	// --refresh`, and the web UI's Re-verify. It implies Force: a memo's
+	// answer would be no fresher.
+	Refresh bool `json:"refresh,omitzero"`
+
 	// observe makes a non-nil sink a watcher of whatever run happens rather
 	// than a reason to run: the memo still answers (and stores) as if there
 	// were no sink, and a hit reports nothing. Set only by
@@ -93,17 +105,22 @@ type VerifyOptions struct {
 // row's Status resolves away from missing/version_mismatch, so a repaired
 // row never carries a stale pre-repair value. The CLI's own text/JSON
 // rendering is untouched by these fields - it still reads the VerifyEvent
-// extras (text mode) or copies VerifyFinding by named field (JSON mode, see
-// verifyFileJSON in cmd/lmm/verify.go), never a bare struct copy.
+// extras (text mode), and its --json is the VerifyReport document itself
+// (doVerify in cmd/lmm/verify.go), so a new field here reaches it as is.
 type VerifyFinding struct {
-	ModID     string `json:"mod_id,omitempty"`
-	ModName   string `json:"mod_name,omitempty"`
-	FileID    string `json:"file_id,omitempty"`
-	Status    string `json:"status,omitempty"`
-	Note      string `json:"note,omitempty"`
-	Recorded  string `json:"recorded,omitempty"`
-	Effective string `json:"effective,omitempty"`
-	Version   string `json:"version,omitempty"`
+	ModID   string `json:"mod_id,omitempty"`
+	ModName string `json:"mod_name,omitempty"`
+	FileID  string `json:"file_id,omitempty"`
+	// Root is the game directory FileID is relative to when FileID names a
+	// deployed file: absent for the mod_path, "install_path" for a file
+	// deployed under the game root (#629). A frontend shows the latter as
+	// "<game root>/<file_id>".
+	Root      domain.DeployRoot `json:"root,omitzero"`
+	Status    string            `json:"status,omitempty"`
+	Note      string            `json:"note,omitempty"`
+	Recorded  string            `json:"recorded,omitempty"`
+	Effective string            `json:"effective,omitempty"`
+	Version   string            `json:"version,omitempty"`
 	// DisplayVersion is Version as a person reads it when it is a Workshop
 	// content id (domain.Mod.DisplayVersion, #458).
 	DisplayVersion string `json:"display_version,omitempty"`
@@ -122,6 +139,15 @@ type VerifyFinding struct {
 	//	stale_compile         always, on a plain run: --fix's merged-pak
 	//	                      resync (syncMergedPakPass) regenerates it
 	//	missing               a non-local source: redownloadModFile
+	//	cache_incomplete      a non-local source with a recorded file:
+	//	                      redownloadModFile refills the row's own entry
+	//	                      (#642); a mod with no recorded file is not,
+	//	                      nor is a deployed copy convergence kept as the
+	//	                      only one left (#645, LastCopyReason)
+	//	cache_link            always: --fix removes the link or special
+	//	                      file from the cache entry (#659); a recorded
+	//	                      member it stood for is then a cache_incomplete
+	//	                      row with that row's own fixability
 	//	no_checksum           a non-local source: redownload-to-populate,
 	//	                      or, for a file the source won't serve, a fill
 	//	                      from the mod's own complete cache entry (#514)
@@ -148,12 +174,22 @@ type VerifyFinding struct {
 	//	                      mod
 	//	deployed_modified     never: a copy or hardlink the user changed is
 	//	                      theirs, and --fix leaves it (#466)
+	//	deployed_overridden   never: a mod file the profile's overrides
+	//	                      replace is the profile's choice (#630)
+	//	override_stale        when the mod's cached copy is there, on the
+	//	                      game's active profile: --fix puts the mod's
+	//	                      own file back in place of an overridden copy
+	//	                      the profile no longer overrides (#630)
 	//	orphaned_record       only on the game's active profile: --fix drops
 	//	                      deployed-file records no installed mod owns,
 	//	                      removing nothing (#469); another profile's
 	//	                      purge judges its own
 	//	catalog_missing       never: re-link or uninstall is the user's
 	//	                      call (#590), not --fix's
+	//	listed_not_installed  never: installing the mod (lmm install) or
+	//	                      removing the entry (lmm profile
+	//	                      remove-entry) is the user's call (#687),
+	//	                      not --fix's
 	//	everything else       never - ok, skipped, file_count_mismatch,
 	//	                      missing_cache (no recorded file to download
 	//	                      again, #469),
@@ -180,10 +216,14 @@ type VerifyFinding struct {
 	// FixableReason is the ENGINE's own reason this finding will not be
 	// repaired, or empty when Fixable is true (or when the row is not a
 	// problem at all - an "ok" or "skipped" row has nothing to explain).
-	// The one "skipped" row that does carry one is a check the source
-	// refused for want of a key (AuthSource, #582): "<Source> needs an API
-	// key" is the honest reason no repair is on offer, or "<Source>
-	// rejected its API key" when the user has supplied one.
+	// Two kinds of "skipped" version-check row carry one. A check the
+	// source refused for want of a key (AuthSource, #582): "<Source> needs
+	// an API key" is the honest reason no repair is on offer, or "<Source>
+	// rejected its API key" when the user has supplied one. And a check
+	// lmm could not make for now (#671): "<Source> rate limit: try again in
+	// 30s" for a throttle the retries could not outlast, or "lmm is not
+	// asking <Source> again until 14:05:00" for a hold - a throttle's, a
+	// spent quota's, or lmm's own after repeated failures.
 	// #334: it exists so a frontend offering a per-finding "Repair"
 	// affordance can say WHY the button is absent without reimplementing
 	// the question - the web UI carried a hand-maintained status->sentence
@@ -220,7 +260,8 @@ type VerifyFinding struct {
 	// SourceID names the source ModURL is a page of (#517), set whenever
 	// ModURL is: a frontend names the link "Open on <source>", and the row
 	// carries no other source to name. Same key as DownloadError's details.
-	// A catalog_missing row (#590) sets it too: the source to re-link in.
+	// A catalog_missing row (#590) sets it too: the source to re-link in,
+	// and a listed_not_installed row (#687): the entry's source.
 	SourceID string `json:"source_id,omitzero"`
 
 	// Repair is what a --fix run did to make this row healthy, in the
@@ -249,6 +290,14 @@ type VerifyFinding struct {
 	// presence check is ALL lmm can verify about it, or its
 	// "external_missing" row. omitzero, so every other row is unchanged.
 	External bool `json:"external,omitzero"`
+	// ManagedElsewhere marks a row about a mod managed by another program
+	// (#684), which is External too: its presence row, the only thing lmm
+	// verifies about it. A frontend names the program from ManagedBy
+	// rather than calling it a Steam item. omitzero.
+	ManagedElsewhere bool `json:"managed_elsewhere,omitzero"`
+	// ManagedBy is that row's program, the mod's managed-by note
+	// (domain.InstalledMod.ManagedByLabel). omitempty.
+	ManagedBy string `json:"managed_by,omitempty"`
 
 	// Successors are a catalog_missing row's likely new identities (#590),
 	// exactly as UpdateCheckReport.CatalogMissing carries them: one is a
@@ -256,6 +305,21 @@ type VerifyFinding struct {
 	// source on such a row, so a frontend can re-link from the row alone.
 	// omitempty.
 	Successors []CatalogSuccessor `json:"successors,omitempty"`
+
+	// Paths is every file a grouped deployed_modified row names (#683):
+	// one row per mod whose deployed files were replaced or changed
+	// outside lmm, rather than one per file. Note names a sample; Paths
+	// keeps them all. FileID and Root are then empty - the row is about
+	// several files - and SourceID names the mod's source, so a frontend
+	// can offer the restore (PlanRestoreReplaced) from the row alone.
+	// omitempty.
+	Paths []ReplacedPath `json:"paths,omitempty"`
+	// Restorable reports that `lmm mod restore` (PlanRestoreReplaced) can
+	// put lmm's files back for a grouped deployed_modified row (#683): the
+	// row is the game's active profile's. Restore is never --fix:
+	// it writes over files lmm judges the user's, so it is its own action,
+	// planned and confirmed. omitzero.
+	Restorable bool `json:"restorable,omitzero"`
 }
 
 // notFixableLocal is the reason shared by every repair gated on
@@ -271,8 +335,19 @@ func redownloadRefusal(mod *domain.InstalledMod) string {
 	if redownloadRepairs(mod) {
 		return ""
 	}
+	if mod.SourceID != domain.SourceLocal {
+		return notFixableArchive
+	}
 	return notFixableLocal
 }
+
+// notFixableArchive is redownloadRefusal's sentence for a mod whose tree is
+// an imported archive the source does not list (#644).
+const notFixableArchive = "its files came from an imported archive its source does not list, so there is nothing to re-download"
+
+// archiveGoneNote is the archive-entry pass's note: the cache entry of a
+// mod imported from an archive the source does not list is gone (#644).
+const archiveGoneNote = "the imported archive's files are gone from the cache; import the archive again"
 
 // versionMismatchRefusal is versionMismatchRepairs' reason half, on the same
 // terms: the two ways the version repair is refused get their own sentence,
@@ -310,9 +385,28 @@ type VerifyResult struct {
 	// with no recorded files - a mod imported from disk, typically - which
 	// lmm has nothing to compare against. All three are omitzero: an empty
 	// profile's document is unchanged.
-	Mods       int `json:"mods,omitzero"`
-	External   int `json:"external,omitzero"`
-	Unverified int `json:"unverified,omitzero"`
+	Mods     int `json:"mods,omitzero"`
+	External int `json:"external,omitzero"`
+	// ManagedElsewhere counts the mods managed by another program among
+	// Mods (#684), each checked for presence only and named by a row,
+	// apart from External's Steam Workshop items. omitzero.
+	ManagedElsewhere int `json:"managed_elsewhere,omitzero"`
+	Unverified       int `json:"unverified,omitzero"`
+	// CollectionLocked counts the mods the full tier's version check left
+	// to their collection (#671): a ref both locked and from_collection is
+	// never sent to its source, as #667 never sends it to the update check.
+	// The collection pins such a mod's files - and their hashes, which the
+	// checksum walk still checks - and moves them itself (`lmm profile sync
+	// --collection`), so asking the source once per mod bought nothing but
+	// requests: a 353-mod collection's verify was what NexusMods throttled.
+	// omitzero.
+	CollectionLocked int `json:"collection_locked,omitzero"`
+	// VersionUnchanged counts the mods the full tier's version check did
+	// not ask their source about again (#672): verify already confirmed
+	// each one's recorded version against its source's file list, and the
+	// source says the mod has not changed since. VerifyOptions.Refresh asks
+	// about them all. omitzero.
+	VersionUnchanged int `json:"version_unchanged,omitzero"`
 
 	// CheckedAt is when the run began, in UTC (#334) - so a surface that
 	// renders a stored or cached result ("last verified 2 hours ago") reads
@@ -374,7 +468,36 @@ const (
 	VerifyEvRepairDetail                        // indented sub-line; Detail pre-formatted, Fixed tone flag
 	VerifyEvSyncWarning                         // stderr-bound merged-pak sync warning (Detail)
 	VerifyEvVerbose                             // verbose-gated diagnostic (Detail)
-	VerifyEvProgress                            // Full-tier network tick (Scope.Index/Total/ModName)
+	VerifyEvProgress                            // a pass's position (Phase, Scope.Index/Total, Scope.ModName for the version pass)
+)
+
+// VerifyPhase names the pass a VerifyEvProgress tick reports on (#677), so
+// a frontend can say what a long verify is doing rather than holding the
+// version pass's last tick for the rest of the run. The passes report in
+// this order; a run reports only the ones it runs (no versions below the
+// full tier, no files on a profile with nothing checksummed).
+type VerifyPhase string
+
+// The VerifyPhase values. Index/Total count what the pass walks; a phase
+// with nothing to count reports one tick with neither.
+const (
+	// VerifyPhaseVersions is the full tier's version pass: one tick per
+	// installed mod, before it is asked about, with its name.
+	VerifyPhaseVersions VerifyPhase = "versions"
+	// VerifyPhaseFiles is the per-file walk over the profile's checksummed
+	// file records.
+	VerifyPhaseFiles VerifyPhase = "files"
+	// VerifyPhaseDeployed is the deployed-content pass over the profile's
+	// deployed files, each judged against what lmm deployed.
+	VerifyPhaseDeployed VerifyPhase = "deployed"
+	// VerifyPhaseBlocked is the blocked-paths pass over the installed mods,
+	// each one's files looked for where lmm deployed none.
+	VerifyPhaseBlocked VerifyPhase = "blocked"
+	// VerifyPhaseRecords is the records pass: one tick, no position.
+	VerifyPhaseRecords VerifyPhase = "records"
+	// VerifyPhaseConvergence is the deploy convergence that closes the run:
+	// one tick, no position.
+	VerifyPhaseConvergence VerifyPhase = "convergence"
 )
 
 // verifyEventKindNames maps each VerifyEventKind to its wire name. Keep in
@@ -408,12 +531,13 @@ func (k *VerifyEventKind) UnmarshalText(b []byte) error {
 
 // VerifyEvent is emitted via a verify run's EventSink as the engine works,
 // so a caller can render incrementally instead of waiting for the final
-// VerifyResult. Scope.Op is always OpVerify; Scope.Index/Total/ModName carry
-// a VerifyEvProgress tick's position (verifyRun.emitEv fills Op, callers
-// fill the rest of Scope where relevant).
+// VerifyResult. Scope.Op is always OpVerify; Phase and Scope.Index/Total/
+// ModName carry a VerifyEvProgress tick's position (verifyRun.emitEv fills
+// Op, callers fill the rest of Scope where relevant).
 type VerifyEvent struct {
 	Scope
 	Kind     VerifyEventKind `json:"kind"`
+	Phase    VerifyPhase     `json:"phase,omitempty"` // VerifyEvProgress: the pass reporting (#677)
 	HasFiles bool            `json:"has_files,omitempty"`
 	Mods     int             `json:"mods,omitempty"` // VerifyEvBegin: VerifyResult.Mods (#429)
 	Finding  VerifyFinding   `json:"finding"`        // valid for VerifyEvFinding
@@ -458,6 +582,96 @@ type verifyRun struct {
 	// held, while set, collects the repair sub-lines downloadWarningSink
 	// would emit, for an arm whose row is not out yet (holdDetails).
 	held *[]VerifyEvent
+
+	// lost memoises lostFiles per mod (#642), and stranded the profile's
+	// rows recorded under another mod_path, read at most once per run.
+	lost     map[string]map[string]string
+	stranded map[domain.DeployPath]bool
+
+	// progressGate throttles the later passes' ticks (#677).
+	progressGate verifyProgressGate
+}
+
+// verifyProgressGate caps how many VerifyEvProgress ticks one pass emits: a
+// tick when the pass's whole percent moves, plus its first and last - at
+// most 101 for a pass over any number of files, where a 23k-file pass
+// ticking every file would flood a job's event ring and every sink.
+type verifyProgressGate struct {
+	phase VerifyPhase
+	seen  bool
+	last  int
+}
+
+// admit reports whether phase's tick index of total should be emitted. A
+// new phase always is; a phase with no position only that once.
+func (g *verifyProgressGate) admit(phase VerifyPhase, index, total int) bool {
+	if !g.seen || phase != g.phase {
+		g.phase, g.seen, g.last = phase, true, -1
+	}
+	if total <= 0 {
+		if g.last == -1 {
+			g.last = 0
+			return true
+		}
+		return false
+	}
+	pct := index * 100 / total
+	if pct == g.last && index != total {
+		return false
+	}
+	g.last = pct
+	return true
+}
+
+// progress emits phase's tick index of total, through the gate. A phase
+// with nothing to count passes 0, 0.
+func (r *verifyRun) progress(phase VerifyPhase, index, total int) {
+	if r.sink == nil || !r.progressGate.admit(phase, index, total) {
+		return
+	}
+	r.emitEv(VerifyEvent{Kind: VerifyEvProgress, Phase: phase, Scope: Scope{Index: index, Total: total}})
+}
+
+// lostFiles is the files of mod whose cache entry no longer holds them
+// (rowLostFiles, #642), keyed by file id, asked once per mod per run. A
+// check that fails reads as nothing lost, and is surfaced as a verbose
+// diagnostic, as the pak-reingest check's own failure is: the unreadable
+// entry is reported by the checks that list it (fileCountPrePass,
+// convergence), so a row of its own here would count it twice.
+func (r *verifyRun) lostFiles(mod *domain.InstalledMod) map[string]string {
+	key := domain.ModKey(mod.SourceID, mod.ID)
+	if lost, ok := r.lost[key]; ok {
+		return lost
+	}
+	if r.lost == nil {
+		r.lost = make(map[string]map[string]string)
+	}
+	lost, err := r.checkLostFiles(mod)
+	if err != nil {
+		r.emitEv(VerifyEvent{Kind: VerifyEvVerbose, Detail: fmt.Sprintf("could not check the cache entry of %s for lost files: %v", mod.Name, err)})
+		lost = nil
+	}
+	r.lost[key] = lost
+	return lost
+}
+
+func (r *verifyRun) checkLostFiles(mod *domain.InstalledMod) (map[string]string, error) {
+	a, err := r.svc.AdapterFor(r.game)
+	if err != nil {
+		return nil, err
+	}
+	if r.stranded == nil {
+		if r.stranded, err = r.svc.strandedRowPaths(r.ctx, r.game, r.profile); err != nil {
+			return nil, err
+		}
+	}
+	return r.svc.rowLostFiles(r.ctx, r.game, a, r.profile, mod, r.stranded)
+}
+
+// lostNote is the note of fileID's cache_incomplete row, or "" when its
+// content is all there.
+func lostNote(lost map[string]string, fileID string) string {
+	return lost[fileID]
 }
 
 // holdDetails makes the repair sub-lines downloadWarningSink emits wait
@@ -595,8 +809,9 @@ func (r *verifyRun) resolveLast(status, note string) {
 	// (VerifyFinding.Fixable).
 	last.Fixable = false
 	last.FixableReason = ""
+	unresolved := status == "missing" || status == "version_mismatch" || status == VerifyStatusCacheIncomplete
 	switch {
-	case status != "missing" && status != "version_mismatch":
+	case !unresolved:
 		// Resolved (or demoted): no reason to give.
 	case refused && refusalReason != "":
 		last.FixableReason = refusalReason
@@ -605,7 +820,7 @@ func (r *verifyRun) resolveLast(status, note string) {
 		// rather than leaving a not-fixable row with no reason at all.
 		last.FixableReason = "this --fix run already attempted a repair for it"
 	}
-	if status != "missing" && status != "version_mismatch" {
+	if !unresolved {
 		last.Recorded, last.Effective, last.Version = "", "", ""
 	}
 }
@@ -627,8 +842,11 @@ func lockedSkipDetail(err error) string {
 // a locally imported mod has no source to fetch from, so there is nothing
 // to redownload. Declared here so VerifyFinding.Fixable is computed from
 // the same expression the repair is gated on rather than a copy of it.
+//
+// #644: nor does a mod whose tree is an imported archive the source does
+// not list: a download would put another tree in its place.
 func redownloadRepairs(mod *domain.InstalledMod) bool {
-	return mod.SourceID != domain.SourceLocal
+	return mod.SourceID != domain.SourceLocal && !isArchiveVariant(mod.Variant)
 }
 
 // versionMismatchRepairs reports whether --fix's version repair
@@ -758,7 +976,7 @@ func (s *Service) verifyMemoized(ctx context.Context, game *domain.Game, profile
 		return walk()
 	}
 
-	if !opts.Force {
+	if !opts.Force && !opts.Refresh {
 		if hit := s.verifyMemoLookup(key, fingerprint); hit != nil {
 			// A copy, with the ORIGINAL CheckedAt: the answer really was
 			// computed then, and a surface saying "unchanged since ..."
@@ -861,6 +1079,10 @@ func (s *Service) deferredVerify(gameID, profile string, opts VerifyOptions) *Ve
 // sweep.
 func (s *Service) verify(ctx context.Context, game *domain.Game, profile string, opts VerifyOptions, sink EventSink) (*VerifyResult, error) {
 	result := &VerifyResult{CheckedAt: time.Now().UTC()}
+	if opts.Refresh {
+		// #676: an explicit refresh asks every source for its file lists.
+		ctx = withFreshFileLists(ctx)
+	}
 	r := &verifyRun{ctx: ctx, svc: s, game: game, profile: profile, opts: opts, sink: sink, result: result}
 
 	files, err := s.GetFilesWithChecksums(ctx, game.ID, profile)
@@ -871,11 +1093,21 @@ func (s *Service) verify(ctx context.Context, game *domain.Game, profile string,
 	if err != nil {
 		return nil, fmt.Errorf("getting installed mods: %w", err)
 	}
+	// #684: a mod another program manages is verified for presence only
+	// (externalPresencePass): its recorded files are lmm's copy, which no
+	// longer says what is in the game, so no checksum or version row is
+	// about it.
+	files = withoutManagedElsewhere(files, installedMods)
 
 	result.HasFiles = len(files) > 0
 	result.Mods, result.Unverified = verifyScope(installedMods, files, opts.ModFilter)
 	r.emitEv(VerifyEvent{Kind: VerifyEvBegin, HasFiles: result.HasFiles, Mods: result.Mods})
 	if err := r.modPathPass(); err != nil {
+		return result, err
+	}
+	// #659: before every pass that reads a cache entry, so a link --fix
+	// removes is what they all see gone.
+	if err := r.cacheLinkPass(installedMods); err != nil {
 		return result, err
 	}
 
@@ -887,6 +1119,7 @@ func (s *Service) verify(ctx context.Context, game *domain.Game, profile string,
 		if err := r.externalPresencePass(installedMods); err != nil {
 			return result, err
 		}
+		r.archiveEntryPass(installedMods)
 		// #217: doVerify still runs a deploy-convergence sweep here even
 		// with no checksummed files at all (a game dir can hold stray
 		// lmm-deployed files after everything is uninstalled). The
@@ -903,6 +1136,10 @@ func (s *Service) verify(ctx context.Context, game *domain.Game, profile string,
 		// is exactly when it helps most. Same order as the file-bearing
 		// path below.
 		r.adapterPass(installedMods)
+		// #616: deployed plugins need no recorded checksums to be listed.
+		r.pluginListPass()
+		// #620: nor does a load-order list.
+		r.loadOrderPass()
 		r.loaderPass(installedMods)
 		if err := r.deployedContentPass(installedMods); err != nil {
 			return result, err
@@ -931,6 +1168,7 @@ func (s *Service) verify(ctx context.Context, game *domain.Game, profile string,
 		// accumulated, same contract Task 3's brief specifies.
 		return result, err
 	}
+	r.archiveEntryPass(installedMods)
 
 	r.mergedPakStalenessPass()
 	if err := r.conversionOutcomesPass(installedMods); err != nil {
@@ -964,6 +1202,11 @@ func (s *Service) verify(ctx context.Context, game *domain.Game, profile string,
 	// 2.0. An adapter with no Verifier - every adapter U1 ships - appends
 	// nothing.
 	r.adapterPass(installedMods)
+	// #616: the plugin list's findings and drift, before --fix's resync
+	// (which rewrites the list too, finding nothing left to drift).
+	r.pluginListPass()
+	// #620: the file load-order lists' findings and drift, likewise.
+	r.loadOrderPass()
 
 	if r.opts.Fix {
 		r.syncMergedPakPass()
@@ -987,6 +1230,30 @@ func (s *Service) verify(ctx context.Context, game *domain.Game, profile string,
 // every deploy leaves it, so --fix does too: the row is never fixable, and its
 // note says how to take the mod's version back.
 const VerifyStatusDeployedModified = "deployed_modified"
+
+// VerifyStatusDeployedOverridden is the status of a verify row for a file a
+// deployed mod ships that the profile's overrides replace (#630): the mod's
+// link was broken into a regular copy holding the override, which is the
+// profile's own choice rather than drift. It is reported so the copy is not
+// a mystery, counted as neither an issue nor a warning, and never fixable -
+// --fix leaves the override exactly where it is. Removing the override from
+// the profile, or switching to a profile without it, puts the plain link
+// back.
+const VerifyStatusDeployedOverridden = "deployed_overridden"
+
+// VerifyStatusOverrideStale is the status of a verify row for an
+// overridden copy (#630) the profile no longer overrides - its override was
+// taken out of the profile by hand, and nothing has deployed since: the
+// copy lmm wrote still stands where the mod's own file belongs. A warning;
+// --fix puts the mod's own file back (VerifyStatusFixedOverrideStale), as
+// `lmm deploy` would. Looked for under the symlink and hardlink methods,
+// where a plain deployment is never a regular file of its own, and at any
+// path another profile overrides.
+const VerifyStatusOverrideStale = "override_stale"
+
+// VerifyStatusFixedOverrideStale is a VerifyStatusOverrideStale row a --fix
+// run resolved by putting the mod's own file back.
+const VerifyStatusFixedOverrideStale = "fixed_override_stale"
 
 // VerifyStatusCatalogMissing is the status of a version-check row whose
 // source's catalog no longer has the mod (#590): its files lookup answered
@@ -1037,38 +1304,99 @@ func (r *verifyRun) deployedContentPass(installedMods []domain.InstalledMod) err
 		names[domain.ModKey(m.SourceID, m.ID)] = m.Name
 		byKey[domain.ModKey(m.SourceID, m.ID)] = &cachedMod{cache: gameCache, game: r.game, mod: &installedMods[i].Mod, method: m.LinkMethod}
 	}
+	// #630: the files the profile's overrides replace are its own choice,
+	// reported as such rather than as drift.
+	overridden := r.svc.overriddenModFiles(r.game, r.profile)
+	stale := newStaleOverrideCheck(r, overridden)
 	jd := deployedJudge{
 		db: r.svc.db, game: r.game, profile: r.profile, cacheRoots: r.svc.cacheRoots(r.game),
-		cached: func(st db.DeployedFileState, rel string) string {
+		cached: func(st db.DeployedFileState, rel domain.DeployPath) string {
 			return byKey[domain.ModKey(st.SourceID, st.ModID)].fileFor(st, rel)
 		},
 	}
-	for _, row := range rows {
+	// #683: the replaced files are grouped per mod - one row, every path
+	// on it - and emitted after the walk, in the order the mods came up.
+	var replaced replacedGroups
+	for i, row := range rows {
+		r.progress(VerifyPhaseDeployed, i+1, len(rows))
 		if err := r.ctx.Err(); err != nil {
 			return err
 		}
 		if r.opts.ModFilter != "" && row.ModID != r.opts.ModFilter {
 			continue
 		}
-		if !underCurrentRoot(r.game, row.ModPath) || !filepath.IsLocal(filepath.FromSlash(row.RelativePath)) {
+		if !underCurrentRoot(r.game, row.ModPath) || !filepath.IsLocal(filepath.FromSlash(row.Path.Rel)) {
 			continue
 		}
-		dst := filepath.Join(r.game.ModPath, filepath.FromSlash(row.RelativePath))
-		j := jd.judge(r.ctx, row.RelativePath, dst)
+		// #636: a file in a prefix lmm cannot resolve cannot be looked
+		// at; the prefix_unresolved row says why.
+		if row.Path.IsPrefix() && r.game.PrefixRoot == nil {
+			continue
+		}
+		dst := deployTarget(r.game, row.Path)
+		shown := row.Path.String()
+		if content, ok := overridden.content(row.Path); ok && holdsOverriddenCopy(dst, content) {
+			r.finding(VerifyFinding{
+				ModID:   row.ModID,
+				ModName: names[domain.ModKey(row.SourceID, row.ModID)],
+				FileID:  relOf(row.Path),
+				Root:    rootOf(row.Path),
+				Status:  VerifyStatusDeployedOverridden,
+				Note:    shown + ": mod file, overridden by the profile",
+			}, VerifyEvent{})
+			continue
+		}
+		if stale.report(row, dst, names[domain.ModKey(row.SourceID, row.ModID)]) {
+			continue
+		}
+		j := jd.judge(r.ctx, row.Path, dst)
 		if j.verdict != deployedUsers {
+			continue
+		}
+		if ok, changed := isReplacement(j); ok {
+			replaced.add(row.SourceID, row.ModID, names[domain.ModKey(row.SourceID, row.ModID)], row.Path, changed)
 			continue
 		}
 		r.result.Warnings++
 		r.finding(VerifyFinding{
 			ModID:         row.ModID,
 			ModName:       names[domain.ModKey(row.SourceID, row.ModID)],
-			FileID:        row.RelativePath,
+			FileID:        relOf(row.Path),
+			Root:          rootOf(row.Path),
 			Status:        VerifyStatusDeployedModified,
-			Note:          fmt.Sprintf("%s: %s, so lmm leaves it as yours", row.RelativePath, j.reason),
+			Note:          fmt.Sprintf("%s: %s, so lmm leaves it as yours", shown, j.reason),
 			FixableReason: "--fix never writes over a file you changed - " + deployedModifiedRemedy(j.sharesCache),
 		}, VerifyEvent{})
 	}
+	r.replacedRows(replaced.list(ReplacedFiles.verifyNote))
 	return r.blockedPathsPass(installedMods, rows)
+}
+
+// replacedRows reports each mod's replaced files as one grouped
+// deployed_modified row (#683): one warning per mod, every path on it.
+func (r *verifyRun) replacedRows(groups []ReplacedFiles) {
+	if len(groups) == 0 {
+		return
+	}
+	live, err := r.svc.liveProfile(r.ctx, r.game.ID)
+	active := err == nil && live == r.profile
+	for _, g := range groups {
+		reason := "--fix never writes over files lmm did not put there - " + restoreCommand(g.SourceID, g.ModID) + " puts lmm's back, after asking"
+		if !active {
+			reason = fmt.Sprintf("--fix never writes over files lmm did not put there - switch to the %s profile, then run %s to put lmm's back", r.profile, restoreCommand(g.SourceID, g.ModID))
+		}
+		r.result.Warnings++
+		r.finding(VerifyFinding{
+			ModID:         g.ModID,
+			ModName:       g.ModName,
+			SourceID:      g.SourceID,
+			Status:        VerifyStatusDeployedModified,
+			Note:          g.Note,
+			FixableReason: reason,
+			Paths:         g.Paths,
+			Restorable:    active,
+		}, VerifyEvent{})
+	}
 }
 
 // VerifyStatusDeployedBlocked is the status of a verify row for a path a
@@ -1099,7 +1427,7 @@ func (r *verifyRun) blockedPathsPass(installedMods []domain.InstalledMod, rows [
 		r.finding(VerifyFinding{Status: "skipped", Note: fmt.Sprintf("deployed content: listing deployed files: %v", err)}, VerifyEvent{})
 		return nil
 	}
-	recordedHere := func(rel string) bool {
+	recordedHere := func(rel domain.DeployPath) bool {
 		for _, rec := range records[rel] {
 			if underCurrentRoot(r.game, rec.ModPath) {
 				return true
@@ -1113,7 +1441,8 @@ func (r *verifyRun) blockedPathsPass(installedMods []domain.InstalledMod, rows [
 	}
 	gameCache := r.svc.GetGameCache(r.game)
 	installer := r.svc.getInstaller(r.game)
-	for _, m := range installedMods {
+	for i, m := range installedMods {
+		r.progress(VerifyPhaseBlocked, i+1, len(installedMods))
 		if err := r.ctx.Err(); err != nil {
 			return err
 		}
@@ -1123,25 +1452,27 @@ func (r *verifyRun) blockedPathsPass(installedMods []domain.InstalledMod, rows [
 		if r.opts.ModFilter != "" && m.ID != r.opts.ModFilter {
 			continue
 		}
-		files, err := deployableFiles(gameCache, a, r.game, m.SourceID, m.ID, m.Version)
+		files, err := deployableFiles(gameCache, a, r.game, modCacheKey(r.game.ID, m.Mod), m.ModType)
 		if err != nil {
 			continue
 		}
 		for _, file := range files {
-			rel := filepath.ToSlash(file)
-			if installer.notLinkerOwned(r.game, rel) || recordedHere(rel) {
+			rel := file.path
+			if installer.notLinkerOwned(r.game, file.member) || recordedHere(rel) {
 				continue
 			}
-			if _, err := os.Lstat(filepath.Join(r.game.ModPath, file)); err != nil {
+			if _, err := os.Lstat(deployTarget(r.game, rel)); err != nil {
 				continue
 			}
 			r.result.Warnings++
 			r.finding(VerifyFinding{
-				ModID:         m.ID,
-				ModName:       m.Name,
-				FileID:        rel,
-				Status:        VerifyStatusDeployedBlocked,
-				Note:          fmt.Sprintf("%s: not deployed - lmm did not put what is there, and could not preserve it to put the mod's file in its place", rel),
+				ModID:   m.ID,
+				ModName: m.Name,
+				FileID:  relOf(rel),
+				Root:    rootOf(rel),
+				Status:  VerifyStatusDeployedBlocked,
+				Note:    fmt.Sprintf("%s: not deployed - lmm did not put what is there, and could not preserve it to put the mod's file in its place", rel),
+
 				FixableReason: "--fix never writes over what it cannot preserve - move it aside, then run `lmm deploy`, to take the mod's version",
 			}, VerifyEvent{})
 		}
@@ -1158,6 +1489,8 @@ func (r *verifyRun) blockedPathsPass(installedMods []domain.InstalledMod, rows [
 // own and counts towards neither tally, exactly as the other passes' skips
 // do.
 func (r *verifyRun) adapterPass(installedMods []domain.InstalledMod) {
+	r.adapterSuggestionPass()
+	r.catalogPass()
 	a, err := r.svc.AdapterFor(r.game)
 	if err != nil {
 		r.finding(VerifyFinding{Status: "skipped", Note: fmt.Sprintf("adapter: %v", err)}, VerifyEvent{})
@@ -1189,6 +1522,29 @@ func (r *verifyRun) adapterPass(installedMods []domain.InstalledMod) {
 			Fixable:       f.Fixable,
 			FixableReason: f.FixableReason,
 		}, VerifyEvent{Recorded: f.Recorded, Effective: f.Effective})
+	}
+
+	// #605: a game whose adapter writes into its prefix is told here when
+	// lmm cannot find it - before a deploy has anything to skip. A warning:
+	// nothing is broken yet, and every other game says nothing at all.
+	// #636: so is a game with files recorded in its prefix whatever its
+	// adapter now (one switched away from baldurs-gate-3): its rows there
+	// are skipped while the prefix does not resolve, and this says why.
+	needed := adapter.UsesPrefix(a, r.game)
+	if !needed && r.svc.db != nil {
+		has, err := r.svc.db.HasDeployedFilesUnder(r.ctx, r.game.ID, domain.RootPrefix)
+		needed = err == nil && has
+	}
+	if !needed {
+		return
+	}
+	if st := r.svc.ResolvePrefix(r.game); !st.Resolved {
+		r.result.Warnings++
+		r.finding(VerifyFinding{
+			Status:        VerifyStatusPrefixUnresolved,
+			Note:          st.Problem,
+			FixableReason: "--fix cannot choose a prefix: set prefix: (and prefix_user:) in games.yaml, or with `lmm game edit " + r.game.ID + " --prefix <dir>`",
+		}, VerifyEvent{})
 	}
 }
 
@@ -1238,6 +1594,12 @@ func (r *verifyRun) externalPresencePass(installedMods []domain.InstalledMod) er
 		if r.opts.ModFilter != "" && mod.ID != r.opts.ModFilter {
 			continue
 		}
+		if mod.ManagedElsewhere {
+			if err := r.managedPresence(mod); err != nil {
+				return err
+			}
+			continue
+		}
 		r.result.External++
 		if !externalContentPresent(mod.ExternalPath) {
 			r.result.Issues++
@@ -1276,6 +1638,30 @@ func (r *verifyRun) externalPresencePass(installedMods []domain.InstalledMod) er
 		}, VerifyEvent{})
 	}
 	return nil
+}
+
+// archiveEntryPass reports each mod imported from an archive its source
+// does not list (#644) whose cache entry is gone: it records no source
+// file, so no checksum row and no other pass names it, and no download
+// can put it back. Not fixable, and nothing is removed.
+func (r *verifyRun) archiveEntryPass(installedMods []domain.InstalledMod) {
+	gameCache := r.svc.GetGameCache(r.game)
+	for i := range installedMods {
+		mod := &installedMods[i]
+		if r.opts.ModFilter != "" && mod.ID != r.opts.ModFilter {
+			continue
+		}
+		// A row with recorded files is the per-file walk's to report.
+		if mod.External || len(mod.FileIDs) > 0 || !isArchiveVariant(mod.Variant) {
+			continue
+		}
+		if gameCache.Exists(modCacheKey(r.game.ID, mod.Mod)) {
+			continue
+		}
+		r.result.Issues++
+		r.finding(VerifyFinding{ModID: mod.ID, ModName: mod.Name, Status: "missing", Version: mod.Version, Note: archiveGoneNote,
+			FixableReason: notFixableArchive}, VerifyEvent{Version: mod.Version})
+	}
 }
 
 // revisionDateSuffix renders an external revision's date for a verify note
@@ -1405,15 +1791,17 @@ func (r *verifyRun) syncMergedPakPass() {
 // here the same way every other per-item problem in this engine is: a
 // skipped row plus a warning, not a fatal verify failure.
 func (r *verifyRun) convergencePass() {
+	r.progress(VerifyPhaseConvergence, 0, 0)
 	convResult, convErr := r.svc.convergeDeployedFiles(r.ctx, r.game, r.profile, !r.opts.Fix)
 	if convResult != nil {
+		r.lastCopyFindings(convResult.lastCopies)
 		for _, cf := range convResult.Removed {
 			if r.opts.Fix {
-				r.finding(VerifyFinding{ModID: cf.ModID, FileID: cf.Path, Status: "fixed_stale_deployment", Note: cf.Reason}, VerifyEvent{})
+				r.finding(VerifyFinding{ModID: cf.ModID, FileID: cf.Path, Root: cf.Root, Status: "fixed_stale_deployment", Note: cf.Reason}, VerifyEvent{})
 				continue
 			}
 			r.result.Warnings++
-			r.finding(VerifyFinding{ModID: cf.ModID, FileID: cf.Path, Status: "stale_deployment", Note: cf.Reason, Fixable: true}, VerifyEvent{})
+			r.finding(VerifyFinding{ModID: cf.ModID, FileID: cf.Path, Root: cf.Root, Status: "stale_deployment", Note: cf.Reason, Fixable: true}, VerifyEvent{})
 		}
 	}
 	if convErr != nil {
@@ -1422,6 +1810,40 @@ func (r *verifyRun) convergencePass() {
 			r.finding(VerifyFinding{Status: "skipped", Note: fmt.Sprintf("convergence: %v", e)}, VerifyEvent{})
 		}
 	}
+}
+
+// lastCopyFindings reports each deployed copy convergence kept because it
+// is the only one left (#645) as a cache_incomplete issue, not fixable -
+// in a plain run and a --fix run alike, since neither removes it. A path
+// another pass already reported for the mod as cache_incomplete, or a mod
+// archiveEntryPass already reported missing, is not counted again: one
+// finding per mod per path.
+func (r *verifyRun) lastCopyFindings(kept []lastCopy) {
+	for _, lc := range kept {
+		if r.reportedLastCopy(lc) {
+			continue
+		}
+		r.result.Issues++
+		r.finding(VerifyFinding{ModID: lc.ModID, ModName: lc.modName, FileID: lc.Path, Root: lc.Root,
+			Status: VerifyStatusCacheIncomplete, Note: lc.Reason, FixableReason: LastCopyReason}, VerifyEvent{})
+	}
+}
+
+// reportedLastCopy reports whether this run already has a finding for lc's
+// mod that covers its path (lastCopyFindings).
+func (r *verifyRun) reportedLastCopy(lc lastCopy) bool {
+	for _, f := range r.result.Findings {
+		if f.ModID != lc.ModID {
+			continue
+		}
+		switch {
+		case f.Status == VerifyStatusCacheIncomplete && f.FileID == lc.Path && f.Root == lc.Root:
+			return true
+		case f.Status == "missing" && f.FileID == "":
+			return true
+		}
+	}
+	return false
 }
 
 // fileCountPrePass ports cmd/lmm/verify.go's per-mod file-count mismatch
@@ -1471,14 +1893,14 @@ func (r *verifyRun) fileCountPrePass(files []DeployedFile) error {
 		// by design (the shared merged pak, checked separately, is what
 		// actually deploys), so ListFiles == 0 here is correct, healthy
 		// state, not a mismatch.
-		if r.game.DeployMode == domain.DeployCompile && HasRetainedCompileSource(gameCache, r.game.ID, mod.SourceID, mod.ID, mod.Version, mod.FileIDs) {
+		if r.game.DeployMode == domain.DeployCompile && HasRetainedCompileSource(gameCache, modCacheKey(r.game.ID, mod.Mod), mod.FileIDs) {
 			continue
 		}
-		cacheExists := gameCache.Exists(r.game.ID, mod.SourceID, mod.ID, mod.Version)
+		cacheExists := gameCache.Exists(cache.Key{GameID: r.game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant})
 		if !cacheExists {
 			continue
 		}
-		cachedFiles, err := gameCache.ListFiles(r.game.ID, mod.SourceID, mod.ID, mod.Version)
+		cachedFiles, err := gameCache.ListFiles(cache.Key{GameID: r.game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant})
 		if err != nil {
 			// A real filesystem error walking the cache dir (permission
 			// denied, I/O error) is not the same as "cache is empty" - the
@@ -1515,7 +1937,8 @@ func (r *verifyRun) fileCountPrePass(files []DeployedFile) error {
 // in versionPass below).
 func (r *verifyRun) perFileWalk(files []DeployedFile, prof *domain.Profile) error {
 	gameCache := r.svc.GetGameCache(r.game)
-	for _, f := range files {
+	for i, f := range files {
+		r.progress(VerifyPhaseFiles, i+1, len(files))
 		if err := r.ctx.Err(); err != nil {
 			return err
 		}
@@ -1567,7 +1990,7 @@ func (r *verifyRun) perFileWalk(files []DeployedFile, prof *domain.Profile) erro
 			// redownloadModFile's persisted flag is irrelevant here (a
 			// re-ingest either retains the source or it doesn't reach this
 			// far).
-			if r.opts.Fix && mod.SourceID != domain.SourceLocal {
+			if r.opts.Fix && redownloadRepairs(mod) {
 				if _, rerr := r.redownloadModFile(r.ctx, mod, f.FileID, ref); rerr != nil {
 					if errors.Is(rerr, ErrModLocked) {
 						// #325 (review I2): the SAME distinction the
@@ -1602,7 +2025,7 @@ func (r *verifyRun) perFileWalk(files []DeployedFile, prof *domain.Profile) erro
 			continue
 		}
 
-		cacheExists := gameCache.Exists(r.game.ID, mod.SourceID, mod.ID, mod.Version)
+		cacheExists := gameCache.Exists(cache.Key{GameID: r.game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant})
 		if !cacheExists {
 			r.result.Issues++
 			r.finding(VerifyFinding{ModID: mod.ID, ModName: mod.Name, FileID: f.FileID, Status: "missing", Version: mod.Version,
@@ -1610,40 +2033,18 @@ func (r *verifyRun) perFileWalk(files []DeployedFile, prof *domain.Profile) erro
 				Fixable:        redownloadRepairs(mod), FixableReason: redownloadRefusal(mod)}, VerifyEvent{Version: mod.Version})
 			// #224 Task 4: ported verbatim from doVerify (originally lines
 			// 765-799).
-			if r.opts.Fix && mod.SourceID != domain.SourceLocal {
-				persisted, err := r.redownloadModFile(r.ctx, mod, f.FileID, ref)
-				switch {
-				case errors.Is(err, ErrModLocked):
-					// #325: refused, not failed - the slot is untouched and
-					// the row keeps reporting MISSING. Note is the short,
-					// machine-checkable reason versionPass's own lock
-					// refusal already uses; the sentence is the text
-					// surface (VerifyEvRepairDetail).
-					r.resolveLast("missing", "locked")
-					r.emitEv(VerifyEvent{Kind: VerifyEvRepairDetail, Detail: lockedSkipDetail(err)})
-				case err != nil:
-					r.resolveLast("missing", err.Error())
-					page := downloadPage(err)
-					r.setDownloadPage(mod, page)
-					r.emitEv(VerifyEvent{Kind: VerifyEvRepairDetail, Detail: fmt.Sprintf("Re-download failed: %v", err)})
-					r.emitDownloadPage(page)
-				case persisted:
-					r.resolveLast("ok", "")
-					r.result.Findings[len(r.result.Findings)-1].Repair = "Re-downloaded OK"
-					r.result.Issues--
-					r.emitEv(VerifyEvent{Kind: VerifyEvRepairDetail, Detail: "Re-downloaded OK", Fixed: true})
-				default:
-					// The re-download restored the cache - the MISSING
-					// issue is genuinely repaired - but no checksum was
-					// available to store, so the row remains a NO CHECKSUM
-					// warning (#164: don't report "ok" for a write that
-					// never happened).
-					r.resolveLast("no_checksum", "re-downloaded, but no checksum was available to store")
-					r.result.Issues--
-					r.result.Warnings++
-					r.emitEv(VerifyEvent{Kind: VerifyEvRepairDetail, Detail: "Re-downloaded, but no checksum was available to store - NO CHECKSUM remains"})
-				}
-			}
+			r.redownloadRow(mod, f.FileID, ref, "missing")
+			continue
+		}
+
+		// #642: the entry is there, but no longer holds this file's
+		// content - a member deleted outside lmm, with or without its
+		// marker. The same re-download repairs it.
+		if note := lostNote(r.lostFiles(mod), f.FileID); note != "" {
+			r.result.Issues++
+			r.finding(VerifyFinding{ModID: mod.ID, ModName: mod.Name, FileID: f.FileID, Status: VerifyStatusCacheIncomplete, Note: note,
+				Fixable: redownloadRepairs(mod), FixableReason: redownloadRefusal(mod)}, VerifyEvent{})
+			r.redownloadRow(mod, f.FileID, ref, VerifyStatusCacheIncomplete)
 			continue
 		}
 
@@ -1652,7 +2053,7 @@ func (r *verifyRun) perFileWalk(files []DeployedFile, prof *domain.Profile) erro
 			// REPLACES the plain no_checksum row emission below - ported
 			// verbatim from doVerify (originally lines 804-846), including
 			// the "ok"+ChecksumPopulated main-line emission on success.
-			if r.opts.Fix && mod.SourceID != domain.SourceLocal {
+			if r.opts.Fix && redownloadRepairs(mod) {
 				// The row waits for the re-download's outcome, so the
 				// re-download's own sub-lines wait for the row.
 				release := r.holdDetails()
@@ -1717,6 +2118,47 @@ func (r *verifyRun) perFileWalk(files []DeployedFile, prof *domain.Profile) erro
 		r.finding(VerifyFinding{ModID: mod.ID, ModName: mod.Name, FileID: f.FileID, Status: "ok"}, VerifyEvent{})
 	}
 	return nil
+}
+
+// redownloadRow is --fix's re-download repair of the row perFileWalk just
+// reported with status - "missing" (#224 Task 4), or cache_incomplete
+// (#642): it resolves the row to "ok" (or no_checksum, when the download
+// gave no checksum to store), or leaves it at status with the refusal or
+// the failure. A plain run, or a local mod, does nothing.
+func (r *verifyRun) redownloadRow(mod *domain.InstalledMod, fileID string, ref *domain.ModReference, status string) {
+	if !r.opts.Fix || !redownloadRepairs(mod) {
+		return
+	}
+	persisted, err := r.redownloadModFile(r.ctx, mod, fileID, ref)
+	switch {
+	case errors.Is(err, ErrModLocked):
+		// #325: refused, not failed - the slot is untouched and the row
+		// keeps reporting its status. Note is the short, machine-checkable
+		// reason versionPass's own lock refusal already uses; the sentence
+		// is the text surface (VerifyEvRepairDetail).
+		r.resolveLast(status, "locked")
+		r.emitEv(VerifyEvent{Kind: VerifyEvRepairDetail, Detail: lockedSkipDetail(err)})
+	case err != nil:
+		r.resolveLast(status, err.Error())
+		page := downloadPage(err)
+		r.setDownloadPage(mod, page)
+		r.emitEv(VerifyEvent{Kind: VerifyEvRepairDetail, Detail: fmt.Sprintf("Re-download failed: %v", err)})
+		r.emitDownloadPage(page)
+	case persisted:
+		r.resolveLast("ok", "")
+		r.result.Findings[len(r.result.Findings)-1].Repair = "Re-downloaded OK"
+		r.result.Issues--
+		r.emitEv(VerifyEvent{Kind: VerifyEvRepairDetail, Detail: "Re-downloaded OK", Fixed: true})
+	default:
+		// The re-download restored the cache - the row's issue is
+		// genuinely repaired - but no checksum was available to store, so
+		// the row remains a NO CHECKSUM warning (#164: don't report "ok"
+		// for a write that never happened).
+		r.resolveLast("no_checksum", "re-downloaded, but no checksum was available to store")
+		r.result.Issues--
+		r.result.Warnings++
+		r.emitEv(VerifyEvent{Kind: VerifyEvRepairDetail, Detail: "Re-downloaded, but no checksum was available to store - NO CHECKSUM remains"})
+	}
 }
 
 // mergedPakStalenessPass ports cmd/lmm/verify.go's merged-pak staleness
@@ -1806,8 +2248,8 @@ func (r *verifyRun) conversionOutcomesPass(installedMods []domain.InstalledMod) 
 // opts.Tier == VerifyFull - this is the engine's one network-touching
 // phase, and the only one skipped entirely under VerifyLocal.
 //
-// Emits VerifyEvProgress at the top of every mod's iteration (a new event
-// not currently rendered by the CLI) and honors ctx cancellation between
+// Emits VerifyEvProgress (VerifyPhaseVersions) at the top of every mod's
+// iteration, unthrottled - one per mod - and honors ctx cancellation between
 // mods: on cancellation the loop stops and returns
 // ctx.Err(), leaving the caller (verify) to return the partial result
 // already accumulated rather than a phantom "everything checked out"
@@ -1816,10 +2258,26 @@ func (r *verifyRun) versionPass(installedMods []domain.InstalledMod, prof *domai
 	if r.opts.Tier != VerifyFull {
 		return nil
 	}
+	// #672: the mods whose version this pass already confirmed, and that
+	// their source says have not changed since - asked about once per
+	// source, before the loop - are not asked about again.
+	started := time.Now()
+	var unchanged map[string]bool
+	if !r.opts.Refresh {
+		// Only the mods the loop below would ask about (#672 review): a
+		// skipped mod's record must cost no request either.
+		var candidates []domain.InstalledMod
+		for _, mod := range installedMods {
+			if r.versionAskable(mod, prof) {
+				candidates = append(candidates, mod)
+			}
+		}
+		unchanged = r.svc.unchangedVersions(r.ctx, r.game, candidates)
+	}
 
 	for i := range installedMods {
 		mod := &installedMods[i]
-		r.emitEv(VerifyEvent{Kind: VerifyEvProgress, Scope: Scope{Index: i + 1, Total: len(installedMods), ModName: mod.Name}})
+		r.emitEv(VerifyEvent{Kind: VerifyEvProgress, Phase: VerifyPhaseVersions, Scope: Scope{Index: i + 1, Total: len(installedMods), ModName: mod.Name}})
 		if err := r.ctx.Err(); err != nil {
 			return err
 		}
@@ -1827,19 +2285,21 @@ func (r *verifyRun) versionPass(installedMods []domain.InstalledMod, prof *domai
 		if r.opts.ModFilter != "" && mod.ID != r.opts.ModFilter {
 			continue
 		}
-		// Nothing to check against: local imports and mods adopted in place
-		// (#516) have no source to query, and a mod with no recorded file IDs predates
-		// even the buggy stamping this check exists to catch.
-		// #269: an external mod has no source file list to check a recorded
-		// version against - and no lmm-owned cache entry a repair could act
-		// on. Its own check is externalPresencePass.
-		if mod.SourceID == domain.SourceLocal || mod.AdoptedInPlace || mod.External || len(mod.FileIDs) == 0 {
+		if !versionCheckable(*mod) {
 			continue
 		}
 
 		ref := prof.FindRef(mod.SourceID, mod.ID)
+		if collectionLockedRef(ref) {
+			r.result.CollectionLocked++
+			continue
+		}
+		if unchanged[domain.ModKey(mod.SourceID, mod.ID)] {
+			r.result.VersionUnchanged++
+			continue
+		}
 
-		sourceFiles, err := r.svc.GetModFiles(r.ctx, r.game, mod.SourceID, SourceMappedMod(r.game, &mod.Mod))
+		sourceFiles, err := r.svc.modFilesWanting(r.ctx, r.game, mod.SourceID, SourceMappedMod(r.game, &mod.Mod), mod.FileIDs) // #676
 		if err != nil && errors.Is(err, domain.ErrModNotFound) {
 			// #590: the typed condition #539 reports, not a check that
 			// could not run - said as such, with the likely new ID.
@@ -1855,6 +2315,7 @@ func (r *verifyRun) versionPass(installedMods []domain.InstalledMod, prof *domai
 		if err != nil {
 			r.result.Warnings++
 			f := VerifyFinding{ModID: mod.ID, ModName: mod.Name, Status: "skipped", Note: fmt.Sprintf("could not check version: %v", err)}
+			f.FixableReason = sourceWaitReason(err) // #671: "" unless the source is rate limiting lmm or held off
 			if errors.Is(err, domain.ErrAuthRequired) {
 				f.AuthSource = mod.SourceID
 				f.FixableReason = r.svc.sourceDisplayName(mod.SourceID) + " needs an API key"
@@ -1879,6 +2340,7 @@ func (r *verifyRun) versionPass(installedMods []domain.InstalledMod, prof *domai
 		}
 
 		if len(matched) == 0 {
+			r.svc.recordVersion(r.ctx, r.game, *mod, false, started)
 			r.result.Warnings++
 			r.finding(VerifyFinding{ModID: mod.ID, ModName: mod.Name, Status: "version_unverifiable",
 				FixableReason: "there is nothing to check the recorded version against"}, VerifyEvent{})
@@ -1893,6 +2355,8 @@ func (r *verifyRun) versionPass(installedMods []domain.InstalledMod, prof *domai
 		// fallback, so a per-file version mis-stamp cannot exist for
 		// versionless sources.
 		effective := domain.EffectiveInstalledVersion(mod.Version, matched)
+		// #672: confirmed (or no longer) - recorded for the next pass.
+		r.svc.recordVersion(r.ctx, r.game, *mod, effective == mod.Version, started)
 		if effective != mod.Version {
 			recorded := mod.Version
 			r.result.Issues++
@@ -2016,5 +2480,127 @@ func (r *verifyRun) versionPass(installedMods []domain.InstalledMod, prof *domai
 	if err := r.ctx.Err(); err != nil {
 		return err
 	}
+	return nil
+}
+
+// sourceWaitReason says, in a line, why lmm could not ask the source for
+// now and when it will again (#671), or "" when err is neither: a rate
+// limit the retries could not outlast, or a hold lmm has in force for the
+// source. A hold is worded as lmm's own decision, because it may be a
+// throttle's wait, a spent quota or lmm's breaker after repeated server
+// failures - an outage is no rate limit. The finding's Note keeps the
+// whole error; this is what a frontend shows beside "could not check
+// version" instead of "source unreachable".
+func sourceWaitReason(err error) string {
+	var status *httpclient.StatusError
+	if errors.As(err, &status) && status.RateLimited() {
+		if status.RetryIn > 0 {
+			return fmt.Sprintf("%s rate limit: try again in %s", status.Service, status.RetryIn.Round(time.Second))
+		}
+		return fmt.Sprintf("%s rate limit: try again later", status.Service)
+	}
+	var later *source.RetryLaterError
+	if errors.As(err, &later) {
+		at := later.Until.Local().Format("15:04:05")
+		if time.Until(later.Until) >= 12*time.Hour {
+			at = later.Until.Local().Format("2006-01-02 15:04:05")
+		}
+		return fmt.Sprintf("lmm is not asking %s again until %s", later.Source, at)
+	}
+	return ""
+}
+
+// versionCheckable reports whether the version pass has anything to check
+// mod's recorded version against. Local imports and mods adopted in place
+// (#516) have no source to query, and a mod with no recorded file IDs
+// predates even the buggy stamping this check exists to catch. #269: an
+// external mod has no source file list to check a recorded version against
+// - and no lmm-owned cache entry a repair could act on. Its own check is
+// externalPresencePass.
+func versionCheckable(mod domain.InstalledMod) bool {
+	return mod.SourceID != domain.SourceLocal && !mod.AdoptedInPlace && !mod.External && len(mod.FileIDs) > 0
+}
+
+// collectionLockedRef reports whether ref is locked on its collection's
+// behalf (#671): such a mod is the collection's - its files pinned, with
+// the hashes the checksum walk checks, and moved only by a collection sync
+// - so the version pass does not ask its source, as #667 never asks the
+// update check. On a large collection these requests were the burst
+// NexusMods throttled.
+func collectionLockedRef(ref *domain.ModReference) bool {
+	return ref != nil && ref.Locked && ref.FromCollection
+}
+
+// versionAskable reports whether the version pass would ask mod's source
+// about it: the filter names it, it is checkable, and its collection does
+// not lock it. The record is consulted for exactly these mods (#672
+// review), so a mod the pass skips anyway costs no request.
+func (r *verifyRun) versionAskable(mod domain.InstalledMod, prof *domain.Profile) bool {
+	if r.opts.ModFilter != "" && mod.ID != r.opts.ModFilter {
+		return false
+	}
+	return versionCheckable(mod) && !collectionLockedRef(prof.FindRef(mod.SourceID, mod.ID))
+}
+
+// withoutManagedElsewhere is files less the ones of a mod managed by
+// another program (#684).
+func withoutManagedElsewhere(files []DeployedFile, installed []domain.InstalledMod) []DeployedFile {
+	managed := make(map[string]bool)
+	for _, m := range installed {
+		if m.ManagedElsewhere {
+			managed[domain.ModKey(m.SourceID, m.ID)] = true
+		}
+	}
+	if len(managed) == 0 {
+		return files
+	}
+	return slices.DeleteFunc(slices.Clone(files), func(f DeployedFile) bool {
+		return managed[domain.ModKey(f.SourceID, f.ModID)]
+	})
+}
+
+// managedPresence is externalPresencePass's row for a mod managed by
+// another program (#684): the mod is present when any of the files lmm
+// knows for it (managedElsewhereKnownPaths) is in the game - not merely
+// the folder they start with, which can outlive the mod or be one every
+// mod shares (#684 review) - and not all of them: an updater removes the
+// files a new version no longer ships. Nothing about their content is
+// checked, and no row says a file was replaced: the other program
+// replaces them by design. A missing mod
+// has no --fix; the other program is where it is put back.
+func (r *verifyRun) managedPresence(mod *domain.InstalledMod) error {
+	r.result.ManagedElsewhere++
+	label := mod.ManagedByLabel()
+	row := VerifyFinding{ModID: mod.ID, ModName: mod.Name, SourceID: mod.SourceID, External: true, ManagedElsewhere: true, ManagedBy: label}
+	known, err := r.svc.managedElsewhereKnownPaths(r.ctx, r.game, mod)
+	if err != nil {
+		if cerr := r.ctx.Err(); cerr != nil {
+			return cerr
+		}
+		r.result.Warnings++
+		row.Status = "skipped"
+		row.Note = fmt.Sprintf("managed by %s - could not read where its files are: %v", label, err)
+		r.finding(row, VerifyEvent{})
+		return nil
+	}
+	if len(known) == 0 {
+		row.Status = "ok"
+		row.Note = fmt.Sprintf("managed by %s - lmm knows none of its files, so it cannot check they are there", label)
+		r.finding(row, VerifyEvent{})
+		return nil
+	}
+	for _, p := range known {
+		if _, err := os.Lstat(deployTarget(r.game, p)); err == nil {
+			row.Status = "ok"
+			row.Note = fmt.Sprintf("managed by %s - present; %s keeps its files, so lmm checks only that they are there", label, label)
+			r.finding(row, VerifyEvent{})
+			return nil
+		}
+	}
+	r.result.Issues++
+	row.Status = "external_missing"
+	row.Note = fmt.Sprintf("managed by %s, and none of its files are in the game directory - %s may have removed it", label, label)
+	row.FixableReason = fmt.Sprintf("lmm does not manage this mod's files, so there is nothing for --fix to put back - reinstall it with %s, or uninstall it from lmm", label)
+	r.finding(row, VerifyEvent{})
 	return nil
 }

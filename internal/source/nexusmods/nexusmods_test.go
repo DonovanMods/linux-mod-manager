@@ -97,6 +97,32 @@ func TestNexusMods_GetModFiles(t *testing.T) {
 	assert.Equal(t, "OPTIONAL", files[1].Category)
 }
 
+// #680: a file's size is size_in_bytes. The legacy "size" field is in KB
+// (a live files.json carries size == size_kb on every file: SkyUI's 1060
+// beside 1085094 bytes), so a file without size_in_bytes has an unknown
+// size - 0 - never its KB count read as bytes, which would rule the right
+// archive out when one is told apart from same-named files by its size.
+func TestNexusMods_GetModFiles_SizeIsBytesOrUnknown(t *testing.T) {
+	bytes := int64(1085094)
+	mockResponse := ModFileList{Files: []FileData{
+		{FileID: 1, FileName: "a.zip", Size: 1060, SizeKB: 1060, SizeInBytes: &bytes},
+		{FileID: 2, FileName: "b.zip", Size: 1060, SizeKB: 1060},
+	}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		writeJSON(t, w, mockResponse)
+	}))
+	defer server.Close()
+
+	nm := New(nil, "testapikey")
+	nm.client.SetBaseURL(server.URL)
+	files, err := nm.GetModFiles(context.Background(), &domain.Mod{ID: "3863", GameID: "skyrim"})
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+	assert.Equal(t, int64(1085094), files[0].Size)
+	assert.Zero(t, files[1].Size, "no size_in_bytes: the size is unknown, not 1060 bytes")
+}
+
 func TestNexusMods_GetModFiles_SanitizesPathLikeFileName(t *testing.T) {
 	mockResponse := ModFileList{
 		Files: []FileData{

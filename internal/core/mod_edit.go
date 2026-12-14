@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/config"
 )
 
@@ -299,7 +300,7 @@ func (s *Service) applyRelinkMod(ctx context.Context, game *domain.Game, plan *R
 		newModID := plan.To.ModID
 		// #543: the old id's manual-only record is not the new one's; only
 		// the new source's own classification is recorded for it.
-		sourceManualOnly := false
+		sourceManualOnly, sourceDistributable := false, false
 		// #592: the old identity's source category name is not the new
 		// one's either - set below from the new source's mod, or cleared.
 		newCategoryName := ""
@@ -332,6 +333,7 @@ func (s *Service) applyRelinkMod(ctx context.Context, game *domain.Game, plan *R
 				mod.PictureURL = fetched.PictureURL
 				mod.AdoptedInPlace = false // now linked, updates may work
 				sourceManualOnly = fetched.ManualOnly
+				sourceDistributable = explicitlyDistributable(fetched) // #627
 				newCategoryName = fetched.CategoryName
 			}
 		}
@@ -356,8 +358,11 @@ func (s *Service) applyRelinkMod(ctx context.Context, game *domain.Game, plan *R
 		if err := s.db.RelinkInstalledMod(ctx, oldSourceID, oldModID, &mod); err != nil {
 			return nil, fmt.Errorf("moving installed record: %w", err)
 		}
-		if sourceManualOnly {
+		switch {
+		case sourceManualOnly:
 			s.recordManualOnly(ctx, game.ID, mod.SourceID, mod.ID)
+		case sourceDistributable:
+			s.clearManualOnly(ctx, game.ID, mod.SourceID, mod.ID) // #627
 		}
 		mod.CategoryName = newCategoryName
 		// The row has moved: finish its category column with it, even if
@@ -494,14 +499,14 @@ func (s *Service) carryRelinkCache(ctx context.Context, game *domain.Game, oldSo
 		return
 	}
 	gameCache := s.GetGameCache(game)
-	if !gameCache.Exists(game.ID, oldSourceID, oldModID, oldVersion) || gameCache.Exists(game.ID, mod.SourceID, mod.ID, mod.Version) {
+	if !gameCache.Exists(cache.Key{GameID: game.ID, SourceID: oldSourceID, ModID: oldModID, Version: oldVersion, Variant: mod.Variant}) || gameCache.Exists(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}) {
 		return
 	}
 	if mod.Version != oldVersion {
 		warn("the cache has no files for %s %s yet - run 'lmm verify --fix' to download them", mod.ID, mod.Version)
 		return
 	}
-	if err := gameCache.CopyModAs(ctx, game.ID, oldSourceID, oldModID, mod.SourceID, mod.ID, mod.Version); err != nil && ctx.Err() == nil {
+	if err := gameCache.CopyModAs(ctx, cache.Key{GameID: game.ID, SourceID: oldSourceID, ModID: oldModID, Version: mod.Version, Variant: mod.Variant}, mod.SourceID, mod.ID); err != nil && ctx.Err() == nil {
 		warn("could not copy the cached files to %s: %v - run 'lmm verify --fix' to download them again", mod.ID, err)
 	}
 }

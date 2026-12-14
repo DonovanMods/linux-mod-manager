@@ -41,14 +41,23 @@ func (s *Service) launchAdvice(ctx context.Context, game *domain.Game, profile s
 		if m.External || !m.Enabled || !m.Deployed {
 			continue
 		}
-		files, err := deployableFiles(gameCache, a, game, m.SourceID, m.ID, m.Version)
+		files, err := deployableFiles(gameCache, a, game, modCacheKey(game.ID, m.Mod), m.ModType)
 		if err != nil {
 			continue
 		}
-		for i, f := range files {
-			files[i] = filepath.ToSlash(f)
+		// The mod's files under the mod_path, as adapter.DeployedMod says:
+		// a game-root file (#629) is not mod-path-relative, and a prefix
+		// file (#636) is reported apart.
+		var under, inPrefix []string
+		for _, f := range files {
+			switch f.path.Root {
+			case domain.RootModPath:
+				under = append(under, filepath.ToSlash(f.path.Rel))
+			case domain.RootPrefix:
+				inPrefix = append(inPrefix, filepath.ToSlash(f.path.Rel))
+			}
 		}
-		deployed = append(deployed, adapter.DeployedMod{Name: m.Name, Files: files})
+		deployed = append(deployed, adapter.DeployedMod{Name: m.Name, Files: under, PrefixFiles: inPrefix})
 	}
 	advice := adapter.LaunchAdvice(a, game, deployed, s.launchArgs(game.ID))
 	if record {

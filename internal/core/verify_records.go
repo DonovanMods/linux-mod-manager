@@ -2,10 +2,12 @@ package core
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 )
 
 // recordsPass reports what the verified profile's records claim that
@@ -32,7 +34,7 @@ func (r *verifyRun) recordsPass(installedMods []domain.InstalledMod, files []Dep
 	for _, m := range installedMods {
 		installed[domain.ModKey(m.SourceID, m.ID)] = true
 	}
-	orphans := make(map[string][]string)
+	orphans := make(map[string][]domain.DeployPath)
 	var order []string
 	for _, row := range rows {
 		key := domain.ModKey(row.SourceID, row.ModID)
@@ -44,7 +46,7 @@ func (r *verifyRun) recordsPass(installedMods []domain.InstalledMod, files []Dep
 		if _, seen := orphans[key]; !seen {
 			order = append(order, key)
 		}
-		orphans[key] = append(orphans[key], row.RelativePath)
+		orphans[key] = append(orphans[key], row.Path)
 	}
 	if len(order) > 0 {
 		if err := r.orphanedRecordFindings(order, orphans); err != nil {
@@ -61,14 +63,26 @@ func (r *verifyRun) recordsPass(installedMods []domain.InstalledMod, files []Dep
 		if err := r.ctx.Err(); err != nil {
 			return err
 		}
-		if mod.External || adoptedInPlace(r.game, mod) || withFiles[domain.ModKey(mod.SourceID, mod.ID)] ||
-			(r.opts.ModFilter != "" && mod.ID != r.opts.ModFilter) ||
-			gameCache.Exists(r.game.ID, mod.SourceID, mod.ID, mod.Version) {
+		if mod.External || withFiles[domain.ModKey(mod.SourceID, mod.ID)] ||
+			(r.opts.ModFilter != "" && mod.ID != r.opts.ModFilter) {
+			continue
+		}
+		reason := fmt.Sprintf("reinstall it (`lmm install --id %s --source %s --game %s --profile %s`) or uninstall it: lmm has no recorded file to download again",
+			mod.ID, mod.SourceID, r.game.ID, r.profile)
+		if gameCache.Exists(cache.Key{GameID: r.game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}) {
+			r.lostWithoutRecordFinding(&mod, reason)
+			continue
+		}
+		if adoptedInPlace(r.game, mod) {
+			continue
+		}
+		if isArchiveVariant(mod.Variant) && len(mod.FileIDs) == 0 {
+			// #644: an imported archive's gone entry is archiveEntryPass's
+			// row (the same rows: no recorded file), which says the remedy
+			// - import the archive again - not a second one here.
 			continue
 		}
 		r.result.Issues++
-		reason := fmt.Sprintf("reinstall it (`lmm install --id %s --source %s --game %s --profile %s`) or uninstall it: lmm has no recorded file to download again",
-			mod.ID, mod.SourceID, r.game.ID, r.profile)
 		note := fmt.Sprintf("version %s is not in the cache any more", mod.Version)
 		if mod.DisplayVersion != "" {
 			note = fmt.Sprintf("its revision of %s is not in the cache any more", mod.DisplayVersion)
@@ -79,6 +93,25 @@ func (r *verifyRun) recordsPass(installedMods []domain.InstalledMod, files []Dep
 		}, VerifyEvent{Version: mod.Version})
 	}
 	return nil
+}
+
+// lostWithoutRecordFinding reports a cache_incomplete row for mod, an
+// installed mod with no file record whose entry lost files (#642) - the
+// per-file walk never sees it. It is an issue with no automatic repair:
+// there is no recorded file to download again (reinstall is the remedy),
+// or, for a locally imported mod, no source to fetch from.
+func (r *verifyRun) lostWithoutRecordFinding(mod *domain.InstalledMod, reinstall string) {
+	lost := r.lostFiles(mod)
+	if len(lost) == 0 {
+		return
+	}
+	note := lost[slices.Min(slices.Collect(maps.Keys(lost)))]
+	reason := reinstall
+	if !redownloadRepairs(mod) {
+		reason = redownloadRefusal(mod)
+	}
+	r.result.Issues++
+	r.finding(VerifyFinding{ModID: mod.ID, ModName: mod.Name, Status: VerifyStatusCacheIncomplete, Note: note, FixableReason: reason}, VerifyEvent{})
 }
 
 // adoptedInPlace reports whether mod may never have had a cache entry, so
@@ -96,23 +129,26 @@ func adoptedInPlace(game *domain.Game, mod domain.InstalledMod) bool {
 // row - every other pass's tolerance: a verify that reports nothing because
 // one tier could not run is worse than one that says which did not.
 func (r *verifyRun) recordsPassTolerant(installedMods []domain.InstalledMod, files []DeployedFile) {
+	r.progress(VerifyPhaseRecords, 0, 0)
 	if err := r.recordsPass(installedMods, files); err != nil && r.ctx.Err() == nil {
 		r.result.Warnings++
 		r.finding(VerifyFinding{Status: "skipped", Note: fmt.Sprintf("records: %v", err)}, VerifyEvent{})
 	}
+	// #687: the profile's own records, against the installed rows.
+	r.listedNotInstalledPass(installedMods)
 }
 
 // orphanedRecordFindings reports, and under --fix on the active profile
 // drops, the records recordsPass found with no installed row, one finding
 // per mod.
-func (r *verifyRun) orphanedRecordFindings(order []string, orphans map[string][]string) error {
+func (r *verifyRun) orphanedRecordFindings(order []string, orphans map[string][]domain.DeployPath) error {
 	live, err := r.svc.liveProfile(r.ctx, r.game.ID)
 	active := err == nil && live == r.profile
 	for _, key := range order {
 		paths := orphans[key]
-		slices.Sort(paths)
+		slices.SortFunc(paths, domain.CompareDeployPaths)
 		sourceID, modID, _ := strings.Cut(key, ":")
-		note := fmt.Sprintf("%d deployed-file record(s) of %s with no installed mod: %s", len(paths), key, strings.Join(paths, ", "))
+		note := fmt.Sprintf("%d deployed-file record(s) of %s with no installed mod: %s", len(paths), key, strings.Join(displayStrings(paths), ", "))
 		f := VerifyFinding{ModID: modID, Status: "orphaned_record", Note: note}
 		switch {
 		case err != nil:

@@ -17,16 +17,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newAdapterTestService is newPlanTestService with an adapter registry the
+// newAdapterTestService is newBareService with an adapter registry the
 // test can add to. Everything else about the Service is the default, which
 // is the point: the registry a Service builds for itself already holds the
 // generic identity.
 func newAdapterTestService(t *testing.T) *Service {
 	t.Helper()
-	svc, err := NewService(ServiceConfig{ConfigDir: t.TempDir(), DataDir: t.TempDir(), CacheDir: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, svc.Close()) })
-	return svc
+	return newBareService(t)
 }
 
 // compileStub is the smallest adapter that satisfies adapter.MergeCompiler,
@@ -207,7 +204,7 @@ func TestGenericSeamsTakeTheIdentityBranch(t *testing.T) {
 	})
 
 	t.Run("no precondition and no verify finding", func(t *testing.T) {
-		require.NoError(t, svc.checkAdapterPreconditions("skyrim-se", nil))
+		require.NoError(t, svc.checkAdapterPreconditions(context.Background(), "skyrim-se", nil))
 		a, err := svc.AdapterFor(game)
 		require.NoError(t, err)
 		findings, err := adapter.Verify(context.Background(), a, adapter.VerifyRequest{Game: game})
@@ -239,7 +236,7 @@ func TestAdapterPreconditionErrorShape(t *testing.T) {
 	})
 	svc.games["lc"] = &domain.Game{ID: "lc", Adapter: "refuser", DeployMode: domain.DeployCompile}
 
-	err := svc.checkAdapterPreconditions("lc", nil)
+	err := svc.checkAdapterPreconditions(context.Background(), "lc", nil)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, adapter.ErrPreconditionUnmet)
 

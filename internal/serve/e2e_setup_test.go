@@ -1204,7 +1204,7 @@ func TestE2E_Setup_TabsDeepLinkAndAreKeyboardNavigable(t *testing.T) {
 
 	// ArrowRight from "sources" moves to and activates "archive" (the next
 	// tab in SECTIONS' own order: games, auth, sources, archive, adopt,
-	// updates).
+	// updates, storage).
 	f.runInBrowser(t,
 		chromedp.Focus(`[data-section="sources"]`, chromedp.ByQuery),
 		chromedp.KeyEvent(kb.ArrowRight),
@@ -1222,19 +1222,19 @@ func TestE2E_Setup_TabsDeepLinkAndAreKeyboardNavigable(t *testing.T) {
 	f.runInBrowser(t, chromedp.Evaluate(`document.activeElement.dataset.section`, &focused))
 	assert.Equal(t, "games", focused)
 
-	// End jumps to the last tab ("updates").
+	// End jumps to the last tab ("storage", #678).
 	f.runInBrowser(t,
 		chromedp.KeyEvent(kb.End),
-		chromedp.WaitVisible(`[data-testid="setup-updates"]`, chromedp.ByQuery),
+		chromedp.WaitVisible(`[data-testid="setup-storage"]`, chromedp.ByQuery),
 	)
 	f.runInBrowser(t, chromedp.Evaluate(`document.activeElement.dataset.section`, &focused))
-	assert.Equal(t, "updates", focused)
+	assert.Equal(t, "storage", focused)
 
 	// The single tabpanel's aria-labelledby tracks whichever tab is active.
 	var labelledBy string
 	f.runInBrowser(t, chromedp.AttributeValue(
 		`[role="tabpanel"]`, "aria-labelledby", &labelledBy, nil, chromedp.ByQuery))
-	assert.Equal(t, "setup-tab-updates", labelledBy)
+	assert.Equal(t, "setup-tab-storage", labelledBy)
 
 	assertNoUncaughtErrors(t, f.BrowserErrors())
 }
@@ -1266,7 +1266,7 @@ api:
 		clickWhenSettled(`[data-action="new-source"]`),
 		chromedp.WaitVisible(`[data-testid="source-editor"]`, chromedp.ByQuery),
 		chromedp.SetValue(`.source-editor__textarea`, yaml, chromedp.ByQuery),
-		clickWhenSettled(`.plan__control--inline input[type="checkbox"]`),
+		clickWhenSettled(`.source-editor .form-check input[type="checkbox"]`),
 		chromedp.WaitVisible(`.source-editor input[type="text"]`, chromedp.ByQuery),
 		chromedp.SendKeys(`.source-editor input[type="text"]`, "some-mod-id", chromedp.ByQuery),
 		clickWhenSettled(`[data-action="validate-source"]`),
@@ -1412,6 +1412,13 @@ func TestE2E_ArchiveImport_SuccessDropsTheStaleDiscardSentence(t *testing.T) {
 		clickWhenSettled(`.modal [data-action="confirm"]`),
 		waitGone(`.modal`),
 		chromedp.WaitVisible(`[data-testid="setup-import-archive"] .job-progress[data-state="succeeded"]`, chromedp.ByQuery),
+		// The job's "succeeded" state and the staged panel's re-render are two
+		// separate updates; reading the panel straight after the first one
+		// raced the second under -race on a hosted runner (4739e5d8's CI).
+		// Wait for the sentence to go, bounded by the harness's budget, so a
+		// real regression still fails here rather than passing by luck.
+		// The panel must still be there: a missing panel is a failure, not a pass.
+		pollUntil(`((el) => el !== null && !el.textContent.includes("discarded"))(document.querySelector('[data-testid="staged-upload"]'))`),
 	)
 
 	var afterText string
@@ -1453,7 +1460,8 @@ func TestE2E_Adopt_SeededUntrackedModBecomesTracked(t *testing.T) {
 	assert.Contains(t, summary, "mod found (", "the plural suffix and \"found\" must not fuse together")
 	assert.NotContains(t, summary, "modfound", "the plural suffix and \"found\" must not fuse together")
 	assert.NotContains(t, row, "HandPlacedModno", "the mod name and its match detail must not fuse together")
-	assert.Contains(t, row, "HandPlacedMod no source match", "the mod name and its match detail must be space-separated")
+	// #685: the detail sits on its own line under the entry's Adopt box.
+	assert.Regexp(t, `HandPlacedMod\s+no source match`, row, "the mod name and its match detail must be separated")
 
 	f.runInBrowser(t,
 		clickWhenSettled(`.modal [data-action="confirm"]`),

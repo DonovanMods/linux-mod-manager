@@ -1,0 +1,17 @@
+{
+  "mod": {
+    "source_id": "curseforge",
+    "mod_id": "26886",
+    "version": "4.15.11",
+    "locked": false
+  },
+  "name": "TradeSkillMaster",
+  "restored": [
+    {
+      "path": "Interface/AddOns/TradeSkillMaster/App/API.lua"
+    },
+    {
+      "path": "Interface/AddOns/TradeSkillMaster/TradeSkillMaster.toc"
+    }
+  ]
+}

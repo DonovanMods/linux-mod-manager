@@ -300,17 +300,17 @@ func (r *verifyRun) unlinkedLoaderFiles(mod *domain.InstalledMod) []string {
 	// seeded config is not in this list at all - which is the answer this
 	// check wants (#358): it was written once and then became the user's,
 	// so its absence is a choice, not a failed deploy.
-	files, err := deployableFiles(r.svc.GetGameCache(r.game), gameAdapter, r.game, mod.SourceID, mod.ID, mod.Version)
+	files, err := deployableFiles(r.svc.GetGameCache(r.game), gameAdapter, r.game, modCacheKey(r.game.ID, mod.Mod), mod.ModType)
 	if err != nil {
 		return nil
 	}
 	var missing []string
 	for _, f := range files {
-		slash := filepath.ToSlash(f)
-		if !strings.HasPrefix(slash, loaderContentRoot+"/") {
+		slash := filepath.ToSlash(f.path.Rel)
+		if f.path.Root != domain.RootModPath || !strings.HasPrefix(slash, loaderContentRoot+"/") {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(r.game.ModPath, f)); err != nil {
+		if _, err := os.Lstat(deployTarget(r.game, f.path)); err != nil {
 			missing = append(missing, slash)
 		}
 	}

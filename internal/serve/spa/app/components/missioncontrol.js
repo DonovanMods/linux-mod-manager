@@ -26,12 +26,13 @@ import {
   writeCollapsedGroups,
 } from "../libraryprefs.js";
 import { TopBar } from "./topbar.js";
-import { AttentionCards } from "./cards.js";
+import { AttentionCards, NoticeAnnouncer } from "./cards.js";
 import { Library } from "./library.js";
 import { ModPanel } from "./modpanel.js";
 import { OmnibarResults } from "./omnibarresults.js";
 import { SnapshotsCard } from "./snapshots.js";
 import { ModPathWarning } from "./modpath.js";
+import { AdapterSuggestion } from "./adaptersuggestion.js";
 import { PendingReads } from "./pendingreads.js";
 
 /** goToChooser is the error state's escape hatch: a click, not just advice
@@ -257,11 +258,22 @@ export function MissionControl({ state, onThemeChange, actions }) {
           route=${route}
         />
         ${
+          /* issue 606: the adapter lmm's game catalog would set this game
+          up with, when it uses the identity - offered, never applied. */ ""
+        }
+        <${AdapterSuggestion}
+          suggested=${status.suggested_adapter}
+          warning=${status.suggested_adapter_warning}
+          gameID=${route.game}
+          onApplied=${actions.reloadStatus}
+        />
+        ${
           /* issue 583: every slow read still out names itself here, in
           place of the card it will become - rather than the page saying
           nothing until the slowest has answered. */ ""
         }
         <${PendingReads} state=${state} mods=${mods} />
+        <${NoticeAnnouncer} state=${state} />
         <${AttentionCards}
           state=${state}
           updates=${updates}

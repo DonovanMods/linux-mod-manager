@@ -63,6 +63,10 @@ type InstalledDetail struct {
 	UpdatePolicy   domain.UpdatePolicy `json:"update_policy"`
 	Locked         bool                `json:"locked"`
 	LockedVersion  string              `json:"locked_version,omitempty"`
+	// LockedByCollection reports that the lock is the profile's
+	// collection's (#667), as ModListing.LockedByCollection does: unlocking
+	// the mod takes it out of the collection's hands. omitzero.
+	LockedByCollection bool `json:"locked_by_collection,omitzero"`
 	// ConvertPaks is nil when pak conversion does not apply to this mod at
 	// all (not a merge-compile game, or no pak merge source) - distinct from
 	// a non-nil pointer to false, which means "applies, and is off".
@@ -74,6 +78,11 @@ type InstalledDetail struct {
 	// rollback and relink actions - without a second lookup.
 	External     bool   `json:"external,omitzero"`
 	ExternalPath string `json:"external_path,omitempty"`
+	// ManagedElsewhere and ManagedBy mirror the row's #684 fields: the mod
+	// is managed by another program (External is true too), named by the
+	// user's note. omitzero/omitempty.
+	ManagedElsewhere bool   `json:"managed_elsewhere,omitzero"`
+	ManagedBy        string `json:"managed_by,omitempty"`
 	// UpdatedAt is when the source published the revision that is
 	// INSTALLED - distinct from Mod.UpdatedAt above, which describes the
 	// revision the source has NOW. The two differ exactly when an update is
@@ -93,6 +102,20 @@ type InstalledDetail struct {
 	// which a later update check records on the row. omitempty.
 	EffectiveCategory string `json:"effective_category,omitempty"`
 	CategorySource    string `json:"category_source,omitempty"`
+	// Fomod reports a mod installed through a FOMOD installer (#615): the
+	// choices its profile reference records, so the full mod page can offer
+	// "Reconfigure installer…" (`lmm mod fomod`). Nil for any other mod.
+	Fomod *domain.FomodChoices `json:"fomod,omitempty"`
+	// FomodFiles are the per-file choices of a mod whose files each carry
+	// an installer (#634), by file id; Fomod is then present and empty.
+	// Absent for every other mod.
+	FomodFiles domain.FomodFiles `json:"fomod_files,omitempty"`
+	// FomodNotRun reports a FOMOD mod installed before lmm ran FOMOD
+	// installers (#614, Service.IsLegacyFomodInstall): the archive's raw
+	// contents, every option at once, are what is deployed. It keeps
+	// working as it always did; reconfiguring it runs its installer.
+	// omitzero.
+	FomodNotRun bool `json:"fomod_not_run,omitzero"`
 }
 
 // ModDetail fetches modID from sourceID and joins whatever local install
@@ -105,6 +128,13 @@ type InstalledDetail struct {
 // described from its installed row (#447): that row is everything lmm knows
 // about it, and a detail view of an installed mod must not fail for want of
 // a catalog entry nobody can serve.
+//
+// It is a read, with one write (#627): when the source says explicitly that
+// it serves the mod through its API (domain.Mod.Distributable), the mod's
+// manual-only record is cleared, as an update check clears it. Unlike the
+// check, ModDetail gives no notice of it - the document simply no longer
+// says manual_only. Every reader of the source's metadata clears on its
+// word, and a detail view has no place for a one-time "available again".
 func (s *Service) ModDetail(ctx context.Context, game *domain.Game, profile, sourceID, modID string) (*ModDetail, error) {
 	mod, err := s.GetMod(ctx, sourceID, game.ID, modID)
 	liveSource := err == nil
@@ -128,6 +158,10 @@ func (s *Service) ModDetail(ctx context.Context, game *domain.Game, profile, sou
 		s.resolveAuthorNames(ctx, sourceID, mod)
 	}
 	detail := &ModDetail{Mod: mod}
+	// #627: a source that says it serves the mod clears lmm's record first.
+	if liveSource && explicitlyDistributable(mod) {
+		s.clearManualOnly(ctx, game.ID, sourceID, modID)
+	}
 	// #543: the source's own classification, or a refusal lmm recorded -
 	// installed or not, since a refused install is when the user looks.
 	mod.ManualOnly = mod.ManualOnly || s.manualOnlyRecorded(ctx, game.ID, sourceID, modID)
@@ -148,16 +182,18 @@ func (s *Service) ModDetail(ctx context.Context, game *domain.Game, profile, sou
 		return nil, fmt.Errorf("loading installed mod: %w", err)
 	}
 
-	s.stampDisplayVersion(mod, installed.External) // #458
+	s.stampDisplayVersion(mod, installed.SourceExternal()) // #458
 	info := &InstalledDetail{
-		DisplayVersion: installed.DisplayVersion,
-		Version:        installed.Version,
-		Profile:        profile,
-		UpdatePolicy:   installed.UpdatePolicy,
-		External:       installed.External,
-		ExternalPath:   installed.ExternalPath,
-		UpdatedAt:      installed.UpdatedAt,
-		SkippedVersion: installed.SkippedVersion,
+		DisplayVersion:   installed.DisplayVersion,
+		Version:          installed.Version,
+		Profile:          profile,
+		UpdatePolicy:     installed.UpdatePolicy,
+		External:         installed.External,
+		ExternalPath:     installed.ExternalPath,
+		ManagedElsewhere: installed.ManagedElsewhere,
+		ManagedBy:        installed.ManagedBy,
+		UpdatedAt:        installed.UpdatedAt,
+		SkippedVersion:   installed.SkippedVersion,
 	}
 	if game.DeployMode == domain.DeployCompile && s.ModHasPakMergeSource(game, installed) {
 		v := installed.ConvertPaks
@@ -167,14 +203,33 @@ func (s *Service) ModDetail(ctx context.Context, game *domain.Game, profile, sou
 	// "unlocked" rather than failing the call - same as doModShow, which
 	// ignores this error.
 	userCategory := ""
+	var inputs map[string]domain.TreeInputs // #644: the ref's file lists and patches
 	if prof, perr := config.LoadProfile(s.ConfigDir(), game.ID, profile); perr == nil {
 		if ref := prof.FindRef(sourceID, modID); ref != nil {
 			if ref.Locked {
 				info.Locked = true
 				info.LockedVersion = ref.Version
+				info.LockedByCollection = ref.FromCollection
 			}
 			userCategory = ref.Category
+			inputs = refTreeInputs(ref)
+			if !ref.Fomod.IsZero() {
+				choices := ref.Fomod
+				info.Fomod = &choices
+			}
+			info.FomodFiles = ref.FomodFiles.Clone()
+			if info.Fomod == nil && info.FomodFiles != nil {
+				info.Fomod = &domain.FomodChoices{Steps: []domain.FomodStepChoice{}}
+			}
 		}
+	}
+	info.FomodNotRun = s.IsLegacyFomodInstall(game, installed)
+	if info.Fomod == nil && (installerTree(installed, inputs) || info.FomodNotRun) {
+		// A FOMOD install whose profile lost its choices (an older lmm
+		// dropped the key on a rewrite), or one installed before lmm ran
+		// FOMOD installers (its cache entry is the raw installer archive),
+		// can still be reconfigured (#615).
+		info.Fomod = &domain.FomodChoices{Steps: []domain.FomodStepChoice{}}
 	}
 	info.EffectiveCategory, info.CategorySource = effectiveCategory(userCategory, installed.CategoryName)
 	detail.Installed = info

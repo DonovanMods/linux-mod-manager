@@ -14,6 +14,7 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/app"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/fomod"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -106,7 +107,7 @@ var (
 			LinkMethod: domain.LinkSymlink,
 			Adapter:    "bepinx",
 		},
-		AdapterError: `game "valheim": unknown adapter "bepinx" (registered: bepinex, d2r, generic-files, icarus)`,
+		AdapterError: `game "valheim": unknown adapter "bepinx" (registered: baldurs-gate-3, bepinex, bethesda, cyberpunk2077, d2r, generic-files, icarus, witcher3)`,
 	}
 
 	goldenGameDetailEntry = core.GameListEntry{
@@ -160,6 +161,42 @@ func TestJSONGoldens_GameRowsAreWhatProductionEmits(t *testing.T) {
 			require.Equal(t, want, got)
 		})
 	}
+}
+
+// sampleFomodQuestion is a question document with every shape a golden
+// should pin: a stale recording's unmatched choice and rule violation, an
+// unanswered group, option types and images.
+func sampleFomodQuestion() core.FomodQuestion {
+	return core.FomodQuestion{
+		SourceID: "nexusmods", ModID: "12604", Name: "Sample Mod",
+		ConfigSHA256: "9f2c4e1d0b8a7c6e5f4d3c2b1a0918273645546372819a0b1c2d3e4f5a6b7c8d",
+		ModuleName:   "Sample Installer", InstallerRoot: "Sample Mod/", Reason: core.FomodReasonStale,
+		Steps: []core.FomodQuestionStep{{Name: "Main Files", Groups: []core.FomodQuestionGroup{
+			{Name: "Texture Resolution", Type: "SelectExactlyOne", Answered: true, Options: []core.FomodQuestionOption{
+				{Name: "2K", Description: "Lighter on VRAM.", Image: "fomod/images/2k.png", Type: "Recommended", Selected: true},
+				{Name: "4K", Type: "Optional"},
+			}},
+			{Name: "Patches", Type: "SelectAny", Options: []core.FomodQuestionOption{{Name: "USSEP", Type: "CouldBeUsable"}}},
+		}}},
+		Choices: []fomod.StepChoice{{Name: "Main Files", Groups: []fomod.GroupChoice{
+			{Name: "Texture Resolution", Choices: []fomod.OptionChoice{{Name: "2K", Idx: 0}}},
+		}}},
+		Unanswered: []core.FomodGroupRef{{Step: "Main Files", Group: "Patches"}},
+		Unmatched:  []core.FomodUnmatchedChoice{{Step: "Main Files", Group: "Texture Resolution", Option: "8K", Reason: "no such option"}},
+		Violations: []core.FomodRuleViolation{{Step: "Main Files", Group: "Texture Resolution", Type: "SelectExactlyOne", Selected: 2}},
+	}
+}
+
+// sampleReplacedFiles is one mod's files replaced outside lmm (#683).
+func sampleReplacedFiles() []core.ReplacedFiles {
+	return []core.ReplacedFiles{{
+		SourceID: "curseforge", ModID: "26886", ModName: "TradeSkillMaster",
+		Paths: []core.ReplacedPath{
+			{Path: "Interface/AddOns/TradeSkillMaster/App/API.lua"},
+			{Path: "Interface/AddOns/TradeSkillMaster/TradeSkillMaster.toc"},
+		},
+		Note: "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as an addon's own updater), and will be kept; the game will not get v4.15.11 until they are restored (`lmm mod restore 26886 -s curseforge`)",
+	}}
 }
 
 func TestJSONGoldens(t *testing.T) {
@@ -392,6 +429,72 @@ func TestJSONGoldens(t *testing.T) {
 			"purge_kept_path",
 			core.PurgeKeptPath{Path: "Data/shared.esp", Reason: core.PurgeKeptRecorded, Profiles: []string{"default", "survival"}},
 		},
+		// #629: every document that reports a deployed file as an object
+		// carries root "install_path" for one deployed under the game root,
+		// beside its path relative to it; a mod_path file has no root field
+		// (every golden above is that shape, unchanged).
+		{
+			"purge_kept_path_game_root",
+			core.PurgeKeptPath{Path: "d3d11.dll", Root: domain.RootInstallPath, Reason: core.PurgeKeptUserFile, Note: "its content changed after lmm deployed it"},
+		},
+		{
+			"purge_stranded_path_game_root",
+			core.PurgeStrandedPath{Path: "skse64_loader.exe", Root: domain.RootInstallPath, ModPath: "/games/skyrim-se/OldData"},
+		},
+		{
+			"purge_unshipped_path_game_root",
+			core.PurgeUnshippedPath{Path: "enbseries/effect.fx", Root: domain.RootInstallPath, SourceID: "nexusmods", ModID: "42", Version: "2.0", Profile: "default"},
+		},
+		{
+			"profile_conflict_game_root",
+			core.ProfileConflict{
+				Path:            "d3d11.dll",
+				Root:            domain.RootInstallPath,
+				Owner:           core.ConflictModRef{Key: "nexusmods:42", Name: "Sample ENB"},
+				AlsoIn:          []core.ConflictModRef{{Key: "nexusmods:7", Name: "Other ENB"}},
+				LoadOrderWinner: core.ConflictModRef{Key: "nexusmods:42", Name: "Sample ENB"},
+			},
+		},
+		{
+			"conflict_game_root",
+			core.Conflict{RelativePath: "d3d11.dll", Root: domain.RootInstallPath, CurrentSourceID: "nexusmods", CurrentModID: "42"},
+		},
+		{
+			"verify_finding_game_root",
+			core.VerifyFinding{ModID: "42", ModName: "Sample ENB", FileID: "enbseries/effect.fx", Root: domain.RootInstallPath,
+				Status: core.VerifyStatusDeployedModified, Note: "<game root>/enbseries/effect.fx: its content changed after lmm deployed it, so lmm leaves it as yours"},
+		},
+		{
+			"mod_file_entry_game_root",
+			core.ModFileEntry{Path: "skse64_loader.exe", Root: domain.RootInstallPath, Size: 4096, Deployed: true},
+		},
+		{
+			"converged_file_game_root",
+			core.ConvergedFile{Path: "d3d11.dll", Root: domain.RootInstallPath, Reason: "no longer provided by nexusmods/42", SourceID: "nexusmods", ModID: "42"},
+		},
+		{
+			"snapshot_file_game_root",
+			core.SnapshotFile{RelativePath: "d3d11.dll", Root: core.OriginalRootInstallPath, SourceID: "nexusmods", ModID: "42", SHA256: "ab", Size: 2},
+		},
+		// #636: a file deployed into the game's Wine/Proton prefix carries
+		// root "prefix", its path relative to the prefix's user directory.
+		{
+			"verify_finding_prefix",
+			core.VerifyFinding{ModID: "42", ModName: "Camera Mod", FileID: "AppData/Local/Larian Studios/Baldur's Gate 3/Mods/Camera.pak", Root: domain.RootPrefix,
+				Status: core.VerifyStatusDeployedModified, Note: "<prefix>/AppData/Local/Larian Studios/Baldur's Gate 3/Mods/Camera.pak: its content changed after lmm deployed it, so lmm leaves it as yours"},
+		},
+		{
+			"mod_file_entry_prefix",
+			core.ModFileEntry{Path: "AppData/Local/Larian Studios/Baldur's Gate 3/Mods/Camera.pak", Root: domain.RootPrefix, Size: 4096, Deployed: true},
+		},
+		{
+			"purge_kept_path_prefix",
+			core.PurgeKeptPath{Path: "AppData/Local/Larian Studios/Baldur's Gate 3/Mods/Camera.pak", Root: domain.RootPrefix, Reason: core.PurgeKeptUserFile, Note: "its content changed after lmm deployed it"},
+		},
+		{
+			"snapshot_file_prefix",
+			core.SnapshotFile{RelativePath: "AppData/Local/Larian Studios/Baldur's Gate 3/Mods/Camera.pak", Root: core.OriginalRootPrefix, SourceID: "nexusmods", ModID: "42", SHA256: "ab", Size: 2},
+		},
 		{
 			// #445 review F1, F3, F7: the other reasons a path is kept.
 			"purge_kept_paths_by_reason",
@@ -435,6 +538,31 @@ func TestJSONGoldens(t *testing.T) {
 			// #462: a profile import that records and deploys nothing.
 			"profile_import_result_recorded_only",
 			core.ProfileImportResult{ProfileName: "alt", RecordedOnly: true, ActiveProfile: "default", Recorded: 2},
+		},
+		{
+			// #666: a recorded-only import that then switched to its
+			// profile, leaving one mod it could not install.
+			"profile_import_result_switched",
+			core.ProfileImportResult{ProfileName: "alt", RecordedOnly: true, ActiveProfile: "default", Recorded: 2,
+				Switch: &core.ImportSwitch{From: "default", To: "alt", Switched: true,
+					Error: `profile "alt" is now active, but 1 mod(s) failed: src:gone (no source)`,
+					Result: &core.SwitchResult{Disabled: 1, Enabled: 2,
+						Failed: []core.InstalledRef{{SourceID: "src", ModID: "gone", Name: "Gone", Reason: "no source"}}}}},
+		},
+		{
+			// #666: the switch an import ran - here an unfinished
+			// collection's, which leaves its to-dos with the warning, and one
+			// whose plan failed (no result).
+			"import_switch",
+			core.ImportSwitch{From: "default", To: "three-mods", Switched: true,
+				Unresolved: &core.CollectionIncomplete{Warning: "collection incomplete: 1 item(s) unresolved (FSMP); the game may not behave as the curator intended - finish it with `lmm profile finish`",
+					Items: []core.CollectionTodoItem{{SourceID: "nexusmods", ModID: "4044", Name: "FSMP", Reason: domain.TodoDownloadFailed,
+						Action: core.TodoActionRetry, Remedy: "retry it with Finish collection"}}},
+				Result: &core.SwitchResult{Disabled: 3, Enabled: 1, Installed: 0}},
+		},
+		{
+			"import_switch_failed",
+			core.ImportSwitch{To: "three-mods", Error: "resolving the active profile for skyrim: a profile file cannot be read"},
 		},
 		{
 			// #465: a repair that kept the game's profiles.
@@ -635,6 +763,169 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #631: the override changes a switch or an apply makes - a
+			// game file (root install_path) and a mod's own file (#630,
+			// root absent for the mod_path, the mod named).
+			"override_change",
+			core.OverrideChange{Path: "Data/k.ini", Action: core.OverrideUpdate, SourceID: "nexusmods", ModID: "7"},
+		},
+		{
+			// #638: one shared path a plan's removal hands to the next mod
+			// in load order - a game-root file, so root is present.
+			"hand_off",
+			sampleHandOffs()[1],
+		},
+		{
+			"hand_off_mod",
+			sampleHandOffs()[0].To,
+		},
+		{
+			"uninstall_plan_handoffs",
+			core.UninstallPlan{
+				Mod:      domain.InstalledMod{Mod: jsonGoldenMod, ProfileName: "default", UpdatePolicy: domain.UpdateNotify, InstalledAt: fixedTime, LinkMethod: domain.LinkSymlink, Enabled: true},
+				Files:    []string{"Data/shared.esp", "<game root>/d3d11.dll"},
+				Hooks:    []string{},
+				Handoffs: sampleHandOffs(),
+			},
+		},
+		{
+			"profile_apply_plan_handoffs",
+			core.ProfileApplyPlan{GameID: "skyrim-se", Profile: "default", Handoffs: sampleHandOffs()},
+		},
+		{
+			"switch_plan_handoffs",
+			core.SwitchPlan{GameID: "skyrim-se", From: "default", To: "hardcore", Handoffs: sampleHandOffs()},
+		},
+		{
+			// #662: the plans that replay stored file ids name each heal and
+			// each collection mod installing the curator's mixed files.
+			"profile_apply_plan_heals",
+			core.ProfileApplyPlan{GameID: "skyrim-se", Profile: "default", Heals: sampleHeals(), CuratorMixed: sampleCuratorMixed()},
+		},
+		{
+			"switch_plan_heals",
+			core.SwitchPlan{GameID: "skyrim-se", From: "default", To: "hardcore", Heals: sampleHeals()},
+		},
+		// #683: files replaced outside lmm, grouped per mod.
+		{"replaced_path", core.ReplacedPath{Path: "Interface/AddOns/TradeSkillMaster/App/API.lua"}},
+		{"replaced_files", sampleReplacedFiles()[0]},
+		{
+			"verify_finding_replaced",
+			core.VerifyFinding{
+				ModID: "26886", ModName: "TradeSkillMaster", SourceID: "curseforge",
+				Status:        core.VerifyStatusDeployedModified,
+				Note:          "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as an addon's own updater), so lmm leaves them in place: Interface/AddOns/TradeSkillMaster/App/API.lua, Interface/AddOns/TradeSkillMaster/TradeSkillMaster.toc",
+				FixableReason: "--fix never writes over files lmm did not put there - `lmm mod restore 26886 -s curseforge` puts lmm's back, after asking",
+				Paths:         sampleReplacedFiles()[0].Paths,
+				Restorable:    true,
+			},
+		},
+		{"deploy_plan_replaced", core.DeployPlan{Profile: "default", Mods: []core.DeployPlanMod{}, Purge: []string{}, Hooks: []string{}, ReplacedFiles: sampleReplacedFiles()}},
+		{"deploy_result_replaced", core.DeployResult{Deployed: 1, Warnings: []string{sampleReplacedFiles()[0].Note}, ReplacedFiles: sampleReplacedFiles()}},
+		{"update_plan_replaced", core.UpdatePlan{Mod: domain.InstalledMod{Mod: domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", Version: "4.15.9"}}, ReplacedFiles: sampleReplacedFiles()}},
+		{"update_apply_result_replaced", core.UpdateApplyResult{Mod: domain.ModReference{SourceID: "curseforge", ModID: "26886", Version: "4.15.11"}, Name: "TradeSkillMaster", FromVersion: "4.15.9", ToVersion: "4.15.11", Status: core.UpdateUpdated, ReplacedFiles: sampleReplacedFiles()}},
+		{"update_batch_plan_replaced", core.UpdateBatchPlan{GameID: "wow", Profile: "default", Updates: []domain.Update{}, ReplacedFiles: sampleReplacedFiles()}},
+		{"switch_plan_replaced", core.SwitchPlan{GameID: "wow", From: "default", To: "raid", ReplacedFiles: sampleReplacedFiles()}},
+		{"switch_result_replaced", core.SwitchResult{Enabled: 1, ReplacedFiles: sampleReplacedFiles()}},
+		{"profile_apply_plan_replaced", core.ProfileApplyPlan{GameID: "wow", Profile: "default", ReplacedFiles: sampleReplacedFiles()}},
+		{"profile_apply_result_replaced", core.ProfileApplyResult{Enabled: 1, ReplacedFiles: sampleReplacedFiles()}},
+		{
+			"uninstall_plan_kept",
+			core.UninstallPlan{
+				Mod:   domain.InstalledMod{Mod: domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", Version: "4.15.9"}},
+				Files: []string{"Interface/AddOns/TradeSkillMaster/Core.lua"},
+				Hooks: []string{},
+				Kept: []core.PurgeKeptPath{{
+					Path: "Interface/AddOns/TradeSkillMaster/App/API.lua", Reason: core.PurgeKeptUserFile,
+					Note: "lmm's link was replaced outside lmm (by you or another program, such as an addon's own updater)",
+				}},
+			},
+		},
+		{"restore_skipped_path", core.RestoreSkippedPath{ReplacedPath: core.ReplacedPath{Path: "Interface/AddOns/TradeSkillMaster/Locale"}, Reason: "a directory is there now; lmm never removes a directory - move it aside, then restore again"}},
+		{
+			"restore_replaced_plan",
+			core.RestoreReplacedPlan{
+				Profile: "default",
+				Mod:     domain.InstalledMod{Mod: domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", Version: "4.15.11"}, Enabled: true, Deployed: true},
+				Restore: sampleReplacedFiles()[0].Paths,
+				Skipped: []core.RestoreSkippedPath{{ReplacedPath: core.ReplacedPath{Path: "Interface/AddOns/TradeSkillMaster/Locale"}, Reason: "a directory is there now; lmm never removes a directory - move it aside, then restore again"}},
+				Note:    "Restore overwrites 2 files of TradeSkillMaster that were replaced outside lmm (by you or another program, such as an addon's own updater) with the mod's own v4.15.11. What is there now is lost.",
+			},
+		},
+		{
+			"restore_replaced_result",
+			core.RestoreReplacedResult{
+				Mod:      domain.ModReference{SourceID: "curseforge", ModID: "26886", Version: "4.15.11"},
+				Name:     "TradeSkillMaster",
+				Restored: sampleReplacedFiles()[0].Paths,
+			},
+		},
+		{
+			"import_plan_heals",
+			core.ImportPlan{
+				Installed:       []domain.ModReference{},
+				AlreadyCached:   []domain.ModReference{},
+				NeedsRedownload: []domain.ModReference{},
+				Missing:         []domain.ModReference{{SourceID: "nexusmods", ModID: "42", Version: "2.0", FileIDs: []string{"11", "21", "31"}}},
+				Heals:           sampleHeals(),
+				HealsUnchecked:  3,
+			},
+		},
+		{
+			"rollback_plan_handoffs",
+			core.RollbackPlan{
+				Mod:         domain.InstalledMod{Mod: jsonGoldenMod, ProfileName: "default", InstalledAt: fixedTime, UpdatePolicy: domain.UpdateNotify},
+				FromVersion: "1.2.3", ToVersion: "1.2.2",
+				Handoffs: sampleHandOffs(),
+			},
+		},
+		{
+			"update_from_archive_plan_handoffs",
+			core.UpdateFromArchivePlan{
+				Archive: "/downloads/Sample-Mod-1.2.4.zip", ArchiveName: "Sample-Mod-1.2.4.zip",
+				Mod:         domain.InstalledMod{Mod: jsonGoldenMod, ProfileName: "default", InstalledAt: fixedTime, UpdatePolicy: domain.UpdateNotify},
+				FromVersion: "1.2.3", ToVersion: "1.2.4", FileIDs: []string{}, Match: core.ArchiveMatchNone,
+				Files: []string{"Data/Sample.esp"}, Hooks: []string{}, Warnings: []string{},
+				Handoffs: sampleHandOffs(),
+			},
+		},
+		{
+			"copy_mod_entry_handoffs",
+			core.CopyModEntry{SourceID: "nexusmods", ModID: "42", Name: "Sample Mod", Version: "1.2.3",
+				AlreadyListed: true, ExistingVersion: "1.2.2", Handoffs: sampleHandOffs()},
+		},
+		{
+			// #631 (owner ruling): a deploy's override pass previews the
+			// game files it changes.
+			"deploy_plan_overrides",
+			core.DeployPlan{
+				Profile: "default",
+				Mods:    []core.DeployPlanMod{{Ref: domain.ModReference{SourceID: "nexusmods", ModID: "7", Version: "1.0"}, Name: "Realistic Needs"}},
+				Overrides: []core.OverrideChange{
+					{Path: "SkyrimPrefs.ini", Root: domain.RootInstallPath, Action: core.OverrideRestore},
+				},
+			},
+		},
+		{
+			"switch_plan_overrides",
+			core.SwitchPlan{
+				GameID: "skyrim-se", From: "default", To: "hardcore",
+				Overrides: []core.OverrideChange{
+					{Path: "Data/k.ini", Action: core.OverridePlace, SourceID: "nexusmods", ModID: "7"},
+					{Path: "SkyrimPrefs.ini", Root: domain.RootInstallPath, Action: core.OverrideRestore},
+				},
+			},
+		},
+		{
+			"profile_apply_plan_overrides",
+			core.ProfileApplyPlan{
+				GameID: "skyrim-se", Profile: "hardcore",
+				Overrides: []core.OverrideChange{
+					{Path: "Skyrim.ini", Root: domain.RootInstallPath, Action: core.OverrideUpdate},
+				},
+			},
+		},
+		{
 			// The failure shape of a ToInstall entry: no Mod, no Files, the
 			// resolution error as text (#290).
 			"profile_apply_install",
@@ -648,6 +939,37 @@ func TestJSONGoldens(t *testing.T) {
 					UpdatePolicy: domain.UpdateNotify,
 				},
 				Error: "failed to fetch mod: rate limited",
+			},
+		},
+		{
+			// #639: a mod reinstalled at the version it has, because the
+			// profile pins another set of its files.
+			"profile_apply_install_files_changed",
+			core.ProfileApplyInstall{
+				Ref:     domain.ModReference{SourceID: "nexusmods", ModID: "8", Version: "1.0", FileIDs: []string{"21"}},
+				Version: "1.0",
+				Reason:  core.ReinstallFilesChanged,
+			},
+		},
+		{
+			// #639: the switch's reinstall reasons, keyed by mod.
+			"switch_plan_reinstall_reasons",
+			core.SwitchPlan{
+				GameID: "skyrim-se", From: "default", To: "hardcore",
+				ToInstall:        []domain.ModReference{{SourceID: "nexusmods", ModID: "8", Version: "1.0", FileIDs: []string{"21"}}},
+				ReinstallReasons: map[string]string{"nexusmods:8": core.ReinstallFilesChanged},
+			},
+		},
+		{
+			// #639: the import's reinstall reasons, keyed by mod.
+			"import_plan_reinstall_reasons",
+			core.ImportPlan{
+				Installed:        []domain.ModReference{},
+				AlreadyCached:    []domain.ModReference{},
+				NeedsRedownload:  []domain.ModReference{{SourceID: "nexusmods", ModID: "8", Version: "1.0", FileIDs: []string{"21"}}},
+				Missing:          []domain.ModReference{},
+				ReinstallReasons: map[string]string{"nexusmods:8": core.ReinstallFilesChanged},
+				Exists:           true,
 			},
 		},
 		{
@@ -675,6 +997,13 @@ func TestJSONGoldens(t *testing.T) {
 			// "cleared" must be visible on the wire, not absent.
 			"settings_result",
 			core.SettingsResult{DefaultGame: "skyrim-se"},
+		},
+		{
+			// #664: which of one mod's files an event is about - embedded in
+			// DownloadEvent and StepEvent (an update's download ticks and its
+			// extracting steps), flat on the event's own object.
+			"file_position",
+			core.FilePosition{FileIndex: 2, FileTotal: 3},
 		},
 		{
 			// #360: the read half of the local-index surface. Game is the
@@ -743,6 +1072,19 @@ func TestJSONGoldens(t *testing.T) {
 				ModURL: "https://www.curseforge.com/minecraft/mc-mods/jei", ManualDownload: true,
 				FileID: "5001", FileName: "jei-1.20.1-15.2.0.27.jar",
 				Err: errors.New("mod author has disabled third-party downloads"),
+			}).Details(),
+		},
+		{
+			// #601: a download the source refuses for the ACCOUNT (a free
+			// NexusMods key) offers the manual download's remedy
+			// (manual_download) and says why (account_restricted); the key
+			// is omitted from every other failure.
+			"download_error_account_restricted",
+			(&core.DownloadError{
+				SourceID: "nexusmods", ModID: "107", ModName: "Cyber Engine Tweaks",
+				ModURL: "https://www.nexusmods.com/cyberpunk2077/mods/107", ManualDownload: true, AccountRestricted: true,
+				FileID: "168615", FileName: "Cyber Engine Tweaks-107-1-35-0-1752669416.zip",
+				Err: errors.New("NexusMods serves downloads through its API to Premium accounts only, and this API key's account is not Premium: download the file from the mod's page instead"),
 			}).Details(),
 		},
 		{
@@ -901,6 +1243,9 @@ func TestJSONGoldens(t *testing.T) {
 					UpdatePolicy: domain.UpdateNotify,
 					InstalledAt:  fixedTime,
 				}},
+				// #685 review: an entry the cache-link walk's budget ran
+				// out on.
+				UncheckedForLinks:  []string{"sample-mod-1.2.3.zip"},
 				ExtractModeWarning: true,
 			},
 		},
@@ -963,10 +1308,19 @@ func TestJSONGoldens(t *testing.T) {
 							Mod: &jsonGoldenMod, MatchedSource: "local",
 						},
 						Error: "search failed: rate limited",
+						// #685: the mod the entry duplicates - here the
+						// one an earlier entry of the plan adopts.
+						DuplicateOf:      "Already Installed",
+						DuplicateOfEntry: "already-installed-1.0.zip",
 					},
 				},
 				Duplicates: []string{"already-installed-1.0.zip"},
 				SkipMatch:  false,
+				// #685: an entry a plan that names its entries leaves alone.
+				Unselected: []core.ScanResult{{
+					FilePath: "/games/skyrim/Data/left-alone-1.0.zip", FileName: "left-alone-1.0.zip",
+					Mod: &jsonGoldenMod, MatchedSource: "local",
+				}},
 			},
 		},
 		{
@@ -1066,6 +1420,8 @@ func TestJSONGoldens(t *testing.T) {
 				// WHICH entry failed and why. Named by file, the way the
 				// plain "✗ <file>: <reason>" line names it.
 				Failures: []core.ItemFailure{{Name: "GoneMod-1.0.zip", Reason: "copying to cache: no such file or directory"}},
+				// #685: the skipped entry and why.
+				SkippedEntries: []core.ItemFailure{{Name: "DupMod-2.0.zip", Reason: `duplicate of "DupMod"`}},
 			},
 		},
 		{
@@ -1189,6 +1545,24 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #659: a link or special file in a mod's cache entry - FileID
+			// is the path relative to the entry - and the row --fix's
+			// removal resolves it to.
+			"verify_finding_cache_link",
+			core.VerifyFinding{
+				ModID: "8939586", ModName: "Auctionator", FileID: "Interface/evil.lua", Status: core.VerifyStatusCacheLink,
+				Note:    "Interface/evil.lua in the cache entry is a symbolic link; lmm keeps none in a mod's cache, never deploys or follows one, and --fix removes it",
+				Fixable: true,
+			},
+		},
+		{
+			"verify_finding_fixed_cache_link",
+			core.VerifyFinding{
+				ModID: "8939586", ModName: "Auctionator", FileID: "Interface/evil.lua", Status: core.VerifyStatusFixedCacheLink,
+				Note: "removed Interface/evil.lua, a symbolic link, from the cache entry",
+			},
+		},
+		{
 			// #517: a row a --fix run repaired to "ok" says how, so the web
 			// UI can tell it from an untouched one. omitzero, so every
 			// other row carries no key at all.
@@ -1232,6 +1606,31 @@ func TestJSONGoldens(t *testing.T) {
 				}},
 				Mods: 2, External: 1, Unverified: 1, CheckedAt: fixedTime,
 			},
+		},
+		{
+			// #671: a collection profile's verify - the mods the
+			// collection locks are left to it, counted, and a mod whose
+			// source still throttled lmm says so and when to come back.
+			"verify_result_collection_locked",
+			core.VerifyResult{
+				Findings: []core.VerifyFinding{{
+					ModID: "107", ModName: "Cyber Engine Tweaks", Status: "skipped",
+					Note:          "could not check version: getting mod files: NexusMods rate limit: try again in 30s (still limited after 3 attempts)",
+					FixableReason: "NexusMods rate limit: try again in 30s",
+				}},
+				Warnings: 1, Checked: 353, HasFiles: true, Mods: 354, CollectionLocked: 352, CheckedAt: fixedTime,
+			},
+		},
+		{
+			// #672: a verify whose version pass did not ask again about the
+			// mods it had already confirmed and that had not changed.
+			"verify_result_version_unchanged",
+			core.VerifyResult{Checked: 120, HasFiles: true, Mods: 60, VersionUnchanged: 58, CheckedAt: fixedTime},
+		},
+		{
+			// #672: --refresh asks every mod's source again.
+			"verify_options_refresh",
+			core.VerifyOptions{Tier: core.VerifyFull, Force: true, Refresh: true},
 		},
 		{
 			"converged_file",
@@ -1302,6 +1701,24 @@ func TestJSONGoldens(t *testing.T) {
 				DescriptionText: "Adds bigger backpacks.",
 				Changelog:       "Fixed a crash on load.",
 				Notes:           []string{"changelog unavailable: upstream timeout"},
+			},
+		},
+		{
+			// #615: a FOMOD install's recorded choices, which the full mod
+			// page's "Reconfigure installer…" keys on.
+			"installed_detail_fomod",
+			core.InstalledDetail{
+				Version: "1.2.3", Profile: "default", UpdatePolicy: domain.UpdateNotify,
+				Fomod: &domain.FomodChoices{ConfigSHA256: "ab12", Steps: []fomod.StepChoice{{Name: "Main Files",
+					Groups: []fomod.GroupChoice{{Name: "Texture Resolution", Choices: []fomod.OptionChoice{{Name: "2K", Idx: 0}}}}}}},
+			},
+		},
+		{
+			// #667: a lock the profile's collection holds.
+			"installed_detail_locked_by_collection",
+			core.InstalledDetail{
+				Version: "1.2.3", Profile: "default", UpdatePolicy: domain.UpdateNotify,
+				Locked: true, LockedVersion: "1.2.3", LockedByCollection: true,
 			},
 		},
 		{
@@ -1379,6 +1796,23 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #667: a lock the profile's collection holds.
+			"mod_listing_locked_by_collection",
+			core.ModListing{
+				InstalledMod: domain.InstalledMod{
+					Mod:          domain.Mod{ID: "42", SourceID: "nexusmods", Name: "Sample Mod", Version: "1.2.3", GameID: "skyrim-se"},
+					ProfileName:  "default",
+					UpdatePolicy: domain.UpdateNotify,
+					InstalledAt:  fixedTime,
+					LinkMethod:   domain.LinkSymlink,
+					Enabled:      true,
+				},
+				Locked:             true,
+				LockedVersion:      "1.2.3",
+				LockedByCollection: true,
+			},
+		},
+		{
 			// #592: GroupModListByCategory's group; Name is "" for the
 			// uncategorised group.
 			"mod_category_group",
@@ -1390,6 +1824,11 @@ func TestJSONGoldens(t *testing.T) {
 				EffectiveCategory: "Armour",
 				CategorySource:    core.CategorySourceSource,
 			}}},
+		},
+		{
+			// #614: a FOMOD mod installed before lmm ran installers.
+			"installed_detail_fomod_not_run",
+			core.InstalledDetail{Version: "1.2.3", Profile: "default", UpdatePolicy: domain.UpdateNotify, FomodNotRun: true},
 		},
 		{
 			// #592: the category on the installed block of `lmm mod show`.
@@ -1469,6 +1908,11 @@ func TestJSONGoldens(t *testing.T) {
 			core.ProfileSummary{Name: "default", ModCount: 3, IsDefault: true},
 		},
 		{
+			// #613: a collection profile names where it updates from.
+			"profile_summary_collection_origin",
+			core.ProfileSummary{Name: "coll", ModCount: 2, CollectionOrigin: core.CollectionFromURL},
+		},
+		{
 			// `lmm game show-default --json`'s document (#309): the fully
 			// populated shape - a game with no default set is the
 			// zero-value core.DefaultGame{}, already covered by every
@@ -1530,6 +1974,62 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #606: GameStatus offering the adapter lmm's game catalog sets
+			// the game up with, and what taking it means for the mods
+			// already installed - the game page's note and confirmation.
+			"game_status_suggested_adapter",
+			core.GameStatus{
+				Game:                jsonGoldenGame,
+				LinkMethod:          domain.LinkSymlink,
+				EffectiveLinkMethod: domain.LinkSymlink,
+				LinkMethodSource:    "global",
+				ResolvedCachePath:   "/home/user/.local/share/lmm",
+				Profiles:            []core.ProfileSummary{{Name: "default", ModCount: 2, IsDefault: true}},
+				ActiveProfile:       "default",
+				InstalledModCount:   2,
+				EnabledModCount:     2,
+				SuggestedAdapter:    "bethesda",
+				SuggestedAdapterWarning: "2 mod(s) already installed for this game keep the layout they were installed with; " +
+					"only mods installed or updated after the switch get the bethesda adapter's layout. " +
+					"To lay an installed mod out again, uninstall it (from every profile that has it) and install it again",
+			},
+		},
+		{
+			// #641: the drift summary, every reason set.
+			"profile_drift",
+			core.ProfileDrift{
+				Profile: "default", NotInstalled: 1, Version: 2, ModType: 1, Files: 1,
+				Fomod: 1, NotEnabled: 1, Unlisted: 3, SwitchedOff: 2, Overrides: 1,
+				// #686: the directional counts' mods, by name.
+				NotInstalledNames: []string{"ExploreForever"},
+				UnlistedNames:     []string{"Extra One", "Extra Two", "Extra Three"},
+				VersionNames:      []string{"Old Version", "Older Version"},
+			},
+		},
+		{
+			// #641: GameStatus for an active profile an apply would change -
+			// what the web UI's Profile card offers Apply on.
+			"game_status_drift",
+			core.GameStatus{
+				Game:                jsonGoldenGame,
+				LinkMethod:          domain.LinkSymlink,
+				EffectiveLinkMethod: domain.LinkSymlink,
+				LinkMethodSource:    "global",
+				ResolvedCachePath:   "/home/user/.local/share/lmm",
+				Profiles:            []core.ProfileSummary{{Name: "default", ModCount: 3, IsDefault: true}},
+				ActiveProfile:       "default",
+				InstalledModCount:   2,
+				EnabledModCount:     2,
+				ProfileDrift:        &core.ProfileDrift{Profile: "default", NotInstalled: 1, Version: 2, Overrides: 1, NotInstalledNames: []string{"ExploreForever"}, VersionNames: []string{"Old Version", "Older Version"}},
+			},
+		},
+		{
+			// #606: one entry of lmm's game catalog - GET /api/v1/games/known's
+			// row, the game editor's choices for `catalog:`.
+			"known_game",
+			core.KnownGame{Slug: "skyrim-se", Name: "Skyrim Special Edition", SteamAppID: "489830", Adapter: "bethesda"},
+		},
+		{
 			"search_hit",
 			core.SearchHit{Mod: jsonGoldenMod, Installed: true},
 		},
@@ -1566,6 +2066,35 @@ func TestJSONGoldens(t *testing.T) {
 				// #383 (F1): omitempty, so the key only appears when a
 				// searchable source really was skipped for want of a key.
 				SkippedUnauthenticated: []string{"steamworkshop"},
+			},
+		},
+		{
+			// #651: one collection a search found; its url is the
+			// reference `lmm profile import --nexus-collection` takes.
+			"collection_hit",
+			core.CollectionHit{SourceID: "nexusmods", ID: "tckf0m", Name: "Stardew Valley VERY Expanded", Author: "curator",
+				Summary: "A curated list.", URL: "https://www.nexusmods.com/games/stardewvalley/collections/tckf0m",
+				Endorsements: 4893, Downloads: 767891, Revision: 114, ModCount: 105, SizeBytes: 464703554,
+				UpdatedAt: fixedTime},
+		},
+		{
+			// #651: one page of a collection search. Author, summary and
+			// updated_at are omitted when the source states none (the
+			// second hit), and adult is always present.
+			"collection_search_report",
+			core.CollectionSearchReport{
+				GameID: "stardew", SourceID: "nexusmods", Query: "expanded",
+				Collections: []core.CollectionHit{
+					{SourceID: "nexusmods", ID: "tckf0m", Name: "Stardew Valley VERY Expanded", Author: "curator",
+						Summary: "A curated list.", URL: "https://www.nexusmods.com/games/stardewvalley/collections/tckf0m",
+						Endorsements: 4893, Downloads: 767891, Revision: 114, ModCount: 105, SizeBytes: 464703554,
+						UpdatedAt: fixedTime},
+					{SourceID: "nexusmods", ID: "9cnwku", Name: "Expanded Xtardew Valley",
+						URL: "https://www.nexusmods.com/games/stardewvalley/collections/9cnwku", Revision: 4, ModCount: 38,
+						SizeBytes: 288269282, Adult: true},
+				},
+				TotalResults: 155, Sort: domain.SortPopular, SortsAvailable: domain.SearchSorts(),
+				Page: 0, PageSize: 2, HasMore: true,
 			},
 		},
 		{
@@ -1625,6 +2154,41 @@ func TestJSONGoldens(t *testing.T) {
 			core.ConflictReport{GameID: "skyrim-se", Profile: "default", Conflicts: nil},
 		},
 		{
+			// #668: a known (intended) conflict - its winner is marked over
+			// every other provider.
+			"profile_conflict_known",
+			core.ProfileConflict{
+				Path:            "archive/pc/mod/basegame.archive",
+				Owner:           core.ConflictModRef{Key: "nexusmods:7", Name: "Other Mod"},
+				AlsoIn:          []core.ConflictModRef{{Key: "nexusmods:42", Name: "Sample Mod"}},
+				LoadOrderWinner: core.ConflictModRef{Key: "nexusmods:7", Name: "Other Mod"},
+				Known:           true,
+			},
+		},
+		{
+			"conflict_pair",
+			core.ConflictPair{Winner: "nexusmods:7", Loser: "42"},
+		},
+		{
+			// #668: a mark that replaced the pair's old direction.
+			"known_conflicts_result",
+			core.KnownConflictsResult{
+				GameID: "cyberpunk2077", Profile: "default",
+				Added:   domain.KnownConflicts{{Winner: "nexusmods:7", Loser: "nexusmods:42", Origin: domain.KnownConflictUser}},
+				Removed: domain.KnownConflicts{{Winner: "nexusmods:42", Loser: "nexusmods:7", Origin: domain.KnownConflictCollection}},
+				KnownConflicts: domain.KnownConflicts{
+					{Winner: "nexusmods:9", Loser: "nexusmods:7", Origin: domain.KnownConflictCollection},
+					{Winner: "nexusmods:7", Loser: "nexusmods:42", Origin: domain.KnownConflictUser},
+				},
+			},
+		},
+		{
+			// #668: an unmark that found nothing to remove - every list is [].
+			"known_conflicts_result_empty",
+			core.KnownConflictsResult{GameID: "cyberpunk2077", Profile: "default",
+				Added: domain.KnownConflicts{}, Removed: domain.KnownConflicts{}, KnownConflicts: domain.KnownConflicts{}},
+		},
+		{
 			"download_result",
 			core.DownloadResult{Path: "/cache/g/src-1/1.0/file.zip", Size: 1234, Checksum: "md5", SHA256: "abc"},
 		},
@@ -1640,6 +2204,8 @@ func TestJSONGoldens(t *testing.T) {
 			core.ScanResult{
 				FilePath: "/home/user/Downloads/sample-mod-1.2.3.zip", FileName: "sample-mod-1.2.3.zip",
 				Mod: &jsonGoldenMod, MatchedSource: "nexusmods", AlreadyTracked: true,
+				// #685: the installed mod a tracked entry belongs to.
+				TrackedBy: "Sample Mod",
 				ResolvedFile: &domain.DownloadableFile{
 					ID: "file-1", Name: "Main File", FileName: "sample-mod-1.2.3.zip", Version: "1.2.3",
 					Size: 104857600, IsPrimary: true,
@@ -1657,6 +2223,18 @@ func TestJSONGoldens(t *testing.T) {
 				Profile: "default",
 				Updates: nil,
 				Skipped: core.UpdateSkips{Pinned: 2, Local: 1},
+			},
+		},
+		{
+			// #672: a check that answered most mods from their record,
+			// because their source said they had not changed.
+			"update_check_report_unchanged",
+			core.UpdateCheckReport{
+				GameID:    "skyrim-se",
+				Profile:   "default",
+				Updates:   nil,
+				Skipped:   core.UpdateSkips{Pinned: 2},
+				Unchanged: 340,
 			},
 		},
 		{
@@ -1727,6 +2305,87 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #667: the collection-locked mods are counted, not listed.
+			"update_check_report_collection_locked",
+			core.UpdateCheckReport{
+				GameID:  "cyberpunk2077",
+				Profile: "Welcome to Night City",
+				Updates: []domain.Update{},
+				Skipped: core.UpdateSkips{Locked: 352, Collection: "Welcome to Night City", CollectionSync: true},
+			},
+		},
+		{
+			// #673: the collection checked as the update unit, with a newer
+			// revision out.
+			"update_check_report_collection_revision",
+			core.UpdateCheckReport{
+				GameID:  "cyberpunk2077",
+				Profile: "Welcome to Night City",
+				Updates: []domain.Update{},
+				Skipped: core.UpdateSkips{Locked: 352, Collection: "Welcome to Night City", CollectionSync: true},
+				CollectionRevision: &core.CollectionRevisionStatus{
+					Name: "Welcome to Night City", Origin: core.CollectionOriginSource, SourceID: "nexusmods",
+					Installed: 30, Latest: 31, Available: true, Checked: true, Sync: true,
+				},
+			},
+		},
+		{
+			"collection_revision_status",
+			core.CollectionRevisionStatus{
+				Name: "Welcome to Night City", Origin: core.CollectionOriginSource, SourceID: "nexusmods",
+				Installed: 31, Latest: 31, Checked: true, Sync: true,
+			},
+		},
+		{
+			// #673: an .lmmc address is not asked; the sync plan fetches it.
+			"collection_revision_status_unchecked",
+			core.CollectionRevisionStatus{
+				Name: "Shared Setup", Origin: core.CollectionOriginURL, Installed: 2,
+				Reason: core.CollectionUncheckedURL, Sync: true,
+			},
+		},
+		{
+			// #674: an .lmmc address, checked by a conditional GET.
+			"collection_revision_status_url",
+			core.CollectionRevisionStatus{
+				Name: "Shared Setup", Origin: core.CollectionOriginURL, Installed: 1, Latest: 2,
+				Available: true, Checked: true, Sync: true,
+			},
+		},
+		{
+			// #674 review: the address's document carries no version.
+			"collection_revision_status_latest_unknown",
+			core.CollectionRevisionStatus{
+				Name: "Shared Setup", Origin: core.CollectionOriginURL, Installed: 1,
+				Checked: true, LatestUnknown: true, Sync: true,
+			},
+		},
+		{
+			// #673 review: the source is holding requests (#671).
+			"collection_revision_status_held",
+			core.CollectionRevisionStatus{
+				Name: "Welcome to Night City", Origin: core.CollectionOriginSource, SourceID: "nexusmods",
+				Installed: 30, Error: "not asking NexusMods again until 14:03:00: rate limited",
+				HeldUntil: fixedTime, HeldBy: "NexusMods", Sync: true,
+			},
+		},
+		{
+			// #673 review: no installed revision to compare against.
+			"collection_revision_status_installed_unknown",
+			core.CollectionRevisionStatus{
+				Name: "Welcome to Night City", Origin: core.CollectionOriginSource, SourceID: "nexusmods",
+				Latest: 31, InstalledUnknown: true, Checked: true, Sync: true,
+			},
+		},
+		{
+			// #673: the request failed; the mods' check did not.
+			"collection_revision_status_error",
+			core.CollectionRevisionStatus{
+				Name: "Welcome to Night City", Origin: core.CollectionOriginSource, SourceID: "nexusmods",
+				Installed: 30, Error: "checking NexusMods collection iszwwe: rate limited", Sync: true,
+			},
+		},
+		{
 			"catalog_mod_ref",
 			core.CatalogModRef{SourceID: "icarus", ModID: "dLs3nvmWj5uOPnXxezGe", Name: "Bear Mount"},
 		},
@@ -1774,6 +2433,46 @@ func TestJSONGoldens(t *testing.T) {
 			core.UpdateSkips{Pinned: 3, Local: 2},
 		},
 		{
+			// #667: the mods a collection locks were not checked; the
+			// collection is named, and records an origin to sync from.
+			"update_skips_collection_locked",
+			core.UpdateSkips{Pinned: 1, Locked: 352, Collection: "Welcome to Night City", CollectionSync: true},
+		},
+		{
+			// #667: `lmm update --skip-all --json`, POST
+			// /api/v1/updates/skip-all (and unskip-all, the same shape).
+			"update_skip_all_result",
+			core.UpdateSkipAllResult{
+				GameID: "skyrim-se", Profile: "default",
+				Mods:    []core.SkippedUpdateRef{{SourceID: "nexusmods", ModID: "42", Name: "Sample Mod", Version: "1.3.0"}},
+				Applied: 1,
+			},
+		},
+		{
+			// #667 review: the web UI's rows, one of which no longer applied.
+			"update_skip_all_result_not_applied",
+			core.UpdateSkipAllResult{
+				GameID: "skyrim-se", Profile: "default",
+				Mods:       []core.SkippedUpdateRef{{SourceID: "nexusmods", ModID: "42", Name: "Sample Mod", Version: "1.3.0"}},
+				Applied:    1,
+				NotApplied: 1,
+			},
+		},
+		{
+			// #667 review: one row of POST /api/v1/updates/skip-all's body.
+			"update_skip_item",
+			core.UpdateSkipItem{SourceID: "nexusmods", ModID: "42", NewVersion: "1.3.0"},
+		},
+		{
+			"skipped_update_ref",
+			core.SkippedUpdateRef{SourceID: "nexusmods", ModID: "42", Name: "Sample Mod", Version: "1.3.0"},
+		},
+		{
+			// #667: nothing to skip is an empty list, never null.
+			"update_skip_all_result_empty",
+			core.UpdateSkipAllResult{GameID: "skyrim-se", Profile: "default", Mods: []core.SkippedUpdateRef{}},
+		},
+		{
 			"hook_result",
 			core.HookResult{Stdout: "hook completed\n", Stderr: "warning: deprecated option used\n", ExitCode: 1},
 		},
@@ -1811,6 +2510,76 @@ func TestJSONGoldens(t *testing.T) {
 				Failures: []core.ItemFailure{
 					{SourceID: "nexusmods", ModID: "99", Name: "Sample Mod", Reason: "failed to fetch mod: upstream timeout"},
 				},
+			},
+		},
+		{
+			// #608: a profile imported from a source's collection names it.
+			"profile_summary_collection",
+			core.ProfileSummary{Name: "Essential Mods", ModCount: 2,
+				Collection: &domain.CollectionOrigin{SourceID: "nexusmods", Slug: "xk05aw", Revision: 325}},
+		},
+		{
+			// #608: a fill plan - one match, every pending and ignored kind.
+			"profile_fill_plan",
+			core.ProfileFillPlan{
+				Profile: "Essential Mods", GameID: "skyrim-se",
+				Collection: &domain.CollectionOrigin{SourceID: "nexusmods", Slug: "xk05aw", Revision: 325},
+				Matched: []core.FillMatch{{
+					SourceID: "nexusmods", ModID: "30379", Name: "SKSE64", Version: "2.2.6", ModType: "dinput",
+					Files:     []core.FillFile{{FileID: "400000", FileName: "SKSE64", Size: 612345, MD5: "0123456789abcdef0123456789abcdef", Archive: "skse64_2_02_06.7z"}},
+					Installer: true, AutoUpdate: true,
+				}},
+				Pending: []core.FillPending{
+					{SourceID: "nexusmods", ModID: "3863", Name: "SkyUI", Version: "5.2",
+						Files: []core.FillFile{{FileID: "1", Size: 2048, MD5: "fedcba9876543210fedcba9876543210"}}, Reason: core.FillNoArchive},
+					{SourceID: "nexusmods", ModID: "12604", Files: []core.FillFile{}, Reason: core.FillNoChecksum},
+				},
+				Ignored: []core.FillIgnored{
+					{Name: "SkyUI_5_2.7z", Size: 2048, Reason: core.FillIgnoredChecksumMismatch},
+				},
+				Scanned: 4, Hashed: 2, RecordedOnly: true, ActiveProfile: "default",
+				IgnoredCounts: []core.FillIgnoredCount{{Reason: core.FillIgnoredNoMatch, Count: 12}, {Reason: core.FillIgnoredSymlink, Count: 1}},
+				Notes:         []string{"The curator wants these on their newest file, but they are locked, so they stay on the installed file: SkyUI."},
+			},
+		},
+		{
+			// #608: the fill plan's parts on their own.
+			"fill_file",
+			core.FillFile{FileID: "1", FileName: "SkyUI", Size: 2048, MD5: "fedcba9876543210fedcba9876543210", Archive: "SkyUI_5_2.7z"},
+		},
+		{
+			"fill_match",
+			core.FillMatch{SourceID: "nexusmods", ModID: "3863", Name: "SkyUI", Version: "5.2",
+				Files: []core.FillFile{{FileID: "1", Size: 2048, MD5: "fedcba9876543210fedcba9876543210", Archive: "SkyUI_5_2.7z"}}},
+		},
+		{
+			"fill_pending",
+			core.FillPending{SourceID: "nexusmods", ModID: "3863", Name: "SkyUI", Version: "5.2",
+				Files:  []core.FillFile{{FileID: "1", Size: 2048, MD5: "fedcba9876543210fedcba9876543210"}, {FileID: "2", Size: 10, MD5: "00112233445566778899aabbccddeeff", Archive: "patch.7z"}},
+				Reason: core.FillPartial},
+		},
+		{
+			"fill_ignored_count",
+			core.FillIgnoredCount{Reason: core.FillIgnoredNoMatch, Count: 12},
+		},
+		{
+			"fill_ignored",
+			core.FillIgnored{Name: "SkyUI_5_2.7z", Size: 2048, Reason: core.FillIgnoredChecksumMismatch},
+		},
+		{
+			// #608: an empty fill plan's lists are [], never null.
+			"profile_fill_plan_empty",
+			core.ProfileFillPlan{Profile: "p", GameID: "g", Matched: []core.FillMatch{}, Pending: []core.FillPending{}, Ignored: []core.FillIgnored{}},
+		},
+		{
+			// #608: a fill's outcome.
+			"profile_fill_result",
+			core.ProfileFillResult{
+				Profile: "Essential Mods", Installed: 2, Failed: 1, Remaining: 3,
+				Warnings: []string{"could not set nexusmods:1 to update automatically: database is locked"},
+				Notes:    []string{"1 mod(s) the curator wants on their newest file were installed at the tested file and set to update automatically."},
+				Failures: []core.ItemFailure{{SourceID: "nexusmods", ModID: "99", Name: "Sample Mod",
+					Reason: "installing from sample.7z failed: sample.7z changed since the fill was planned"}},
 			},
 		},
 		{
@@ -1867,6 +2636,58 @@ func TestJSONGoldens(t *testing.T) {
 				Files:           []string{"SampleMod/SampleMod.esp"},
 				Hooks:           []string{"install.before_each"},
 				Warnings:        []string{"could not check curseforge for an update: request timed out"},
+			},
+		},
+		{
+			// #680: a name three listed files share, told apart by the
+			// archive's checksum - same_name, matched_by and match_note are
+			// present only then.
+			"update_from_archive_plan_same_name",
+			core.UpdateFromArchivePlan{
+				Archive:     "/downloads/TradeSkillMaster.zip",
+				ArchiveName: "TradeSkillMaster.zip",
+				Mod: domain.InstalledMod{
+					Mod:         domain.Mod{ID: "42", SourceID: "curseforge", Name: "TradeSkillMaster", Version: "4.15.6", GameID: "wow", UpdatedAt: fixedTime},
+					ProfileName: "default", InstalledAt: fixedTime, UpdatePolicy: domain.UpdateNotify,
+				},
+				FromVersion: "4.15.6", ToVersion: "4.15.9", FileIDs: []string{"5001"},
+				Match:       core.ArchiveMatchAdvertised,
+				MatchedFile: &core.ArchiveFileRef{ID: "5001", FileName: "TradeSkillMaster.zip", Version: "4.15.9"},
+				SameName: []core.ArchiveFileRef{
+					{ID: "5001", FileName: "TradeSkillMaster.zip", Version: "4.15.9"},
+					{ID: "5000", FileName: "TradeSkillMaster.zip", Version: "4.15.8"},
+					{ID: "4999", FileName: "TradeSkillMaster.zip", Version: "4.15.7"},
+				},
+				MatchedBy:  core.MatchedByChecksum,
+				MatchNote:  "3 of the source's files are named TradeSkillMaster.zip, and this archive's checksum identifies it as v4.15.9 (file 5001), the update the source advertised",
+				Advertised: &core.ArchiveFileRef{ID: "5001", FileName: "TradeSkillMaster.zip", Version: "4.15.9"},
+				Files:      []string{"TradeSkillMaster/TradeSkillMaster.lua"}, Hooks: []string{}, Warnings: []string{},
+			},
+		},
+		{
+			// #680: an install from a file whose name two listed files
+			// share and whose content cannot tell them apart - "ambiguous",
+			// no matched file, both still candidates.
+			"import_archive_plan_install_ambiguous",
+			core.ImportArchivePlan{
+				Archive:      "/downloads/TradeSkillMaster.zip",
+				Mod:          jsonGoldenMod,
+				LinkedSource: "curseforge",
+				Files:        []string{"TradeSkillMaster/TradeSkillMaster.lua"},
+				Conflicts:    []core.Conflict{},
+				Hooks:        []string{},
+				Match:        core.ArchiveMatchAmbiguous,
+				Expected:     &core.ArchiveFileRef{ID: "5001", FileName: "TradeSkillMaster.zip", Version: "4.15.9"},
+				SameName: []core.ArchiveFileRef{
+					{ID: "5001", FileName: "TradeSkillMaster.zip", Version: "4.15.9"},
+					{ID: "5000", FileName: "TradeSkillMaster.zip", Version: "4.15.8"},
+				},
+				Candidates: []core.ArchiveFileRef{
+					{ID: "5001", FileName: "TradeSkillMaster.zip", Version: "4.15.9"},
+					{ID: "5000", FileName: "TradeSkillMaster.zip", Version: "4.15.8"},
+				},
+				MatchNote: "2 of the source's files are named TradeSkillMaster.zip, and lmm could not tell which one this is from what the source declares about them - it may be v4.15.9 (file 5001), the file lmm would install; no file ID is recorded, so future update checks compare versions only",
+				Warnings:  []string{},
 			},
 		},
 		{
@@ -2029,6 +2850,555 @@ func TestJSONGoldens(t *testing.T) {
 					},
 					Tracked: 1, NotSubscribed: 1,
 				},
+			},
+		},
+		{
+			// #621: one item of an lmm collection import plan - with, and
+			// below without, the source this machine lacks.
+			"collection_import_item",
+			core.CollectionImportItem{
+				SourceID: "custom-src", ModID: "42", Name: "Much Better Ammo", Version: "1.8.0",
+				Unavailable: `lmm has no source "custom-src" here; add it, then re-import (a collection never carries a custom source's definition: ask its author for it)`,
+			},
+		},
+		{
+			// #615: an item whose collection records FOMOD installer
+			// choices, as the plan shows them.
+			"collection_import_item_installer_choices",
+			core.CollectionImportItem{
+				SourceID: "nexusmods", ModID: "12604", Name: "Sample Mod", Version: "1.0",
+				InstallerChoices: []string{"Main Files > Texture Resolution: 2K", "Main Files > Patches: none"},
+			},
+		},
+		{
+			"import_hook",
+			core.ImportHook{Hook: "install.after_all", Command: "/home/author/bin/after.sh"},
+		},
+		{
+			// #621's override gate: an override of an imported document
+			// that does not target a text config file.
+			"restricted_override",
+			core.RestrictedOverride{Path: "bin/x64/version.dll", Reason: "not a text config file (.cfg, .conf, .config, .cvars, .ini, .json, .lsx, .ltx, .properties, .ron, .toml, .txt, .xml, .yaml, .yml); imported only with --allow-any-overrides"},
+		},
+		{
+			// A version-0 import's plan with its hooks and a restricted
+			// override listed (#621 gates).
+			"import_plan_gated",
+			core.ImportPlan{
+				Profile:             &domain.Profile{Name: "shared", GameID: "g1"},
+				Installed:           []domain.ModReference{},
+				AlreadyCached:       []domain.ModReference{},
+				NeedsRedownload:     []domain.ModReference{},
+				Missing:             []domain.ModReference{},
+				Hooks:               []core.ImportHook{{Hook: "install.after_all", Command: "/home/author/bin/after.sh"}},
+				Overrides:           []string{"Config/Game.ini", "bin/x64/version.dll"},
+				RestrictedOverrides: []core.RestrictedOverride{{Path: "bin/x64/version.dll", Reason: "not a text config file (.cfg, .conf, .config, .cvars, .ini, .json, .lsx, .ltx, .properties, .ron, .toml, .txt, .xml, .yaml, .yml); imported only with --allow-any-overrides"}},
+			},
+		},
+		{
+			// And its result without --with-hooks or --allow-any-overrides.
+			"profile_import_result_gated",
+			core.ProfileImportResult{
+				ProfileName: "shared", Skipped: 1, HooksWithheld: 1,
+				OverridesSkipped: []core.RestrictedOverride{{Path: "bin/x64/version.dll", Reason: "not a text config file (.cfg, .conf, .config, .cvars, .ini, .json, .lsx, .ltx, .properties, .ron, .toml, .txt, .xml, .yaml, .yml); imported only with --allow-any-overrides"}},
+			},
+		},
+		{
+			// #623: a bundled item of a collection import plan, holding code
+			// the import holds back without --allow-any-overrides.
+			"collection_bundled_item",
+			core.CollectionBundledItem{
+				Item: "my-patch", ModID: "2f8c7a3e-0000-4000-8000-000000000001.my-patch", Name: "My Patch",
+				Version: "66a0a9f0ac25f0849c1e7b3d2f5a8e60", Files: 3, Bytes: 4096,
+				Restricted: []core.RestrictedOverride{{Path: "bin/helper.dll", Reason: "code the system runs (.dll)"}},
+			},
+		},
+		{
+			// #610: a plan item installing with an exact file list and
+			// patches, one of them to code (applied only with
+			// --allow-any-overrides).
+			"collection_import_item_file_list_patches",
+			core.CollectionImportItem{
+				SourceID: "nexusmods", ModID: "5662", Name: "Ridgeside Village", Version: "2.5.17", FileList: 2,
+				Patches: []core.CollectionItemPatch{
+					{FileID: "116329", Path: `Ridgeside Village\RidgesideVillage\RidgesideVillage.dll`, CRC32: "EA4AFECF", Restricted: "code the system runs (.dll)"},
+					{FileID: "116329", Path: `Ridgeside Village\RidgesideVillage\config.json`, CRC32: "A3A75AA6"},
+				},
+			},
+		},
+		{
+			// #610 review B1: a version-0 import plan's mods that install
+			// with a file list or patches, one patch re-aimed at a DLL.
+			"import_tree_inputs",
+			core.ImportTreeInputs{SourceID: "nexusmods", ModID: "21", FileList: 2,
+				Patches: []core.CollectionItemPatch{{FileID: "210", Path: `Mod\Helper.dll`, CRC32: "CABDDFC4", Restricted: "code the system runs (.dll)"}}},
+		},
+		{
+			"collection_item_patch",
+			core.CollectionItemPatch{FileID: "120872", Path: `[CP] Animated Furniture and Stuff\content.json`, CRC32: "CABDDFC4"},
+		},
+		{
+			// #610: a converted collection's items: one with an exact file
+			// list and patches, and one bundled in the recipe.
+			"converted_collection_items_c5",
+			[]core.ConvertedCollectionItem{
+				{ID: "42648:158600", Name: "Ginger Island Extra Locations - redux", Version: "1.5.1", ModID: "42648", FileID: "158600",
+					State: core.CollectionItemWillInstall, UpdatePolicy: "exact", FileList: 3, Patches: 2, MD5: "b11b944eda3c04514d45dccfa77408b6", SizeBytes: 18082584},
+				{ID: "item:0", Name: "Stardew Valley VERY Expanded Collection", Version: "2.0.0", State: core.CollectionItemBundled,
+					UpdatePolicy: "exact", Bundled: "Bundled - Stardew Valley VERY Expanded Collection (v2.0.0)"},
+			},
+		},
+		{
+			// #623: its row in the plan's item list.
+			"collection_import_item_bundled",
+			core.CollectionImportItem{
+				SourceID: domain.SourceCollection, ModID: "2f8c7a3e-0000-4000-8000-000000000001.my-patch",
+				Name: "My Patch", Version: "66a0a9f0ac25f0849c1e7b3d2f5a8e60", Bundled: true,
+			},
+		},
+		{
+			// #623: a result that held a bundled item back.
+			"profile_import_result_bundled_skipped",
+			core.ProfileImportResult{ProfileName: "coop", Installed: 1, BundledSkipped: []string{"my-tool"}},
+		},
+		{
+			// #623: a mod an export can bundle (GET /api/v1/profiles/{name}/
+			// bundle-candidates): one imported from a file, and one a
+			// collection already bundled.
+			"bundle_candidate",
+			core.BundleCandidate{SourceID: domain.SourceLocal, ModID: "6f1d…", Name: "My Tweaks"},
+		},
+		{
+			"bundle_candidate_always",
+			core.BundleCandidate{SourceID: domain.SourceCollection, ModID: "2f8c7a3e-0000-4000-8000-000000000001.my-patch", Name: "My Patch", Always: true},
+		},
+		{
+			"unsupported_collection_feature",
+			core.UnsupportedCollectionFeature{Feature: "fomod", Items: []string{"nexusmods:107"}},
+		},
+		{
+			// The gate's refusal, which is also its --json envelope details.
+			"collection_unsupported_error",
+			core.CollectionUnsupportedError{
+				Unsupported: []core.UnsupportedCollectionFeature{{Feature: "fomod"}},
+				Supported:   []string{"external"},
+			},
+		},
+		{
+			"collection_import",
+			collectionImportFixture(),
+		},
+		{
+			// #622: a collection fetched from an https address - its hooks
+			// never importable, the address shown redacted in its origin.
+			"collection_import_url",
+			func() *core.CollectionImport {
+				c := collectionImportFixture()
+				c.Input, c.HooksImportable = core.CollectionFromURL, false
+				c.Origin = &domain.CollectionOrigin{SourceID: "nexusmods", Slug: "iszwwe", Revision: 484, Author: "curator",
+					ImportURL: "https://example.invalid/shared/coop.lmmc?…"}
+				c.Warnings = nil
+				return c
+			}(),
+		},
+		{
+			// The JSON plan of a version-1 import (#621) - the document
+			// POST /api/v1/plans/profile_import answers: the ordinary
+			// buckets with the collection beside them.
+			"import_plan_collection",
+			core.ImportPlan{
+				Profile: &domain.Profile{
+					Name: "coop", GameID: "cyber",
+					Mods: []domain.ModReference{{SourceID: "nexusmods", ModID: "1", Version: "1.8.0", Locked: true}},
+					Collection: &domain.CollectionInfo{
+						ID: "2f8c7a3e-0000-4000-8000-000000000001", Version: 3, Title: "Welcome to Night City",
+						Origin: &domain.CollectionOrigin{SourceID: "nexusmods", Slug: "iszwwe", Revision: 484},
+					},
+					External: []domain.CollectionExternalItem{{Name: "CET", URL: "https://example.invalid/cet"}},
+				},
+				Installed:       []domain.ModReference{},
+				AlreadyCached:   []domain.ModReference{},
+				NeedsRedownload: []domain.ModReference{},
+				Missing:         []domain.ModReference{{SourceID: "nexusmods", ModID: "1", Version: "1.8.0", Locked: true}},
+				Collection:      collectionImportFixture(),
+			},
+		},
+		{
+			// #607: one item of a converted source collection - every field
+			// set, as a NexusMods "latest" item installing its tested file.
+			"converted_collection_item",
+			core.ConvertedCollectionItem{
+				ID: "30379:400000", Name: "SKSE64", Version: "2.2.6", ModID: "30379", FileID: "400000",
+				FileCategory: "OLD_VERSION", URL: "https://www.nexusmods.com/skyrimspecialedition/mods/30379?tab=files&file_id=400000",
+				State: core.CollectionItemWillInstall, Optional: true, Phase: 1, UpdatePolicy: "latest", ModType: "dinput",
+				Installer: true, Instructions: "Launch the game through skse64_loader.exe.", AutoUpdate: true,
+				Note:     "curator asks for the latest file; installs the tested file now, then auto-updates",
+				Features: []string{"file_list"}, MD5: "0123456789abcdef0123456789abcdef", SizeBytes: 650275,
+			},
+		},
+		{
+			"collection_tool",
+			core.CollectionTool{Name: "SSEEdit", Exe: `Data\SSEEdit 4.1.5f\SSEEdit.exe`},
+		},
+		{
+			// #611: the plugin list a collection import saves, as its plan
+			// summarises it (CollectionImport.Plugins).
+			"collection_plugin_summary",
+			core.CollectionPluginSummary{Plugins: 113, Active: 111, Inactive: []string{"Optional Patch.esp", "Unused.esp"}, Rules: 35, Groups: []string{"Underrides", "default", "Fixes"}, Managed: true},
+		},
+		{
+			// #607: the conversion a source collection's import plan carries
+			// (CollectionImport.Source): a free account's manual downloads,
+			// an optional item opted in, the curator's tool listed.
+			"converted_collection",
+			convertedCollectionFixture(),
+		},
+		{
+			// #654: one item of a plan summary's attention list - its id and
+			// its reasons; a reason code a frontend does not know is shown as
+			// is (#657 adds more).
+			"collection_attention_item",
+			core.CollectionAttentionItem{ID: "item:7", Reasons: []core.CollectionAttentionReason{core.CollectionAttentionExternal}},
+		},
+		{
+			// #654: a converted collection plan's overview - the counts both
+			// frontends lead with, and the items needing the user, with why.
+			"collection_plan_summary",
+			core.CollectionPlanSummary{
+				Items: 9, Install: 3, Installed: 1, Optional: 2, OptionalSelected: 1,
+				InstallerQuestions: 1, ManualDownload: 0, External: 2, Unsupported: 1,
+				Attention: []core.CollectionAttentionItem{
+					{ID: "2:22", Reasons: []core.CollectionAttentionReason{core.CollectionAttentionInstallerQuestions, core.CollectionAttentionOldFile}},
+					{ID: "2400:240", Reasons: []core.CollectionAttentionReason{core.CollectionAttentionPrerequisite}},
+					{ID: "6:66", Reasons: []core.CollectionAttentionReason{core.CollectionAttentionUnsupported}},
+					{ID: "item:7", Reasons: []core.CollectionAttentionReason{core.CollectionAttentionExternal}},
+				},
+			},
+		},
+		{
+			// #607: the JSON plan of `lmm profile import --nexus-collection`
+			// - the converted document's import plan with the source
+			// collection beside it (CollectionImport.Source).
+			"import_plan_source_collection",
+			core.ImportPlan{
+				Profile: &domain.Profile{
+					Name: "Essential Mods", GameID: "skyrimse",
+					Mods: []domain.ModReference{{SourceID: "nexusmods", ModID: "30379", Version: "2.2.6", FileIDs: []string{"400000"}, ModType: "dinput"}},
+					Collection: &domain.CollectionInfo{
+						ID: "nexusmods:xk05aw", Version: 325, Title: "Essential Mods",
+						Origin: &domain.CollectionOrigin{SourceID: "nexusmods", Slug: "xk05aw", Revision: 325,
+							URL: "https://www.nexusmods.com/games/skyrimspecialedition/collections/xk05aw", Author: "curator"},
+					},
+				},
+				Installed:       []domain.ModReference{},
+				AlreadyCached:   []domain.ModReference{},
+				NeedsRedownload: []domain.ModReference{},
+				Missing:         []domain.ModReference{{SourceID: "nexusmods", ModID: "30379", Version: "2.2.6", FileIDs: []string{"400000"}, ModType: "dinput"}},
+				Collection: &core.CollectionImport{
+					FormatVersion: 1, Input: core.CollectionFromSource,
+					ID: "nexusmods:xk05aw", Version: 325, Name: "Essential Mods", ProfileName: "Essential Mods",
+					Author: "curator",
+					Origin: &domain.CollectionOrigin{SourceID: "nexusmods", Slug: "xk05aw", Revision: 325,
+						URL: "https://www.nexusmods.com/games/skyrimspecialedition/collections/xk05aw", Author: "curator"},
+					Game:      domain.CollectionGame{Name: "Skyrim Special Edition", Sources: map[string]string{"nexusmods": "skyrimspecialedition"}},
+					GameID:    "skyrimse",
+					MatchedBy: "game",
+					Requires:  []string{"mod_type:dinput"},
+					Unsupported: []core.UnsupportedCollectionFeature{
+						{Feature: "plugin_order"},
+					},
+					Items:  []core.CollectionImportItem{{SourceID: "nexusmods", ModID: "30379", Name: "SKSE64", Version: "2.2.6"}},
+					Source: convertedCollectionFixture(),
+				},
+			},
+		},
+		{
+			// A collection import's result: its hooks withheld, and the
+			// notes saying so and naming the external items.
+			"collection_import_result",
+			core.CollectionImportResult{
+				Collection: collectionImportFixture(),
+				Result: &core.ProfileImportResult{
+					ProfileName: "coop", Installed: 1, HooksWithheld: 1,
+					Notes: []string{
+						"1 item(s) of this collection are not fetched by lmm: get them by hand (the profile records them, with the curator's instructions).",
+					},
+				},
+			},
+		},
+		{
+			// #613: a collection update's plan - every bucket, the plugin
+			// list's change, the overrides and the new document's gate.
+			"collection_update_plan",
+			core.CollectionUpdatePlan{
+				GameID: "skyrim", Profile: "coll", Origin: core.CollectionFromURL,
+				URL: "https://example.com/c.lmmc?…", ID: "coll-1", Name: "Shared", Version: 1, NewVersion: 2,
+				Added:     []core.CollectionUpdateItem{{SourceID: "nexusmods", ModID: "13", Name: "Thirteen", NewVersion: "1"}},
+				Changed:   []core.CollectionUpdateItem{{SourceID: "nexusmods", ModID: "10", Name: "Ten", Version: "1", NewVersion: "2", Changes: []string{"version", "files"}, Locked: true}},
+				Removed:   []core.CollectionUpdateItem{{SourceID: "nexusmods", ModID: "11", Version: "1"}},
+				Conflicts: []core.CollectionUpdateItem{{SourceID: "nexusmods", ModID: "14", Name: "Fourteen", Version: "3", NewVersion: "4", Changes: []string{"version"}, Locked: true}},
+				Plugins: &core.CollectionPluginChange{
+					Added: []string{"Thirteen.esp"}, Removed: []string{"Eleven.esp"}, Reordered: true, Rules: true,
+					Summary: &core.CollectionPluginSummary{Plugins: 2, Active: 2, Managed: true},
+				},
+				OverridesAdded:      []string{"doorstop_config.ini"},
+				OverridesChanged:    []string{"Config/Game.ini"},
+				LoadOrders:          []core.CollectionLoadOrderChange{{ID: "cyberpunk2077-archive", Added: []string{"d.archive"}, Reordered: true}},
+				OverridesRemoved:    []string{"Config/Old.ini"},
+				OverrideConflicts:   []string{"Config/Mine.ini"},
+				RestrictedOverrides: []core.RestrictedOverride{{Path: "doorstop_config.ini", Reason: "loader configuration"}},
+				ExternalAdded:       []domain.CollectionExternalItem{{Name: "ENB", URL: "https://enbdev.com"}},
+				Hooks:               []core.ImportHook{{Hook: "install.after_all", Command: "/usr/bin/false"}},
+				Requires:            []string{"external", "patches"},
+				Unsupported:         []core.UnsupportedCollectionFeature{{Feature: "patches"}},
+				Warnings:            []string{"the new version carries hooks; an update never applies a collection's hooks, and the profile keeps its own"},
+			},
+		},
+		{
+			// #657: a skipped mod a new version pins anew at an available
+			// file, kept skipped by the user's choice.
+			"collection_update_item_reoffered_kept",
+			core.CollectionUpdateItem{SourceID: "nexusmods", ModID: "266", Name: "USSEP", Version: "4.3.8a", NewVersion: "4.3.9",
+				Note:        "previously skipped because its pinned file was gone; the collection now pins file 800000 (version 4.3.9), which is available; kept skipped",
+				KeepSkipped: true},
+		},
+		{
+			// #657: an update plan's skipped mods - one still pinned at its
+			// gone file, one pinned anew and kept skipped - and the choice
+			// echoed.
+			"collection_update_plan_skipped",
+			core.CollectionUpdatePlan{
+				GameID: "skyrim", Profile: "coll", Origin: core.CollectionFromSource, SourceID: "nexusmods", Slug: "abcdef",
+				ID: "nexusmods:abcdef", Name: "Three Mods", Version: 3, NewVersion: 4,
+				Skipped: []core.CollectionUpdateItem{{SourceID: "nexusmods", ModID: "13", Name: "Thirteen", Version: "1", NewVersion: "1",
+					Note: "skipped when its pinned file was gone, and the collection still pins that file"}},
+				Reoffered: []core.CollectionUpdateItem{{SourceID: "nexusmods", ModID: "10", Name: "Ten", Version: "1", NewVersion: "3",
+					Note:        "previously skipped because its pinned file was gone; the collection now pins file 102 (version 3), which is available; kept skipped",
+					KeepSkipped: true}},
+				KeepSkipped: []string{"nexusmods:10"},
+			},
+		},
+		{
+			// #613: one entry of an update plan's buckets, with every field.
+			"collection_update_item",
+			core.CollectionUpdateItem{SourceID: "nexusmods", ModID: "10", Name: "Ten", Version: "1", NewVersion: "2", Changes: []string{"version", "files", "lock"}, Locked: true},
+		},
+		{
+			// #613: an entry whose files change at the same version carried
+			// the note that they apply at its next reinstall, before #639
+			// reinstalled it (the field's shape; the note text is now
+			// collection_update_item_same_version_files_reinstall's).
+			"collection_update_item_same_version_files",
+			core.CollectionUpdateItem{SourceID: "nexusmods", ModID: "10", Version: "1", NewVersion: "1", Changes: []string{"files"},
+				Note: "its files change at the same version: the profile records them, and they apply when the mod is next reinstalled"},
+		},
+		{
+			// #639: the note an entry whose files change at the same version
+			// carries now that the update reinstalls it.
+			"collection_update_item_same_version_files_reinstall",
+			core.CollectionUpdateItem{SourceID: "nexusmods", ModID: "10", Version: "1", NewVersion: "1", Changes: []string{"files"},
+				Note: "files changed at the same version: the update reinstalls the mod with the new files"},
+		},
+		{
+			// #613 x #620: what an update does to one file load order.
+			"collection_load_order_change",
+			core.CollectionLoadOrderChange{ID: "cyberpunk2077-archive", Added: []string{"d.archive"}, Removed: []string{"old.archive"},
+				Reordered: true, Moved: []string{"a.archive"}},
+		},
+		{
+			// #613: what an update does to the plugin list.
+			"collection_plugin_change",
+			core.CollectionPluginChange{Added: []string{"New.esp"}, Removed: []string{"Old.esp"}, Reordered: true, Rules: true,
+				Summary:   &core.CollectionPluginSummary{Plugins: 3, Active: 2, Inactive: []string{"Off.esp"}, Managed: true},
+				Conflicts: []string{"Mine.esp"}, Moved: []string{"A.esp", "B.esp"}, RulesConflict: true},
+		},
+		{
+			// #657: a mod's current main file, which installs in place of
+			// a gone pin.
+			"collection_current_file",
+			core.CollectionCurrentFile{FileID: "800000", Name: "Unofficial Skyrim Special Edition Patch", Version: "4.3.9"},
+		},
+		{
+			// #657: a pinned file NexusMods no longer offers, decided.
+			"collection_gone_pin",
+			core.CollectionGonePin{SourceID: "nexusmods", ModID: "266", Name: "Unofficial Skyrim Special Edition Patch", Version: "4.3.8a",
+				FileIDs: []string{"733846"}, Current: &core.CollectionCurrentFile{FileID: "800000", Name: "USSEP", Version: "4.3.9"},
+				Choice: core.GonePinUseCurrent},
+		},
+		{
+			// #657 review: a gone optional file beside a pinned main, its
+			// same-category stand-in matched by name.
+			"collection_gone_file",
+			core.CollectionGoneFile{FileID: "105", Name: "Ten Optional Patch", Role: core.GoneFileSecondary,
+				Replacement: &core.CollectionCurrentFile{FileID: "106", Name: "Ten Optional Patch v2", Version: "2"}},
+		},
+		{
+			// #657 review: a gone optional no current file matches: it can
+			// be left out, or the mod skipped; a conflict's pin.
+			"collection_gone_pin_secondary",
+			core.CollectionGonePin{SourceID: "nexusmods", ModID: "10", Name: "Ten", Version: "1", FileIDs: []string{"105"},
+				Files:       []core.CollectionGoneFile{{FileID: "105", Name: "Ten Optional Patch", Role: core.GoneFileSecondary}},
+				CanSkipFile: true, Conflict: true, Choice: core.GonePinSkipFile},
+		},
+		{
+			// #660: a gone pin's default - the current file - when the
+			// curator pinned the version exactly.
+			"collection_gone_pin_default",
+			core.CollectionGonePin{SourceID: "nexusmods", ModID: "266", Name: "Unofficial Skyrim Special Edition Patch", Version: "4.3.8a",
+				FileIDs: []string{"733846"}, Current: &core.CollectionCurrentFile{FileID: "800000", Name: "USSEP", Version: "4.3.9"},
+				Choice: core.GonePinUseCurrent, Default: true, CuratorExact: true},
+		},
+		{
+			// #660: a deploy, switch or apply plan's readout of an
+			// unfinished collection.
+			"collection_incomplete",
+			core.CollectionIncomplete{Warning: "collection incomplete: 1 item(s) unresolved (FSMP); the game may not behave as the curator intended - finish it with `lmm profile finish`",
+				Items: []core.CollectionTodoItem{{SourceID: "nexusmods", ModID: "4044", Name: "FSMP", Reason: domain.TodoInstallerQuestions,
+					FomodReason: core.FomodReasonStale, Action: core.TodoActionAnswerInstaller,
+					Remedy: "FSMP's installer changed since the curator recorded their choices; answer it to continue"}}},
+		},
+		{
+			// #660: one item left to finish.
+			"collection_todo_item",
+			core.CollectionTodoItem{SourceID: "nexusmods", ModID: "4044", Name: "FSMP", Reason: domain.TodoInstallerQuestions,
+				FomodReason: core.FomodReasonStale, Action: core.TodoActionAnswerInstaller,
+				Remedy: "FSMP's installer changed since the curator recorded their choices; answer it to continue"},
+		},
+		{
+			// #660: `lmm profile finish --json`'s list.
+			"collection_todo_report",
+			core.CollectionTodoReport{Profile: "Skyrim Plus", Collection: "Skyrim Plus", Total: 1000, Todos: []core.CollectionTodoItem{
+				core.CollectionTodoItem{SourceID: "nexusmods", ModID: "4044", Name: "FSMP", Reason: domain.TodoInstallerQuestions,
+					FomodReason: core.FomodReasonStale, Action: core.TodoActionAnswerInstaller,
+					Remedy: "FSMP's installer changed since the curator recorded their choices; answer it to continue"},
+				core.CollectionTodoItem{SourceID: "nexusmods", ModID: "999", Name: "Removed Mod", Reason: domain.TodoGonePin,
+					Detail: "NexusMods no longer offers file 5000 (version 1.0), and no current file stands in for it",
+					Action: core.TodoActionChooseFile, Remedy: "the source no longer offers the file the collection pins for Removed Mod: use the mod's current file, or skip it",
+					FileIDs: []string{"5000"}},
+			}},
+		},
+		{
+			// #660: one item a finish installs.
+			"collection_finish_item",
+			core.CollectionFinishItem{Todo: core.CollectionTodoItem{SourceID: "nexusmods", ModID: "999", Name: "Removed Mod", Reason: domain.TodoGonePin,
+				Detail: "NexusMods no longer offers file 5000 (version 1.0), and no current file stands in for it",
+				Action: core.TodoActionChooseFile, Remedy: "the source no longer offers the file the collection pins for Removed Mod: use the mod's current file, or skip it",
+				FileIDs: []string{"5000"}}, Choice: core.FinishUseCurrent,
+				Current: &core.CollectionCurrentFile{FileID: "6000", Name: "Removed Mod 2", Version: "2.0"}, Reused: 1},
+		},
+		{
+			// #660: what a finish will do.
+			"collection_finish_plan",
+			core.CollectionFinishPlan{Profile: "Skyrim Plus", GameID: "skyrimse",
+				Todos: []core.CollectionTodoItem{core.CollectionTodoItem{SourceID: "nexusmods", ModID: "4044", Name: "FSMP", Reason: domain.TodoInstallerQuestions,
+					FomodReason: core.FomodReasonStale, Action: core.TodoActionAnswerInstaller,
+					Remedy: "FSMP's installer changed since the curator recorded their choices; answer it to continue"}},
+				Install: []core.CollectionFinishItem{{Todo: core.CollectionTodoItem{SourceID: "nexusmods", ModID: "4044", Name: "FSMP", Reason: domain.TodoInstallerQuestions,
+					FomodReason: core.FomodReasonStale, Action: core.TodoActionAnswerInstaller,
+					Remedy: "FSMP's installer changed since the curator recorded their choices; answer it to continue"}, Choice: core.FinishRetry, Reused: 1}},
+				Skip: []core.CollectionTodoItem{}, ReusableDownloads: 1},
+		},
+		{
+			// #660: what a finish did, one item failing again.
+			"collection_finish_result",
+			core.CollectionFinishResult{Profile: "Skyrim Plus", Installed: 1, Skipped: []string{"nexusmods:999"}, Failed: 1,
+				Failures: []core.ItemFailure{{SourceID: "nexusmods", ModID: "4044", Name: "FSMP", Reason: "download failed: HTTP 503"}},
+				Todos: []core.CollectionTodoItem{core.CollectionTodoItem{SourceID: "nexusmods", ModID: "4044", Name: "FSMP", Reason: domain.TodoInstallerQuestions,
+					FomodReason: core.FomodReasonStale, Action: core.TodoActionAnswerInstaller,
+					Remedy: "FSMP's installer changed since the curator recorded their choices; answer it to continue"}}, Total: 999, ReusedDownloads: 1},
+		},
+		{
+			// #660: a collection import that installed what it could.
+			"profile_import_collection_todos",
+			core.ProfileImportResult{ProfileName: "Skyrim Plus", Installed: 998, Failed: 1,
+				Failures: []core.ItemFailure{{SourceID: "nexusmods", ModID: "4044", Name: "FSMP", Reason: "download failed: FSMP has an installer (FOMOD) whose choices need answering"}},
+				Todos: []core.CollectionTodoItem{core.CollectionTodoItem{SourceID: "nexusmods", ModID: "4044", Name: "FSMP", Reason: domain.TodoInstallerQuestions,
+					FomodReason: core.FomodReasonStale, Action: core.TodoActionAnswerInstaller,
+					Remedy: "FSMP's installer changed since the curator recorded their choices; answer it to continue"}, core.CollectionTodoItem{SourceID: "nexusmods", ModID: "999", Name: "Removed Mod", Reason: domain.TodoGonePin,
+					Detail: "NexusMods no longer offers file 5000 (version 1.0), and no current file stands in for it",
+					Action: core.TodoActionChooseFile, Remedy: "the source no longer offers the file the collection pins for Removed Mod: use the mod's current file, or skip it",
+					FileIDs: []string{"5000"}}}, Total: 1000, ReusedDownloads: 3},
+		},
+		{
+			// #613: the --json error envelope's details for an origin
+			// serving an older version.
+			"collection_update_mismatch_error",
+			core.CollectionUpdateMismatchError{Code: core.CollectionUpdateOlderVersion, ID: "coll-1", Version: 5, FetchedID: "coll-1", FetchedVersion: 4},
+		},
+		{
+			// #647: one version a refused mixed-version install selection
+			// spans, with its files.
+			"mixed_version",
+			core.MixedVersion{Version: "1.0", Files: []core.MixedVersionFile{{ID: "11", FileName: "main-1.0.zip"}, {ID: "12", FileName: "patch-1.0.zip"}}},
+		},
+		{
+			// #647: one selected file, named by id alone when the source
+			// gives it no name.
+			"mixed_version_file",
+			core.MixedVersionFile{ID: "13"},
+		},
+		{
+			// #647: the --json error envelope's details for the refusal.
+			"mixed_version_selection_error_details",
+			(&core.MixedVersionSelectionError{Versions: []core.MixedVersion{
+				{Version: "2.0", Files: []core.MixedVersionFile{{ID: "21", FileName: "main-2.0.zip"}}},
+				{Version: "1.0", Files: []core.MixedVersionFile{{ID: "12", FileName: "patch-1.0.zip"}}},
+			}}).Details(),
+		},
+		{
+			// #662: an install plan whose main files are separate
+			// components carries each file's copy key for the picker.
+			"install_plan_file_copies",
+			core.InstallPlan{
+				GameID: "skyrim-se", Profile: "default", SourceID: "nexusmods",
+				Mod:   jsonGoldenMod,
+				Files: []domain.DownloadableFile{{ID: "c12", Name: "Core", FileName: "Core-1.2.zip", Version: "1.2", Category: "MAIN", IsPrimary: true}},
+				FilePool: []domain.DownloadableFile{
+					{ID: "c12", Name: "Core", FileName: "Core-1.2.zip", Version: "1.2", Category: "MAIN", IsPrimary: true},
+					{ID: "t10", Name: "Textures", FileName: "Textures-1.0.zip", Version: "1.0", Category: "MAIN"},
+				},
+				FileCopies: map[string]string{"c12": "c12", "t10": "t10"},
+			},
+		},
+		{
+			// #662: a user's stored files healed to the recorded version.
+			"stored_files_heal",
+			core.StoredFilesHeal{SourceID: "nexusmods", ModID: "42", Name: "Some Mod", Version: "2.0", Dropped: []core.MixedVersion{
+				{Version: "1.0", Files: []core.MixedVersionFile{{ID: "11", FileName: "main-1.0.zip"}}},
+			}},
+		},
+		{
+			// #662: no main file at the recorded version, so the newest's
+			// were kept.
+			"stored_files_heal_newest",
+			core.StoredFilesHeal{SourceID: "nexusmods", ModID: "42", Version: "3.0", RecordedVersion: "0.9", Dropped: []core.MixedVersion{
+				{Version: "2.0", Files: []core.MixedVersionFile{{ID: "21", FileName: "main-2.0.zip"}}},
+			}},
+		},
+		{
+			// #662: a collection's mod installing the curator's mixed files.
+			"curator_mixed_files",
+			core.CuratorMixedFiles{SourceID: "nexusmods", ModID: "42", Name: "Some Mod", Versions: []core.MixedVersion{
+				{Version: "1.0", Files: []core.MixedVersionFile{{ID: "11", FileName: "main-1.0.zip"}}},
+				{Version: "2.0", Files: []core.MixedVersionFile{{ID: "21", FileName: "main-2.0.zip"}}},
+			}},
+		},
+		{
+			// #613: an origin serving the profile's own version.
+			"collection_update_plan_up_to_date",
+			core.CollectionUpdatePlan{
+				GameID: "skyrim", Profile: "coll", Origin: core.CollectionFromSource, SourceID: "nexusmods", Slug: "abcdef",
+				ID: "nexusmods:abcdef", Name: "Three Mods", Version: 4, NewVersion: 4, UpToDate: true, NoChanges: true,
+			},
+		},
+		{
+			// #613: what an update did, with the converge's own result.
+			"collection_update_result",
+			core.CollectionUpdateResult{
+				Profile: "coll", Version: 3, NewVersion: 4, Added: 1, Changed: 1, Overridden: 1, Kept: 1, Conflicts: 1,
+				Removed:  []string{"nexusmods:11"},
+				Import:   &core.ProfileImportResult{ProfileName: "coll", Installed: 2},
+				Warnings: []string{"could not remove revision 3's recipe from the cache: permission denied"},
 			},
 		},
 		{
@@ -2225,6 +3595,62 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #627: the check cleared a manual-only mod's record because its
+			// source serves the mod through its API again, and says so.
+			"update_check_report_manual_only_cleared",
+			core.UpdateCheckReport{
+				GameID:  "minecraft",
+				Profile: "default",
+				Updates: []domain.Update{},
+				Skipped: core.UpdateSkips{},
+				ManualOnlyCleared: []core.ManualOnlyCleared{{
+					SourceID: "curseforge", ModID: "238222", Name: "Opted Back In",
+					Message: "Opted Back In: automatic downloads are available again - CurseForge serves it through its API now",
+				}},
+			},
+		},
+		{
+			// #627: `lmm update --all --json`'s batch result carries what the
+			// check before it cleared.
+			"update_batch_result_manual_only_cleared",
+			core.UpdateBatchResult{
+				GameID:  "minecraft",
+				Profile: "default",
+				Applied: []core.UpdateApplyResult{{
+					Mod:         domain.ModReference{SourceID: "curseforge", ModID: "238222", Version: "2.1", FileIDs: []string{"5001"}},
+					Name:        "Opted Back In",
+					FromVersion: "2.0",
+					ToVersion:   "2.1",
+					Status:      core.UpdateUpdated,
+				}},
+				ManualOnlyCleared: []core.ManualOnlyCleared{{
+					SourceID: "curseforge", ModID: "238222", Name: "Opted Back In",
+					Message: "Opted Back In: automatic downloads are available again - CurseForge serves it through its API now",
+				}},
+			},
+		},
+		{
+			// #627: `lmm update <id>`'s plan carries what its check cleared.
+			"update_plan_manual_only_cleared",
+			core.UpdatePlan{
+				Mod: domain.InstalledMod{
+					Mod:         domain.Mod{ID: "238222", SourceID: "curseforge", Name: "Opted Back In", Version: "2.0", GameID: "minecraft", UpdatedAt: fixedTime},
+					ProfileName: "default", InstalledAt: fixedTime, UpdatePolicy: domain.UpdateNotify,
+				},
+				ManualOnlyCleared: []core.ManualOnlyCleared{{
+					SourceID: "curseforge", ModID: "238222", Name: "Opted Back In",
+					Message: "Opted Back In: automatic downloads are available again - CurseForge serves it through its API now",
+				}},
+			},
+		},
+		{
+			"manual_only_cleared",
+			core.ManualOnlyCleared{
+				SourceID: "curseforge", ModID: "238222", Name: "Opted Back In",
+				Message: "Opted Back In: automatic downloads are available again - CurseForge serves it through its API now",
+			},
+		},
+		{
 			// #587: lmm serve's automatic pass, waiting for the game to
 			// close before applying the auto-policy update the check found.
 			"update_check_report_auto_update_waiting",
@@ -2254,6 +3680,18 @@ func TestJSONGoldens(t *testing.T) {
 				State: core.ModAutoUpdateApplying,
 				Mods:  []string{"curseforge:1234", "curseforge:5678"},
 				JobID: "0f1e2d3c4b5a6978",
+			},
+		},
+		{
+			// #615: an automatic update held back for re-answering its
+			// FOMOD installer's choices.
+			"mod_auto_update_failure_fomod_reanswer",
+			core.ModAutoUpdateFailure{
+				UpdateBatchFailure: core.UpdateBatchFailure{
+					Mod: "nexusmods:12604", Name: "Sample Mod", FromVersion: "1.0", ToVersion: "1.1",
+					Error: core.ReasonFomodReanswer,
+				},
+				JobID: "0f1e2d3c4b5a6978", FomodReanswer: true,
 			},
 		},
 		{
@@ -2304,6 +3742,21 @@ func TestJSONGoldens(t *testing.T) {
 				ToVersion:   "1.3",
 				Error:       "downloading update: mod author has disabled third-party downloads",
 				ModURL:      "https://www.curseforge.com/minecraft/mc-mods/broken-mod",
+			},
+		},
+		{
+			// #601: a batch item the account was refused carries the manual
+			// remedy and the account flag.
+			"update_batch_failure_account_restricted",
+			core.UpdateBatchFailure{
+				Mod:               "nexusmods:107",
+				Name:              "Cyber Engine Tweaks",
+				FromVersion:       "1.34.0",
+				ToVersion:         "1.35.0",
+				Error:             "downloading update: NexusMods serves downloads through its API to Premium accounts only, and this API key's account is not Premium: download the file from the mod's page instead",
+				ModURL:            "https://www.nexusmods.com/cyberpunk2077/mods/107",
+				ManualDownload:    true,
+				AccountRestricted: true,
 			},
 		},
 		{
@@ -2386,6 +3839,123 @@ func TestJSONGoldens(t *testing.T) {
 			core.CopyModEntry{SourceID: "nexusmods", ModID: "42", Name: "Sample Mod", Version: "1.2.3", Category: "Favourites"},
 		},
 		{
+			// #614: the question document a FOMOD install refuses with.
+			"fomod_choices_required_error",
+			&core.FomodChoicesRequiredError{Mods: []core.FomodQuestion{sampleFomodQuestion()}},
+		},
+		{"fomod_question", sampleFomodQuestion()},
+		{
+			// #609: a collection's recorded choices not replayed, because
+			// the archive is not the one they were recorded against.
+			"fomod_question_archive_mismatch",
+			func() core.FomodQuestion {
+				q := sampleFomodQuestion()
+				q.Reason = core.FomodReasonArchiveMismatch
+				q.ArchiveMismatch = &core.FomodArchiveMismatch{ExpectedMD5: "0123456789abcdef0123456789abcdef", ActualMD5: "fedcba9876543210fedcba9876543210"}
+				return q
+			}(),
+		},
+		{"fomod_archive_mismatch", core.FomodArchiveMismatch{ExpectedMD5: "0123456789abcdef0123456789abcdef", ActualMD5: "fedcba9876543210fedcba9876543210"}},
+		{
+			// #634: one file's installer of a mod whose files each carry
+			// one - labelled with its file, answered under its file key.
+			"fomod_question_per_file",
+			func() core.FomodQuestion {
+				q := sampleFomodQuestion()
+				q.FileID, q.FileName = "37471", "Sample Mod - Patches"
+				return q
+			}(),
+		},
+		{
+			"fomod_installer_file",
+			core.FomodInstallerFile{FileID: "37471", Name: "Sample Mod - Patches", Choices: domain.FomodChoices{ConfigSHA256: "ab12",
+				Steps: []fomod.StepChoice{{Name: "Patches", Groups: []fomod.GroupChoice{{Name: "Which", Choices: []fomod.OptionChoice{{Name: "USSEP", Idx: 0}}}}}}}},
+		},
+		{
+			// #634: a reconfigure plan of a mod with two installers lists
+			// them to pick from.
+			"fomod_reconfigure_plan_per_file",
+			core.FomodReconfigurePlan{GameID: "skyrimse", Profile: "default",
+				Mod: domain.InstalledMod{Mod: domain.Mod{ID: "43532", SourceID: "nexusmods", Name: "Scrambled Bugs", Version: "1.0", GameID: "skyrimse"},
+					ProfileName: "default", UpdatePolicy: domain.UpdateNotify, InstalledAt: time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC),
+					Enabled: true, Deployed: true, LinkMethod: domain.LinkSymlink, FileIDs: []string{"100", "101"}},
+				Choices: domain.FomodChoices{Steps: []fomod.StepChoice{}},
+				Installers: []core.FomodInstallerFile{
+					{FileID: "100", Name: "Scrambled Bugs", Choices: domain.FomodChoices{ConfigSHA256: "ab12", Steps: []fomod.StepChoice{{Name: "Main",
+						Groups: []fomod.GroupChoice{{Name: "Fixes", Choices: []fomod.OptionChoice{{Name: "All", Idx: 0}}}}}}}},
+					{FileID: "101", Name: "Scrambled Bugs - Patches", Choices: domain.FomodChoices{ConfigSHA256: "cd34", Steps: []fomod.StepChoice{}}},
+				}},
+		},
+		{
+			"copy_mod_entry_fomod_files",
+			core.CopyModEntry{SourceID: "nexusmods", ModID: "43532", Name: "Scrambled Bugs", Version: "1.0", FileIDs: []string{"100", "101"},
+				FomodFiles: domain.FomodFiles{"100": {ConfigSHA256: "ab12", Steps: []fomod.StepChoice{}}, "101": {ConfigSHA256: "cd34", Steps: []fomod.StepChoice{}}}},
+		},
+		{
+			"installed_detail_fomod_files",
+			core.InstalledDetail{Version: "1.0", Profile: "default", UpdatePolicy: domain.UpdateNotify,
+				Fomod:      &domain.FomodChoices{Steps: []domain.FomodStepChoice{}},
+				FomodFiles: domain.FomodFiles{"100": {ConfigSHA256: "ab12", Steps: []fomod.StepChoice{}}, "101": {ConfigSHA256: "cd34", Steps: []fomod.StepChoice{}}}},
+		},
+		{
+			// #615: a question whose preselection is not the installer's
+			// own carries the defaults too (--fomod-defaults).
+			"fomod_question_defaults",
+			func() core.FomodQuestion {
+				q := sampleFomodQuestion()
+				q.Defaults = []fomod.StepChoice{{Name: "Main Files", Groups: []fomod.GroupChoice{
+					{Name: "Texture Resolution", Choices: []fomod.OptionChoice{{Name: "4K", Idx: 1}}},
+					{Name: "Patches", Choices: []fomod.OptionChoice{}},
+				}}}
+				return q
+			}(),
+		},
+		{"fomod_question_step", sampleFomodQuestion().Steps[0]},
+		{"fomod_question_group", sampleFomodQuestion().Steps[0].Groups[0]},
+		{"fomod_question_option", sampleFomodQuestion().Steps[0].Groups[0].Options[0]},
+		{"fomod_group_ref", core.FomodGroupRef{Step: "Main Files", Group: "Texture Resolution"}},
+		{"fomod_unmatched_choice", core.FomodUnmatchedChoice{Step: "Main Files", Group: "Texture Resolution", Option: "8K", Reason: "no such option"}},
+		{"fomod_rule_violation", core.FomodRuleViolation{Step: "Main Files", Group: "Texture Resolution", Type: "SelectExactlyOne", Selected: 2}},
+		{
+			"fomod_install_error",
+			&core.FomodInstallError{SourceID: "nexusmods", ModID: "12604", Name: "Sample Mod",
+				Reason: "it is a scripted installer (fomod/script.cs or an OMOD), which lmm never runs"},
+		},
+		{
+			// #614: the update batch's skip for choices that no longer fit.
+			"update_apply_result_fomod_reanswer",
+			core.UpdateApplyResult{Mod: domain.ModReference{SourceID: "nexusmods", ModID: "12604", Version: "1.0"},
+				Name: "Sample Mod", FromVersion: "1.0", ToVersion: "1.1", Status: core.UpdateSkipped,
+				Reason: core.ReasonFomodReanswer, FomodReanswer: true},
+		},
+		{
+			// #615: the same skip carrying its question, for a frontend to
+			// ask.
+			"update_apply_result_fomod_question",
+			core.UpdateApplyResult{Mod: domain.ModReference{SourceID: "nexusmods", ModID: "12604", Version: "1.0"},
+				Name: "Sample Mod", FromVersion: "1.0", ToVersion: "1.1", Status: core.UpdateSkipped,
+				Reason: core.ReasonFomodReanswer, FomodReanswer: true,
+				FomodChoicesRequired: &core.FomodChoicesRequiredError{Mods: []core.FomodQuestion{sampleFomodQuestion()}}},
+		},
+		{
+			// #614: the recorded FOMOD choices a copy carries.
+			"copy_mod_entry_fomod",
+			core.CopyModEntry{SourceID: "nexusmods", ModID: "42", Name: "Sample Mod", Version: "1.2.3",
+				Fomod: domain.FomodChoices{ConfigSHA256: "ab12", Steps: []fomod.StepChoice{{Name: "Main Files",
+					Groups: []fomod.GroupChoice{{Name: "Texture Resolution", Choices: []fomod.OptionChoice{{Name: "2K", Idx: 1}}}}}}}},
+		},
+		{
+			// #615: `lmm mod fomod`'s plan - the installed row and the
+			// recorded choices the question is preselected from.
+			"fomod_reconfigure_plan",
+			core.FomodReconfigurePlan{GameID: "skyrimse", Profile: "default",
+				Mod: domain.InstalledMod{Mod: domain.Mod{ID: "12604", SourceID: "nexusmods", Name: "Sample Mod", Version: "1.0", GameID: "skyrimse"},
+					ProfileName: "default", UpdatePolicy: domain.UpdateNotify, InstalledAt: time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC),
+					Enabled: true, Deployed: true, LinkMethod: domain.LinkSymlink, FileIDs: []string{"37471"}},
+				Choices: domain.FomodChoices{ConfigSHA256: "ab12", Steps: []fomod.StepChoice{{Name: "Main Files",
+					Groups: []fomod.GroupChoice{{Name: "Texture Resolution", Choices: []fomod.OptionChoice{{Name: "2K", Idx: 0}}}}}}}},
+		},
+		{
 			"copy_mod_skip",
 			core.CopyModSkip{SourceID: "steamworkshop", ModID: "7", Name: "Workshop Item", Reason: core.ReasonExternalNoCopy},
 		},
@@ -2431,6 +4001,18 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #667: `lmm mod unlock --json` of a mod the collection locked.
+			"mod_setting_result_left_collection",
+			core.ModSettingResult{
+				Mod: domain.InstalledMod{
+					Mod:         domain.Mod{ID: "42", SourceID: "nexusmods", Name: "Sample Mod", Version: "1.2.3", GameID: "skyrim-se"},
+					ProfileName: "default", InstalledAt: fixedTime, UpdatePolicy: domain.UpdateNotify,
+				},
+				UpdatePolicy:   domain.UpdateNotify,
+				LeftCollection: true,
+			},
+		},
+		{
 			// #542: `lmm mod skip-update --json` / POST .../skip-update.
 			"mod_setting_result_skipped",
 			core.ModSettingResult{
@@ -2440,6 +4022,44 @@ func TestJSONGoldens(t *testing.T) {
 				},
 				UpdatePolicy:   domain.UpdateNotify,
 				SkippedVersion: "1.3.0",
+			},
+		},
+		{
+			// #684: `lmm mod set-managed --json` / POST .../managed-elsewhere.
+			"managed_elsewhere_result",
+			core.ManagedElsewhereResult{
+				ModSettingResult: core.ModSettingResult{
+					Mod: domain.InstalledMod{
+						Mod:         domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", Version: "4.15.9", GameID: "wow"},
+						ProfileName: "default", InstalledAt: fixedTime, UpdatePolicy: domain.UpdateNotify,
+						Enabled: true, Deployed: true, External: true, ManagedElsewhere: true, ManagedBy: "TSM app",
+					},
+					UpdatePolicy: domain.UpdateNotify,
+				},
+				FilesSetAside: 756,
+				Notes:         []string{"Warning: could not record the profile's enabled state: permission denied"},
+			},
+		},
+		{
+			// #684: `lmm mod set-managed --unset --json`.
+			"managed_elsewhere_result_cleared",
+			core.ManagedElsewhereResult{
+				ModSettingResult: core.ModSettingResult{
+					Mod: domain.InstalledMod{
+						Mod:         domain.Mod{ID: "26886", SourceID: "curseforge", Name: "TradeSkillMaster", Version: "4.15.9", GameID: "wow"},
+						ProfileName: "default", InstalledAt: fixedTime, UpdatePolicy: domain.UpdateNotify,
+						Enabled: true, Deployed: true,
+					},
+					UpdatePolicy: domain.UpdateNotify,
+				},
+				FilesReturned: 756,
+				// #683: the files the other program replaced, with the
+				// restore offered.
+				ReplacedFiles: &core.ReplacedFiles{
+					SourceID: "curseforge", ModID: "26886", ModName: "TradeSkillMaster",
+					Paths: []core.ReplacedPath{{Path: "TradeSkillMaster/Core.lua"}, {Path: "TradeSkillMaster/TSM.toc"}},
+					Note:  "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as an addon's own updater), so lmm kept them and the game still has them: TradeSkillMaster/Core.lua, TradeSkillMaster/TSM.toc - `lmm mod restore 26886 -s curseforge` puts lmm's files back",
+				},
 			},
 		},
 		{
@@ -2572,6 +4192,43 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #649: `lmm service status|restart`'s document with the binary
+			// each unit runs beside the running one - here a unit left on a
+			// previous mise Go install's build.
+			"service_report_binary_mismatch",
+			core.ServiceReport{
+				Units: []core.UnitStatus{{
+					Name: "lmm-serve.service", Installed: true, Origin: core.UnitOriginUser,
+					Path:    "/home/user/.config/systemd/user/lmm-serve.service",
+					Enabled: true, Active: true, EnabledState: "enabled", ActiveState: "active",
+					Binary:         &core.LmmBinary{Path: "/home/user/.local/share/mise/installs/go/1.27.3/bin/lmm", Version: "2.3.0 (dev: v2.3.0-39-gdef)"},
+					BinaryMismatch: true,
+				}},
+				Running: &core.LmmBinary{Path: "/home/user/.local/share/mise/installs/go/1.27.4/bin/lmm", Version: "2.3.0 (dev: v2.3.0-484-gabc)"},
+			},
+		},
+		{
+			// #649: `lmm service install` (or `restart --switch`) over a
+			// unit on another binary says what it changed.
+			"service_report_binary_updated",
+			core.ServiceReport{
+				Changed: true,
+				Units: []core.UnitStatus{{
+					Name: "lmm-serve.service", Installed: true, Origin: core.UnitOriginUser,
+					Path:    "/home/user/.config/systemd/user/lmm-serve.service",
+					Enabled: true, Active: true, EnabledState: "enabled", ActiveState: "active",
+					Binary:         &core.LmmBinary{Path: "/home/user/.local/share/mise/installs/go/1.27.4/bin/lmm", Version: "2.3.0"},
+					Change:         core.UnitUpdated,
+					PreviousBinary: "/home/user/.local/share/mise/installs/go/1.27.3/bin/lmm",
+					Restarted:      true,
+				}},
+			},
+		},
+		{
+			"lmm_binary",
+			core.LmmBinary{Path: "/usr/bin/lmm", Version: core.UnknownBinaryVersion},
+		},
+		{
 			"env_only_credential",
 			core.EnvOnlyCredential{SourceID: "nexusmods", Name: "Nexus Mods", EnvVar: "NEXUSMODS_API_KEY"},
 		},
@@ -2629,6 +4286,19 @@ func TestJSONGoldens(t *testing.T) {
 			// Deploy & launch choice renders from.
 			"launch_drift_error",
 			core.LaunchDriftError{GameID: "valheim", Profile: "default", Undeployed: 2, StillDeployed: 1, ModPathError: "mod_path /g/mods does not exist"},
+		},
+		{
+			// #648 review: the open's refusal of a database a newer lmm
+			// already migrated - the same details as the running one's.
+			"schema_too_new_error",
+			core.SchemaTooNewError{Code: core.SchemaTooNewCode, Version: 29, Supported: 28},
+		},
+		{
+			// #648: the refusal a running lmm gives once a newer lmm has
+			// migrated the database - the web UI's restart banner reads
+			// its code and both versions.
+			"schema_upgraded_error",
+			core.SchemaUpgradedError{Code: core.SchemaTooNewCode, Version: 29, Supported: 28},
 		},
 		{
 			// #427: a mod_path lmm deployed into that has gone, with the
@@ -3141,6 +4811,86 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #687 review: `lmm profile remove-entry --dry-run --json`, and
+			// its result.
+			"profile_entry_remove_plan",
+			core.ProfileEntryRemovePlan{
+				GameID: "wow", Profile: "default", SourceID: "curseforge", ModID: "26886",
+				ModName: "TradeSkillMaster", Version: "2.14.3", PendingInstall: true,
+			},
+		},
+		{
+			// #687: one installed row of a game games.yaml does not list.
+			"unknown_game_mod",
+			goldenUnknownGameMod,
+		},
+		{
+			"unknown_game",
+			goldenUnknownGame,
+		},
+		{
+			// #687: `lmm game prune --dry-run --json`, and Setup's list.
+			"game_prune_plan",
+			core.GamePrunePlan{Games: []core.UnknownGame{goldenUnknownGame, goldenUnknownGameKept}, Mods: 1},
+		},
+		{
+			// #687: `lmm game prune --json`.
+			"game_prune_result",
+			core.GamePruneResult{Games: []string{"1"}, Mods: 1, Kept: []core.UnknownGame{goldenUnknownGameKept}},
+		},
+		{
+			// #678: one cache entry a prune removes.
+			"cache_prune_entry",
+			goldenCachePruneEntry,
+		},
+		{
+			"cache_prune_skip",
+			core.CachePruneSkip{GameID: "skyrim-se", Reason: "reading snapshot before.json: unexpected end of JSON input"},
+		},
+		{
+			// #678: `lmm cache prune --dry-run --json`.
+			"cache_prune_plan",
+			core.CachePrunePlan{
+				KeepPreviousVersions: 3, Games: []string{"skyrim-se", "wow"},
+				Entries:  []core.CachePruneEntry{goldenCachePruneEntry, goldenCachePruneVariant},
+				Versions: 2, Bytes: 3072,
+				Skipped:            []core.CachePruneSkip{{GameID: "wow", Reason: "reading profile raid of wow: yaml: line 3: did not find expected key"}},
+				IncludeUninstalled: true,
+				Uninstalled:        []core.CacheUninstalledMod{goldenCacheUninstalled},
+			},
+		},
+		{
+			// #678 review S5: a mod nothing references.
+			"cache_uninstalled_mod",
+			goldenCacheUninstalled,
+		},
+		{
+			// #678: `lmm cache prune --json`.
+			"cache_prune_result",
+			core.CachePruneResult{
+				Entries: []core.CachePruneEntry{goldenCachePruneEntry}, Versions: 1, Bytes: 2048,
+				Warnings: []string{"could not prune version 0.9 of Other Mod from the cache: permission denied"},
+			},
+		},
+		{
+			// #678: a flow's prune afterwards, on its plan and its result.
+			"cache_prune_summary",
+			core.CachePruneSummary{Versions: 1, Bytes: 2048, Entries: []core.CachePruneEntry{goldenCachePruneEntry}},
+		},
+		{
+			"cache_game_status",
+			goldenCacheGameStatus,
+		},
+		{
+			// #678: `lmm cache status --json`.
+			"cache_status",
+			core.CacheStatus{
+				KeepPreviousVersions: 3, Games: []core.CacheGameStatus{goldenCacheGameStatus},
+				Bytes: 1073741824, ReclaimableBytes: 536870912, ReclaimableVersions: 4,
+				UninstalledBytes: 4096,
+			},
+		},
+		{
 			"snapshot_delete_result",
 			core.SnapshotDeleteResult{Name: "before-tweaks", GameID: "skyrim-se", Deleted: true},
 		},
@@ -3161,6 +4911,278 @@ func TestJSONGoldens(t *testing.T) {
 					Installed:    true,
 					LoadedAt:     "2026-08-27T12:00:00Z",
 				},
+			},
+		},
+		{
+			// #605: `lmm game show`'s document for a game with a prefix -
+			// here one games.yaml names, resolved, with the user Proton
+			// gives every prefix. game_detail.golden is a game with
+			// nothing to show, and carries no prefix_status member at all.
+			"game_detail_prefix",
+			core.GameDetail{
+				GameListEntry: core.GameListEntry{
+					Game: domain.Game{
+						ID: "skyrim-se", Name: "Skyrim Special Edition",
+						InstallPath: "/home/user/Games/Heroic/Skyrim Special Edition",
+						ModPath:     "/home/user/Games/Heroic/Skyrim Special Edition/Data",
+						SourceIDs:   map[string]string{"nexusmods": "skyrimspecialedition"},
+						Prefix:      "/home/user/Games/Heroic/Prefixes/skyrim",
+					},
+				},
+				Loader: &core.LoaderStatus{GameID: "skyrim-se"},
+				Prefix: &core.PrefixStatus{
+					Path: "/home/user/Games/Heroic/Prefixes/skyrim", Origin: core.PrefixOriginExplicit,
+					User: "steamuser", UserOrigin: core.PrefixUserProton,
+					UserPath: "/home/user/Games/Heroic/Prefixes/skyrim/drive_c/users/steamuser",
+					Resolved: true,
+				},
+			},
+		},
+		{
+			// #605: a prefix derived from Steam's compatdata, found in two
+			// libraries - the most recently used wins, and the document
+			// says which, from where, and why.
+			"prefix_status",
+			core.PrefixStatus{
+				Path:       "/mnt/games/SteamLibrary/steamapps/compatdata/489830/pfx",
+				Origin:     core.PrefixOriginSteam,
+				SteamAppID: "489830",
+				Library:    "/mnt/games/SteamLibrary",
+				Candidates: []core.PrefixCandidate{
+					{Library: "/mnt/games/SteamLibrary", Path: "/mnt/games/SteamLibrary/steamapps/compatdata/489830/pfx", ModifiedAt: fixedTime},
+					{Library: "/home/user/.local/share/Steam", Path: "/home/user/.local/share/Steam/steamapps/compatdata/489830/pfx", ModifiedAt: fixedTime.Add(-24 * time.Hour)},
+				},
+				Note:       "app 489830 has a compatdata prefix in 2 Steam libraries; using the most recently used one, in /mnt/games/SteamLibrary (last used 2026-08-27T12:00:00Z) - set prefix: to choose another",
+				User:       "steamuser",
+				UserOrigin: core.PrefixUserProton,
+				UserPath:   "/mnt/games/SteamLibrary/steamapps/compatdata/489830/pfx/drive_c/users/steamuser",
+				Resolved:   true,
+			},
+		},
+		{
+			// #616: one ordering constraint, as a plugin-order cycle names
+			// its edges.
+			"plugin_order_edge",
+			core.PluginOrderEdge{From: "Base.esm", To: "Patch.esp", Reason: core.PluginEdgeMaster},
+		},
+		{
+			// #616: the plugin-order cycle refusal (its Details() is the
+			// cycle, under the same key).
+			"plugin_order_cycle_error",
+			core.PluginOrderCycleError{Edges: []core.PluginOrderEdge{
+				{From: "B.esp", To: "A.esp", Reason: core.PluginEdgeMaster},
+				{From: "A.esp", To: "B.esp", Reason: core.PluginEdgeAfter},
+			}},
+		},
+		{
+			// #616: one plugin-list finding - an active plugin whose master
+			// is not installed.
+			"plugin_finding",
+			core.PluginFinding{
+				Code: core.PluginFindingMissingMaster, Severity: core.PluginSeverityError, Plugin: "Patch.esp",
+				Missing: []string{"Absent.esm"},
+				Message: "Patch.esp needs the master(s) Absent.esm (not installed) - the game will not start with it active: install and activate them, or deactivate it",
+			},
+		},
+		{
+			// #616: a deploy's plugin-list outcome (DeployResult.Plugins,
+			// PurgeResult.Plugins): written, with one external plugin kept
+			// and one finding of each severity.
+			"plugin_list_result",
+			core.PluginListResult{
+				Status:   core.PluginListWritten,
+				ListFile: "/home/user/.steam/steam/steamapps/compatdata/489830/pfx/drive_c/users/steamuser/AppData/Local/Skyrim Special Edition/Plugins.txt",
+				Plugins:  12, Active: 11, External: 1,
+				Findings: []core.PluginFinding{
+					{Code: core.PluginFindingOverLimit, Severity: core.PluginSeverityError, Class: "full", Count: 256, Limit: 254,
+						Message: "256 full plugins are active, but the game loads at most 254 - deactivate 2 of them"},
+					{Code: core.PluginFindingUnencodable, Severity: core.PluginSeverityWarning, Plugin: "日本.esp",
+						Message: "\"日本.esp\" cannot be written to Plugins.txt (its name has a character with no Windows-1252 spelling, or a control character), so it is left out - rename the plugin"},
+				},
+			},
+		},
+		{
+			// #616: a plugin list the sync could not write - the prefix is
+			// unresolved, so the mods are deployed and the list is not.
+			"plugin_list_result_skipped",
+			core.PluginListResult{
+				Status: core.PluginListSkipped,
+				Findings: []core.PluginFinding{{Code: core.FindingPrefixUnresolved, Severity: core.PluginSeverityWarning,
+					Message: "the game's Plugins.txt was not written, because lmm cannot find the game's Wine prefix: no Steam compatdata prefix for app 489830 in any Steam library: run the game once through Steam (with Proton), or set prefix: (`lmm game edit skyrim-se --prefix <dir>`)"}},
+			},
+		},
+		{
+			// #617: one plugin of the effective order - a patch a rule holds
+			// after another plugin, with a master that is not active.
+			"plugin_order_entry",
+			goldenPluginOrderEntry,
+		},
+		{
+			// #617: `lmm plugins list`'s document - the game's own master, an
+			// external plugin, lmm's plugins, an undeployed order entry, the
+			// rules and a finding.
+			"plugin_order_report",
+			goldenPluginOrderReport,
+		},
+		{
+			// #617: one plugin edit - a move.
+			"plugin_edit",
+			core.PluginEdit{Op: core.PluginOpMove, Plugin: "Patch.esp", After: "SkyUI_SE.esp"},
+		},
+		{
+			// #617: a rule edit, as `lmm plugins rules add` sends it.
+			"plugin_edit_rule",
+			core.PluginEdit{Op: core.PluginOpRuleAdd, Rule: domain.PluginRule{Name: "Patch.esp", Group: "Late Loaders", After: []string{"SkyUI_SE.esp"}}},
+		},
+		{
+			// #617: `lmm plugins ... --dry-run`'s document.
+			"plugin_edit_plan",
+			core.PluginEditPlan{
+				GameID: "skyrim-se", Profile: "default", Active: true,
+				Edit:    core.PluginEdit{Op: core.PluginOpDisable, Plugins: []string{"Optional.esp"}},
+				Changes: []string{"Optional.esp: disabled"},
+				Notes:   []string{"Patch.esp is already enabled"},
+				Order:   &goldenPluginOrderReport,
+			},
+		},
+		{
+			// #617: what an applied plugin edit did, the list written.
+			"plugin_edit_result",
+			core.PluginEditResult{
+				GameID: "skyrim-se", Profile: "default", Changed: true,
+				Changes: []string{"Patch.esp: moved after SkyUI_SE.esp"},
+				Notes:   []string{"Later.esp is not deployed: the rule applies once it is"},
+				List: &core.PluginListResult{Status: core.PluginListWritten,
+					ListFile: "/pfx/drive_c/users/steamuser/AppData/Local/Skyrim Special Edition/Plugins.txt", Plugins: 3, Active: 2, External: 1},
+				Order: &goldenPluginOrderReport,
+			},
+		},
+		{
+			// #617: `lmm plugins rules list`'s document.
+			"plugin_rules_report",
+			core.PluginRulesReport{GameID: "skyrim-se", Profile: "default", Rules: goldenPluginRules},
+		},
+		{
+			// #620: one file load-order finding - a name the list cannot hold.
+			"load_order_finding",
+			goldenLoadOrderFinding,
+		},
+		{
+			// #620: a deploy's file load-order outcome (DeployResult.LoadOrders,
+			// PurgeResult.LoadOrders): written, one external archive kept.
+			"file_load_order_result",
+			goldenLoadOrderResult,
+		},
+		{
+			// #620: one file of a load order, deployed by lmm and placed by
+			// the profile's order.
+			"file_load_order_entry",
+			goldenLoadOrderReport.Files[0],
+		},
+		{
+			// #620: one file load order of a profile - lmm's archives, an
+			// external one, an undeployed entry and an unlisted file.
+			"file_load_order_report",
+			goldenLoadOrderReport,
+		},
+		{
+			// #620: `lmm load-order list --json`'s document.
+			"file_load_orders_report",
+			core.FileLoadOrdersReport{GameID: "cyberpunk2077", Profile: "default", Orders: []core.FileLoadOrderReport{goldenLoadOrderReport}},
+		},
+		{
+			// #646: Baldur's Gate 3's .pak order - a list that enables: the
+			// game's own entry and a user's mod external, lmm's paks by name.
+			"file_load_order_report_modsettings",
+			core.FileLoadOrderReport{
+				GameID: "bg3", Profile: "default", ID: "baldursgate3", Label: "Paks", Enables: true, Active: true, Recorded: true,
+				ListFile: "/pfx/drive_c/users/steamuser/AppData/Local/Larian Studios/Baldur's Gate 3/PlayerProfiles/Public/modsettings.lsx",
+				Files: []core.FileLoadOrderEntry{
+					{Position: 1, Name: "GustavX", Placement: core.LoadOrderPlacedExternal},
+					{Position: 2, Name: "ImprovedUI.pak", Managed: true, SourceID: "nexusmods", ModID: "366", ModName: "ImpUI", Placement: core.LoadOrderPlacedOrder},
+					{Position: 3, Name: "A user's mod", Placement: core.LoadOrderPlacedExternal},
+					{Position: 4, Name: "Camera.pak", Managed: true, SourceID: "nexusmods", ModID: "945", ModName: "Native Camera Tweaks", Placement: core.LoadOrderPlacedDefault},
+				},
+				NotDeployed: []string{"Gone.pak"},
+				Findings: []core.LoadOrderFinding{{Code: core.LoadOrderFindingPakUnreadable, Severity: core.PluginSeverityWarning, File: "Zstd.pak",
+					Message: "Zstd.pak is not listed in modsettings.lsx, so the game will not load it: lmm could not read the module it declares (its meta.lsx is zstd-compressed, which lmm does not read) - reinstall the mod, or enable it with BG3 Mod Manager"}},
+			},
+		},
+		{
+			// #646: a deploy that could not enable the paks: the game has not
+			// written its mod list yet.
+			"file_load_order_result_list_missing",
+			core.FileLoadOrderResult{ID: "baldursgate3", Status: core.PluginListSkipped,
+				ListFile: "/pfx/drive_c/users/steamuser/AppData/Local/Larian Studios/Baldur's Gate 3/PlayerProfiles/Public/modsettings.lsx",
+				Findings: []core.LoadOrderFinding{{Code: core.LoadOrderFindingListMissing, Severity: core.PluginSeverityWarning, File: "modsettings.lsx",
+					Message: "modsettings.lsx is not there yet (/pfx/.../modsettings.lsx), so the paks lmm deploys are not enabled: run the game once so it writes its mod list, then `lmm deploy` (or `lmm verify --fix`) lists them"}}},
+		},
+		{
+			// #620: one load-order edit - a move.
+			"file_load_order_edit",
+			core.FileLoadOrderEdit{ID: "cyberpunk2077-archive", Op: core.LoadOrderOpMove, File: "b.archive", Before: "a.archive"},
+		},
+		{
+			// #620: `lmm load-order move ... --dry-run`'s document.
+			"file_load_order_edit_plan",
+			core.FileLoadOrderEditPlan{
+				GameID: "cyberpunk2077", Profile: "default", Active: true,
+				Edit:    core.FileLoadOrderEdit{ID: "cyberpunk2077-archive", Op: core.LoadOrderOpMove, File: "b.archive", Before: "a.archive"},
+				Changes: []string{"move b.archive before a.archive"},
+				Order:   &goldenLoadOrderReport,
+			},
+		},
+		{
+			// #620: what an applied load-order edit did, the list written.
+			"file_load_order_edit_result",
+			core.FileLoadOrderEditResult{
+				GameID: "cyberpunk2077", Profile: "default", Changed: true,
+				Changes: []string{"move b.archive before a.archive"},
+				List:    &goldenLoadOrderResult,
+				Order:   &goldenLoadOrderReport,
+			},
+		},
+		{
+			// #620: a collection import's file load order (CollectionImport.
+			// LoadOrders), its files tied to the collection's mods where the
+			// source says so.
+			"collection_load_order_summary",
+			core.CollectionLoadOrderSummary{ID: "cyberpunk2077-archive", Label: "Archives", Managed: true, FirstWins: true,
+				Files: []core.CollectionLoadOrderFile{{Name: "! fixes.archive", Mod: "Story Quest Fixes"}, {Name: "basegame_x.archive"}}},
+		},
+		{
+			// #646: a collection's Baldur's Gate 3 pak order, which lmm lists
+			// in the game's mod list (enables).
+			"collection_load_order_summary_paks",
+			core.CollectionLoadOrderSummary{ID: "baldursgate3", Label: "Paks", Managed: true, Enables: true,
+				Files: []core.CollectionLoadOrderFile{{Name: "ImpUI.pak", Mod: "ImpUI"}, {Name: "Override.pak"}}},
+		},
+		{
+			// #620: one file of a collection's load order.
+			"collection_load_order_file",
+			core.CollectionLoadOrderFile{Name: "! fixes.archive", Mod: "Story Quest Fixes"},
+		},
+		{
+			// #620: what a conversion did with a recipe's load order
+			// (ConvertedCollection.LoadOrders).
+			"converted_load_order",
+			core.ConvertedLoadOrder{ID: "cyberpunk2077-archive", Files: 275, Matched: 181},
+		},
+		{
+			// #605: one library's compatdata prefix, as prefix_status's
+			// candidates list each.
+			"prefix_candidate",
+			core.PrefixCandidate{Library: "/mnt/games/SteamLibrary", Path: "/mnt/games/SteamLibrary/steamapps/compatdata/489830/pfx", ModifiedAt: fixedTime},
+		},
+		{
+			// #605: a game whose adapter needs its prefix, and lmm cannot
+			// find one - the prefix_unresolved finding, never an error.
+			"prefix_status_unresolved",
+			core.PrefixStatus{
+				SteamAppID: "489830",
+				Problem:    "no Steam compatdata prefix for app 489830 in any Steam library: run the game once through Steam (with Proton), or set prefix: (`lmm game edit skyrim-se --prefix <dir>`)",
+				Needed:     true,
+				Finding:    core.FindingPrefixUnresolved,
 			},
 		},
 		{
@@ -3244,6 +5266,60 @@ func TestJSONGoldens(t *testing.T) {
 				&domain.Game{ID: "lethal-company"}, "Skinwalkers",
 				domain.LoaderKindBepInEx, "5.4.2100",
 				"the package depends on BepInEx-BepInExPack-5.4.2100"),
+		},
+		{
+			// #602: two mods' loader refusals collected into one, as an
+			// install-shaped Apply's decide step builds it. "mods" is the
+			// additive key; mod_name reads them as one phrase.
+			"loader_required_error_merged",
+			core.MergeLoaderRequirementsForTest(
+				core.NewLoaderRequirementForTest(&domain.Game{ID: "lethal-company"}, "Skinwalkers",
+					domain.LoaderKindBepInEx, "", "game-root-relative"),
+				core.NewLoaderRequirementForTest(&domain.Game{ID: "lethal-company"}, "MoreCompany",
+					domain.LoaderKindBepInEx, "", "game-root-relative")),
+		},
+		{
+			// #602: an import refused before anything was written. The same
+			// document an incomplete import carries, with the additive
+			// "refused" and "loader_required" keys and every item's
+			// "refusal" code - the refused mod's, and the held-back one's.
+			"profile_import_result_refused",
+			core.ProfileImportResult{
+				ProfileName: "modded", Failed: 2,
+				Failures: []core.ItemFailure{
+					{SourceID: "thunderstore", ModID: "MoreCompany", Name: "MoreCompany",
+						Reason: "held back: another mod refused, so nothing was written", Refusal: core.RefusalHeldBack},
+					{SourceID: "thunderstore", ModID: "Skinwalkers", Name: "Skinwalkers",
+						Reason: "download failed: Skinwalkers needs the BepInEx mod loader", Refusal: core.RefusalLoaderRequired},
+				},
+				Refused: true,
+				LoaderRequired: core.NewLoaderRequirementForTest(&domain.Game{ID: "lethal-company"}, "Skinwalkers",
+					domain.LoaderKindBepInEx, "", "game-root-relative"),
+			},
+		},
+		{
+			// #602: the install batch's refused document - still an
+			// InstallResult (exit 0), every mod in Failed and Skipped with
+			// its refusal code.
+			"install_result_refused",
+			core.InstallResult{
+				Installed: nil,
+				Skipped: []core.InstalledRef{
+					{SourceID: "thunderstore", ModID: "MoreCompany", Name: "MoreCompany", Version: "1.0.0",
+						Reason: "held back: another mod refused, so nothing was written", Refusal: core.RefusalHeldBack},
+					{SourceID: "thunderstore", ModID: "Skinwalkers", Name: "Skinwalkers", Version: "5.0.0",
+						Reason: "download failed: Skinwalkers needs the BepInEx mod loader", Refusal: core.RefusalLoaderRequired},
+				},
+				Failed: []core.InstalledRef{
+					{SourceID: "thunderstore", ModID: "MoreCompany", Name: "MoreCompany", Version: "1.0.0",
+						Reason: "held back: another mod refused, so nothing was written", Refusal: core.RefusalHeldBack},
+					{SourceID: "thunderstore", ModID: "Skinwalkers", Name: "Skinwalkers", Version: "5.0.0",
+						Reason: "download failed: Skinwalkers needs the BepInEx mod loader", Refusal: core.RefusalLoaderRequired},
+				},
+				Refused: true,
+				LoaderRequired: core.NewLoaderRequirementForTest(&domain.Game{ID: "lethal-company"}, "Skinwalkers",
+					domain.LoaderKindBepInEx, "", "game-root-relative"),
+			},
 		},
 		{
 			// `lmm version --json` and GET /api/v1/updates/lmm (#568): a
@@ -3361,4 +5437,181 @@ func TestJSONGoldens(t *testing.T) {
 			require.Equal(t, string(want), string(b)+"\n", "%s JSON shape drifted from the recorded golden", tt.name)
 		})
 	}
+}
+
+// collectionImportFixture is one version-1 collection import plan's
+// collection half (#621), shared by the goldens that carry it.
+func collectionImportFixture() *core.CollectionImport {
+	return &core.CollectionImport{
+		FormatVersion: 1, Container: true, Input: core.CollectionFromFile,
+		ID: "2f8c7a3e-0000-4000-8000-000000000001", Version: 3,
+		Name: "Welcome to Night City", ProfileName: "coop",
+		Author: "curator", Description: "A curated list.", InstallInstructions: "Run the game once first.",
+		Origin:    &domain.CollectionOrigin{SourceID: "nexusmods", Slug: "iszwwe", Revision: 484, Author: "curator"},
+		Game:      domain.CollectionGame{Name: "Cyberpunk 2077", SteamAppID: "1091500", Sources: map[string]string{"nexusmods": "cyberpunk2077"}},
+		GameID:    "cyber",
+		MatchedBy: "steam_app_id",
+		Requires:  []string{"external"},
+		Items: []core.CollectionImportItem{
+			{SourceID: "nexusmods", ModID: "1", Name: "Much Better Ammo", Version: "1.8.0"},
+		},
+		External:        []domain.CollectionExternalItem{{Name: "CET", URL: "https://example.invalid/cet", Instructions: "Install by hand."}},
+		Hooks:           []core.ImportHook{{Hook: "install.after_all", Command: "/home/author/bin/after.sh"}},
+		HooksImportable: true,
+		Overrides:       []string{"engine/config/user.ini"},
+		Warnings:        []string{"the container's signature (collection.yaml.sig) was not checked: this version of lmm does not verify collection signatures"},
+	}
+}
+
+// convertedCollectionFixture is a converted NexusMods collection (#607) as
+// its import plan carries it.
+func convertedCollectionFixture() *core.ConvertedCollection {
+	return &core.ConvertedCollection{
+		SourceID: "nexusmods", Slug: "xk05aw", Revision: 325, Name: "Essential Mods",
+		URL: "https://www.nexusmods.com/games/skyrimspecialedition/collections/xk05aw", Author: "curator",
+		Items: []core.ConvertedCollectionItem{
+			{ID: "30379:400000", Name: "SKSE64", Version: "2.2.6", ModID: "30379", FileID: "400000",
+				URL:   "https://www.nexusmods.com/skyrimspecialedition/mods/30379?tab=files&file_id=400000",
+				State: core.CollectionItemManualDownload, UpdatePolicy: "exact", ModType: "dinput"},
+			{ID: "3863:1", Name: "SkyUI", Version: "5.2", ModID: "3863", FileID: "1",
+				State: core.CollectionItemManualDownload, Optional: true, UpdatePolicy: "exact", Installer: true},
+			{ID: "item:2", Name: "ENB Series", URL: "https://enbdev.example", State: core.CollectionItemExternal},
+		},
+		Counts:      map[core.CollectionItemState]int{core.CollectionItemManualDownload: 2, core.CollectionItemExternal: 1},
+		Features:    []string{"external", "fomod", "list", "mod_type:dinput", "optional", "plugin_order"},
+		Unsupported: []core.UnsupportedCollectionFeature{{Feature: "plugin_order"}},
+		Tools:       []core.CollectionTool{{Name: "SSEEdit", Exe: `Data\SSEEdit 4.1.5f\SSEEdit.exe`}},
+		Notes: []string{
+			"The collection lists 1 tool shortcut(s) (SSEEdit); lmm neither creates nor runs a collection's tools.",
+		},
+		Optional: []string{"3863:1"}, AccountTier: "free", ManualDownload: true,
+	}
+}
+
+// goldenPluginRules is a profile's plugin rules, as the #617 goldens
+// carry them: a group, and a plugin placed in it after another.
+var goldenPluginRules = domain.PluginRules{
+	Groups:  []domain.PluginGroup{{Name: "Late Loaders", After: []string{"default"}}},
+	Plugins: []domain.PluginRule{{Name: "Patch.esp", Group: "Late Loaders", After: []string{"SkyUI_SE.esp"}}},
+}
+
+// goldenPluginOrderEntry is the #617 goldens' rule-placed plugin.
+var goldenPluginOrderEntry = core.PluginOrderEntry{
+	Position: 4, Name: "Patch.esp", Active: true,
+	Masters: []string{"Skyrim.esm", "Absent.esm"}, MissingMasters: []string{"Absent.esm"},
+	Managed: true, SourceID: "nexusmods", ModID: "1234", ModName: "Sample Patch",
+	Placement:   core.PluginPlacementRule,
+	Constraints: []core.PluginOrderEdge{{From: "SkyUI_SE.esp", To: "Patch.esp", Reason: core.PluginEdgeAfter}},
+}
+
+// goldenPluginOrderReport is `lmm plugins list`'s document for the #617
+// goldens.
+var goldenPluginOrderReport = core.PluginOrderReport{
+	GameID: "skyrim-se", Profile: "default", Active: true, Sorted: true,
+	ListFile: "/pfx/drive_c/users/steamuser/AppData/Local/Skyrim Special Edition/Plugins.txt",
+	Plugins: []core.PluginOrderEntry{
+		{Position: 1, Name: "Skyrim.esm", Active: true, Master: true, Placement: core.PluginPlacementImplicit},
+		{Position: 2, Name: "ccQDRSSE001-SurvivalMode.esl", Active: true, Master: true, Light: true, Placement: core.PluginPlacementExternal},
+		{Position: 3, Name: "SkyUI_SE.esp", Active: true, Managed: true, SourceID: "nexusmods", ModID: "12604", ModName: "SkyUI", Placement: core.PluginPlacementOrder},
+		goldenPluginOrderEntry,
+		{Position: 5, Name: "Optional.esp", Managed: true, SourceID: "nexusmods", ModID: "99", ModName: "Optional", Placement: core.PluginPlacementNew},
+	},
+	NotDeployed: []domain.PluginEntry{{Name: "Removed.esp", Enabled: false}},
+	Rules:       goldenPluginRules,
+	Findings: []core.PluginFinding{{Code: core.PluginFindingMissingMaster, Severity: core.PluginSeverityError, Plugin: "Patch.esp",
+		Missing: []string{"Absent.esm"},
+		Message: "Patch.esp needs the master(s) Absent.esm (not installed) - the game will not start with it active: install and activate them, or deactivate it"}},
+}
+
+// #620's load-order golden values.
+var (
+	goldenLoadOrderFinding = core.LoadOrderFinding{
+		Code: core.LoadOrderFindingUnencodable, Severity: core.PluginSeverityWarning, File: "bad\x01.archive",
+		Message: "\"bad\\x01.archive\" cannot be written to modlist.txt (its name has a control character), so it is left out and loads after the listed files - rename it",
+	}
+	goldenLoadOrderResult = core.FileLoadOrderResult{
+		ID: "cyberpunk2077-archive", Status: core.PluginListWritten,
+		ListFile: "/games/cyberpunk2077/archive/pc/mod/modlist.txt", Files: 3, External: 1,
+		Findings: []core.LoadOrderFinding{goldenLoadOrderFinding},
+	}
+	goldenLoadOrderReport = core.FileLoadOrderReport{
+		GameID: "cyberpunk2077", Profile: "default", ID: "cyberpunk2077-archive", Label: "Archives",
+		ListFile: "/games/cyberpunk2077/archive/pc/mod/modlist.txt", FirstWins: true, Active: true, Recorded: true,
+		Files: []core.FileLoadOrderEntry{
+			{Position: 1, Name: "b.archive", Managed: true, SourceID: "nexusmods", ModID: "29152", ModName: "Story Quest Fixes", Placement: core.LoadOrderPlacedOrder},
+			{Position: 2, Name: "mine.archive", Placement: core.LoadOrderPlacedExternal},
+			{Position: 3, Name: "a.archive", Managed: true, SourceID: "nexusmods", ModID: "33808", ModName: "Shadows Fix", Placement: core.LoadOrderPlacedDefault},
+		},
+		NotDeployed: []string{"gone.archive"},
+		Findings:    []core.LoadOrderFinding{goldenLoadOrderFinding},
+	}
+)
+
+// sampleHandOffs is the #638 goldens' hand-offs: a mod_path file and a
+// game-root one, from one removed mod to two heirs.
+func sampleHandOffs() []core.HandOff {
+	from := core.HandOffMod{SourceID: "nexusmods", ModID: "42", Name: "Sample Mod"}
+	return []core.HandOff{
+		{Path: "Data/shared.esp", From: from, To: core.HandOffMod{SourceID: "nexusmods", ModID: "7", Name: "Realistic Needs"}},
+		{Path: "d3d11.dll", Root: domain.RootInstallPath, From: from, To: core.HandOffMod{SourceID: "local", ModID: "reshade", Name: "ReShade"}},
+	}
+}
+
+// sampleHeals is one #662 heal, for the plan goldens.
+func sampleHeals() []core.StoredFilesHeal {
+	return []core.StoredFilesHeal{{SourceID: "nexusmods", ModID: "42", Name: "Some Mod", Version: "2.0", Dropped: []core.MixedVersion{
+		{Version: "1.0", Files: []core.MixedVersionFile{{ID: "11", FileName: "main-1.0.zip"}}},
+	}, Kept: []core.MixedVersion{
+		{Version: "0.9", Files: []core.MixedVersionFile{{ID: "31", FileName: "textures-0.9.zip"}}},
+	}}}
+}
+
+// sampleCuratorMixed is one #662 collection note, for the plan goldens.
+func sampleCuratorMixed() []core.CuratorMixedFiles {
+	return []core.CuratorMixedFiles{{SourceID: "nexusmods", ModID: "77", Name: "Curated Mod", Versions: []core.MixedVersion{
+		{Version: "1.0", Files: []core.MixedVersionFile{{ID: "71", FileName: "curated-1.0.zip"}}},
+		{Version: "1.1", Files: []core.MixedVersionFile{{ID: "72", FileName: "curated-1.1.zip"}}},
+	}}}
+}
+
+// goldenCachePruneEntry is the cache prune goldens' plain entry (#678).
+var goldenCachePruneEntry = core.CachePruneEntry{
+	GameID: "skyrim-se", SourceID: "nexusmods", ModID: "12345", ModName: "SkyUI",
+	Version: "5.1", Bytes: 2048,
+}
+
+// goldenCachePruneVariant is a variant entry: a FOMOD install's tree.
+var goldenCachePruneVariant = core.CachePruneEntry{
+	GameID: "skyrim-se", SourceID: "nexusmods", ModID: "12345", ModName: "SkyUI",
+	Version: "5.0", Variant: "abcdef123456", Bytes: 1024,
+}
+
+// goldenCacheGameStatus is one game's cache, shared with another game.
+var goldenCacheGameStatus = core.CacheGameStatus{
+	GameID: "skyrim-se", GameName: "Skyrim Special Edition", Path: "/home/user/.local/share/lmm/cache/skyrim-se",
+	SharedWith: []string{"skyrim-vr"}, Bytes: 1073741824, Mods: 12, Versions: 30,
+	ReclaimableBytes: 536870912, ReclaimableVersions: 4,
+	Uninstalled: []core.CacheUninstalledMod{goldenCacheUninstalled}, UninstalledBytes: 4096,
+}
+
+// goldenCacheUninstalled is a mod nothing references (#678 review S5).
+var goldenCacheUninstalled = core.CacheUninstalledMod{
+	GameID: "skyrim-se", SourceID: "nexusmods", ModID: "999", Versions: 2, Bytes: 4096,
+}
+
+// goldenUnknownGameMod is the owner's stray row (#687).
+var goldenUnknownGameMod = core.UnknownGameMod{
+	SourceID: "curseforge", ModID: "26886", Name: "TradeSkillMaster", Profile: "EllesmereUI+", Version: "2.14.3",
+}
+
+// goldenUnknownGame is a removable unknown game (#687), holding another
+// program's files (#688).
+var goldenUnknownGame = core.UnknownGame{
+	GameID: "1", Mods: []core.UnknownGameMod{goldenUnknownGameMod}, DeployRecords: 3, HeldRecords: 756, Removable: true,
+}
+
+// goldenUnknownGameKept is one a prune keeps, with the reason (#687).
+var goldenUnknownGameKept = core.UnknownGame{
+	GameID: "old-game", Mods: []core.UnknownGameMod{{SourceID: "nexusmods", ModID: "12", Profile: "default"}},
+	DeployRecords: 1, KeptReason: "1 file lmm deployed is still in /games/old/Data (a.esp), and no game in games.yaml records it: add the game back to games.yaml and run `lmm purge`, or delete that file, then prune again",
 }

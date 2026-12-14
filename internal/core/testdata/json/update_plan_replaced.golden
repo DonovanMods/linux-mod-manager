@@ -1,0 +1,45 @@
+{
+  "mod": {
+    "id": "26886",
+    "source_id": "curseforge",
+    "name": "TradeSkillMaster",
+    "version": "4.15.9",
+    "author": "",
+    "summary": "",
+    "description": "",
+    "game_id": "",
+    "category": "",
+    "downloads": 0,
+    "picture_url": "",
+    "source_url": "",
+    "files": [],
+    "dependencies": [],
+    "profile_name": "",
+    "update_policy": "notify",
+    "installed_at": "0001-01-01T00:00:00Z",
+    "enabled": false,
+    "deployed": false,
+    "link_method": "symlink",
+    "manual_download": false,
+    "convert_paks": false
+  },
+  "locked": false,
+  "pinned": false,
+  "recompile_needed": false,
+  "replaced_files": [
+    {
+      "source_id": "curseforge",
+      "mod_id": "26886",
+      "mod_name": "TradeSkillMaster",
+      "paths": [
+        {
+          "path": "Interface/AddOns/TradeSkillMaster/App/API.lua"
+        },
+        {
+          "path": "Interface/AddOns/TradeSkillMaster/TradeSkillMaster.toc"
+        }
+      ],
+      "note": "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as an addon's own updater), and will be kept; the game will not get v4.15.11 until they are restored (`lmm mod restore 26886 -s curseforge`)"
+    }
+  ]
+}

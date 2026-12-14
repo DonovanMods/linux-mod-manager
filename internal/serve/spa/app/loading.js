@@ -11,6 +11,7 @@
 import { useEffect, useRef, useState } from "./render.js";
 import { loadingMinShownMillis, loadingShowDelayMillis } from "./timers.js";
 import { countOf } from "./modrows.js";
+import { verifyPhaseLabels } from "./progress.js";
 
 /**
  * useShownWhile is true while `active` has held for the show delay, and
@@ -66,21 +67,28 @@ export const PENDING_READS = ["updates", "health", "conflicts", "snapshots"];
  * mods the profile has, when the library has answered (null until then);
  * `progress` is the newest read_progress frame for this load, if any
  * (internal/serve/read_progress.go) - its total is the number actually
- * being walked, which is the one to state once known.
+ * being walked, which is the one to state once known. A frame carrying a
+ * notice (issue 671: a source waiting out a rate limit) adds it, in core's
+ * sentence, until the next tick replaces the frame.
  */
 export function pendingReadLabel(read, { mods = null, progress = null } = {}) {
+  const label = pendingReadBase(read, { mods, progress });
+  return progress?.notice ? `${label} ${progress.notice}` : label;
+}
+
+function pendingReadBase(read, { mods, progress }) {
   const total = progress?.total > 0 ? progress.total : mods;
   const position =
-    progress?.total > 0 ? ` (${progress.index}/${progress.total})` : "";
+    progress?.total > 0
+      ? ` (${groupDigits(progress.index)}/${groupDigits(progress.total)})`
+      : "";
   switch (read) {
     case "updates":
       return total
         ? `Checking ${countOf(total, "mod")} for updates${position}…`
         : "Checking for updates…";
     case "health":
-      return total
-        ? `Verifying ${countOf(total, "mod")}${position}…`
-        : "Verifying your mods…";
+      return verifyPhaseLabel(progress?.phase, position, total);
     case "conflicts":
       return "Checking for file conflicts…";
     case "snapshots":
@@ -88,6 +96,34 @@ export function pendingReadLabel(read, { mods = null, progress = null } = {}) {
     default:
       return "Loading…";
   }
+}
+
+/**
+ * verifyPhaseLabel is the Health read's line for the verify pass its newest
+ * frame names (issue 677: core.VerifyPhase, carried as read_progress.go's
+ * phase), in the words the activity tray uses for a verify --fix job's
+ * passes (progress.js's verifyPhaseLabels). The version pass - and a frame
+ * naming none - counts mods; the later passes count what they walk, or say
+ * only what they are doing when they have no position. A phase this page
+ * does not know still has its position said, without calling it mods.
+ * Without them the line held the version pass's last tick ("16/16") for
+ * most of a long verify.
+ */
+function verifyPhaseLabel(phase, position, total) {
+  if (!phase || phase === "versions") {
+    return total
+      ? `Verifying ${countOf(total, "mod")}${position}…`
+      : "Verifying your mods…";
+  }
+  const label = verifyPhaseLabels[phase] ?? "Verifying your mods";
+  return `${label}${position}…`;
+}
+
+/** groupDigits is n with its thousands grouped ("23,236"): a deployed-files
+ * pass counts tens of thousands. One fixed grouping, as the rest of the
+ * page's English is fixed. */
+function groupDigits(n) {
+  return Number(n).toLocaleString("en-US");
 }
 
 /** pendingReadDone is what the live region says once read has answered,

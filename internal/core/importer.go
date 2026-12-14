@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
@@ -22,6 +24,38 @@ type ImportOptions struct {
 	SourceID    string // Explicit source (empty = auto-detect or "local")
 	ModID       string // Explicit mod ID (empty = auto-detect or generate)
 	ProfileName string // Target profile
+
+	// fomod is what a FOMOD installer in the archive is installed with
+	// (#614); the zero value records no choices. Set by the service flows
+	// that know the target profile and the caller's answers.
+	fomod fomodInput
+	// treeFileID is the source file the archive is (#610): its file list
+	// and patches (fomod's, picked by forFile) apply to the archive's tree
+	// after the resolve, and name its variant. Empty applies none.
+	treeFileID string
+	// entryFor, when set, names the cache entry the ingest commits to from
+	// the one its identity and tree name (#639): the entry the archive's
+	// set of source files is, never another set's of the same version.
+	// Nil keeps that key.
+	entryFor func(cache.Key) cache.Key
+	// stage holds the ingested tree outside the cache (#644): the ingest
+	// commits nothing, and ImportResult.staged is the tree, for the flow to
+	// commit (stagedEntry.commit) once every refusal has passed - so a
+	// refused import or update never changes an entry it would have
+	// written over, another profile's included.
+	stage bool
+	// onExtract, when set, is called once, right before the ingest
+	// extracts the archive (#664) - never for one it copies or keeps
+	// whole. An update from a file reports its extracting step with it.
+	onExtract func()
+}
+
+// entry is k, or the entry entryFor names for it.
+func (o ImportOptions) entry(k cache.Key) cache.Key {
+	if o.entryFor == nil {
+		return k
+	}
+	return o.entryFor(k)
 }
 
 // ImportResult contains the outcome of importing a local mod
@@ -42,6 +76,86 @@ type ImportResult struct {
 	// from the staleness fingerprint on both sides of the comparison. Empty
 	// for every other deploy mode.
 	RetainedFileID string `json:"retained_file_id,omitempty"`
+
+	// fomod is the FOMOD resolve outcome when the archive was an installer
+	// (#614): Mod.Variant is its variant, and the flow records its choices.
+	fomod *fomodResolved
+	// staged is the ingested tree when ImportOptions.stage held it outside
+	// the cache, at Mod's key; nil otherwise.
+	staged *stagedEntry
+}
+
+// stagedEntry is an ingest's tree held outside the cache until its flow
+// commits it (#644: ImportOptions.stage). It is laid out as a cache entry
+// of a private cache rooted in the staging directory, so a flow reads it -
+// lists its files, asks its conflicts, stamps its markers - as it reads
+// the entry it becomes.
+type stagedEntry struct {
+	// root is the staging directory; removing it discards the tree.
+	root string
+	// cache is the private cache rooted at root.
+	cache *cache.Cache
+	// key is the key the tree is staged at.
+	key cache.Key
+}
+
+// path is the staged tree's directory.
+func (st *stagedEntry) path() string { return st.cache.ModPath(st.key) }
+
+// commit moves the staged tree into c as k's entry - replacing the entry
+// k names, never another key's (cache.Claim), and never anything at k's
+// path that is not a directory - and reports whether that entry did not
+// exist until now - what a failed flow may discard, never an entry it
+// found (#639). discard still owns the staging directory either way.
+func (st *stagedEntry) commit(ctx context.Context, c *cache.Cache, k cache.Key) (created bool, err error) {
+	dst := c.ModPath(k)
+	if info, err := os.Lstat(dst); err == nil && !info.IsDir() {
+		return false, fmt.Errorf("%s is not a cache entry", dst)
+	}
+	if err := c.Claim(k); err != nil {
+		return false, err
+	}
+	created = entryAbsent(dst)
+	staging := dst + ".staging"
+	if err := os.RemoveAll(staging); err != nil {
+		return false, fmt.Errorf("clearing staging cache: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return false, fmt.Errorf("creating cache directory: %w", err)
+	}
+	if err := stagedRename(st.path(), staging); err != nil {
+		// A staging root on another filesystem than the cache.
+		if err := copyDir(ctx, st.path(), staging); err != nil {
+			_ = os.RemoveAll(staging)
+			return false, fmt.Errorf("moving to cache: %w", err)
+		}
+	}
+	if err := commitStagedCache(k, dst, staging); err != nil {
+		_ = os.RemoveAll(staging)
+		return false, err
+	}
+	return created, nil
+}
+
+// stagedRename moves a staged tree beside its cache entry: os.Rename, a
+// variable only so a test can make it fail as a rename across filesystems
+// does, which commit answers with a copy.
+var stagedRename = os.Rename
+
+// discard removes the staging directory and whatever tree is left in it.
+// Safe on a nil entry and after a commit.
+func (st *stagedEntry) discard() error {
+	if st == nil {
+		return nil
+	}
+	return os.RemoveAll(st.root)
+}
+
+// entryAbsent reports that nothing lives at path: a commit there creates
+// its entry (stagedEntry.commit).
+func entryAbsent(path string) bool {
+	_, err := os.Lstat(path)
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // Importer handles importing mods from local archive files
@@ -86,6 +200,14 @@ type Importer struct {
 	// it nil and makes no such refusal, exactly as it makes none of the
 	// other Service-scoped checks.
 	claimArchive func(game *domain.Game, modName string, members []string) error
+	// resolveFomod is the FOMOD resolve step (#614), run on the extracted
+	// tree before the adapter's layout. Nil for a standalone NewImporter,
+	// which has no service to run it with: such an archive is cached as
+	// extracted, as before.
+	resolveFomod func(mod *domain.Mod, archiveName, tree string, in fomodInput) (*fomodResolved, error)
+	// applyTree is the tree-inputs step (#610, Service.applyTreeInputs):
+	// a file list and patches, after the resolve.
+	applyTree func(mod *domain.Mod, fileID, tree string, in domain.TreeInputs) error
 }
 
 // NewImporter creates a new Importer that stages extraction in the OS temp
@@ -110,6 +232,10 @@ func (s *Service) newImporter(game *domain.Game) *Importer {
 	imp.stagingRoot = s.stagingRoot()
 	imp.resolveMergeCompiler = s.adapterCompiler
 	imp.claimArchive = s.requireAdapterClaim
+	imp.resolveFomod = s.resolveFomod
+	imp.applyTree = func(mod *domain.Mod, fileID, tree string, in domain.TreeInputs) error {
+		return s.applyTreeInputs(game, mod, fileID, tree, in)
+	}
 	imp.log = s.logger()
 	// #353: a resolution failure here (a games.yaml naming an adapter this
 	// build does not ship) is reported by the flow's own AdapterFor call,
@@ -192,9 +318,30 @@ func (i *Importer) importWithIdentity(ctx context.Context, archivePath string, g
 
 	sourceID, modID, version, autoDetected := ident.sourceID, ident.modID, ident.version, ident.autoDetected
 
+	// c is the cache the ingest writes: the real one, or - staged (#644) -
+	// a private one in the staging root, handed to the flow to commit.
+	c := i.cache
+	var staged *stagedEntry
+	if opts.stage {
+		root, err := newStagingDir(i.stagingRoot, importEntryStagingPrefix+"*")
+		if err != nil {
+			return nil, err
+		}
+		staged = &stagedEntry{root: root, cache: cache.New(root)}
+		c = staged.cache
+		defer func() {
+			if err != nil {
+				_ = staged.discard()
+			}
+		}()
+	}
+
 	var modName string
 	var fileCount int
 	var retainedFileID string
+	var resolved *fomodResolved
+	// committed is the entry the ingest wrote (#639: ImportOptions.entry).
+	var committed cache.Key
 
 	// #256: whether filename is the game's NATIVE merge format
 	// (mc.IsNativeMergeSource - the seam-routed successor to core's static
@@ -252,8 +399,9 @@ func (i *Importer) importWithIdentity(ctx context.Context, archivePath string, g
 
 		modName = importedModName(game, kind, filename, version, nil)
 
-		cacheMod := &domain.Mod{ID: modID, SourceID: sourceID, Version: version, GameID: game.ID}
-		cachePath, stagePath, err := prepareUnseededStaging(i.cache, game, cacheMod)
+		committed = opts.entry(cache.Key{GameID: game.ID, SourceID: sourceID, ModID: modID, Version: version})
+		cacheMod := &domain.Mod{ID: modID, SourceID: sourceID, Version: version, GameID: game.ID, Variant: committed.Variant}
+		cachePath, stagePath, err := prepareUnseededStaging(c, game, cacheMod)
 		if err != nil {
 			return nil, err
 		}
@@ -278,7 +426,7 @@ func (i *Importer) importWithIdentity(ctx context.Context, archivePath string, g
 			}
 			fileCount = 1
 		}
-		if err := commitStagedCache(cachePath, stagePath); err != nil {
+		if err := commitStagedCache(committed, cachePath, stagePath); err != nil {
 			return nil, err
 		}
 		retainedFileID = filename
@@ -286,16 +434,35 @@ func (i *Importer) importWithIdentity(ctx context.Context, archivePath string, g
 		// Copy mode: just copy the file as-is to cache (don't extract)
 		modName = importedModName(game, kind, filename, version, nil)
 
-		cachePath := i.cache.ModPath(game.ID, sourceID, modID, version)
+		entryKey := opts.entry(cache.Key{GameID: game.ID, SourceID: sourceID, ModID: modID, Version: version})
+		committed = entryKey
+		cachePath := c.ModPath(entryKey)
 
-		// Remove existing cache if present (re-import case). A failed removal
+		// Remove existing cache if present (re-import case) - only this
+		// key's own entry, never a colliding key's (#614). A failed removal
 		// can leave stale content that an otherwise successful copy would not
 		// expose, so surface it instead of relying on a later write to fail.
+		if err := c.Claim(entryKey); err != nil {
+			return nil, err
+		}
+		// #678: read before the removal below, so a re-import restores the
+		// entry's first commit time (its stamp, or its modification time
+		// for an entry from before stamps); a new entry is committed now.
+		firstCommit, existed := cache.PreviousCommit(cachePath)
+		if !existed {
+			firstCommit = time.Now()
+		}
 		if err := os.RemoveAll(cachePath); err != nil {
 			return nil, fmt.Errorf("removing existing cache directory: %w", err)
 		}
 		if err := os.MkdirAll(cachePath, 0755); err != nil {
 			return nil, fmt.Errorf("creating cache directory: %w", err)
+		}
+		if err := cache.StampKey(cachePath, entryKey); err != nil {
+			return nil, err
+		}
+		if err := cache.MarkCommitted(cachePath, firstCommit); err != nil {
+			return nil, err
 		}
 
 		// Copy the file to cache using streaming to avoid memory spikes
@@ -307,7 +474,7 @@ func (i *Importer) importWithIdentity(ctx context.Context, archivePath string, g
 	default:
 		// Extract mode: validate and extract the archive
 		if !i.extractor.CanExtract(archivePath) {
-			return nil, fmt.Errorf("unsupported archive format: %s", filepath.Ext(archivePath))
+			return nil, fmt.Errorf("%w: %s", ErrUnsupportedArchive, filepath.Ext(archivePath))
 		}
 
 		// Extract to a staging directory first
@@ -321,7 +488,18 @@ func (i *Importer) importWithIdentity(ctx context.Context, archivePath string, g
 			}
 		}()
 
+		// The extraction checks the staging filesystem's free space; the
+		// cache's is checked here too when it is another one, since the
+		// tree is then copied rather than renamed into it (#658).
+		realEntry := i.cache.ModPath(cache.Key{GameID: game.ID, SourceID: sourceID, ModID: modID, Version: version})
+		if err := i.extractor.preflightOtherFilesystem(ctx, archivePath, tempDir, realEntry); err != nil {
+			return nil, err
+		}
+
 		extractedPath := filepath.Join(tempDir, "extracted")
+		if opts.onExtract != nil {
+			opts.onExtract()
+		}
 		if err := i.extractor.Extract(ctx, archivePath, extractedPath); err != nil {
 			return nil, fmt.Errorf("extracting archive: %w", err)
 		}
@@ -350,6 +528,36 @@ func (i *Importer) importWithIdentity(ctx context.Context, archivePath string, g
 		// caller can reach the ingest without planning first (#359). It
 		// lands before the cache commit, so nothing is deployed and nothing
 		// is recorded.
+		// #614: a FOMOD installer becomes the tree its choices install,
+		// after the name is derived (the plan names it from the archive)
+		// and before the adapter lays it out.
+		if i.resolveFomod != nil {
+			fx := opts.fomod
+			if fx.archiveMD5 == nil {
+				// #609: hashed only if a pinned replay asks.
+				fx.archiveMD5 = archiveSum("", archivePath)
+			}
+			if resolved, err = i.resolveFomod(&domain.Mod{ID: modID, SourceID: sourceID, Name: modName, Version: version, GameID: game.ID}, filename, extractedPath, fx); err != nil {
+				return nil, err
+			}
+		}
+		// #610: the file's list and patches, as an acquire applies them.
+		if tree := opts.fomod.forFile(opts.treeFileID).tree; opts.treeFileID != "" && !tree.IsZero() && i.applyTree != nil {
+			if err := i.applyTree(&domain.Mod{ID: modID, SourceID: sourceID, Name: modName, Version: version, GameID: game.ID}, opts.treeFileID, extractedPath, tree); err != nil {
+				return nil, err
+			}
+			fomodPart := ""
+			if resolved != nil {
+				fomodPart = resolved.variant
+			}
+			withTree := fomodResolved{}
+			if resolved != nil {
+				withTree = *resolved
+			}
+			withTree.variant = treeInputsVariant(fomodPart, map[string]domain.TreeInputs{opts.treeFileID: tree})
+			resolved = &withTree
+		}
+
 		layout, err := i.layoutExtracted(game, modName, extractedPath)
 		if err != nil {
 			return nil, err
@@ -358,13 +566,27 @@ func (i *Importer) importWithIdentity(ctx context.Context, archivePath string, g
 			i.log.Warn(w, "archive", filename, "game", game.ID)
 		}
 
-		// Move extracted files to cache
-		cachePath := i.cache.ModPath(game.ID, sourceID, modID, version)
+		// Move extracted files to cache, stamped as this key's entry (#614),
+		// a FOMOD's under its resolved variant.
+		entryKey := cache.Key{GameID: game.ID, SourceID: sourceID, ModID: modID, Version: version}
+		if resolved != nil {
+			entryKey.Variant = resolved.variant
+		}
+		entryKey = opts.entry(entryKey)
+		committed = entryKey
+		cachePath := c.ModPath(entryKey)
 		if err := os.MkdirAll(filepath.Dir(cachePath), 0755); err != nil {
 			return nil, fmt.Errorf("creating cache directory: %w", err)
 		}
+		if err := cache.StampKey(extractedPath, entryKey); err != nil {
+			return nil, err
+		}
 
-		// Remove existing cache if present (re-import case)
+		// Remove existing cache if present (re-import case) - only this
+		// key's own entry, never a colliding key's (#614).
+		if err := c.Claim(entryKey); err != nil {
+			return nil, err
+		}
 		if err := os.RemoveAll(cachePath); err != nil {
 			return nil, fmt.Errorf("removing existing cache for re-import: %w", err)
 		}
@@ -377,7 +599,7 @@ func (i *Importer) importWithIdentity(ctx context.Context, archivePath string, g
 		}
 
 		// Count extracted files
-		files, err := i.cache.ListFiles(game.ID, sourceID, modID, version)
+		files, err := c.ListFiles(entryKey)
 		if err != nil {
 			return nil, fmt.Errorf("listing cached files: %w", err)
 		}
@@ -391,13 +613,21 @@ func (i *Importer) importWithIdentity(ctx context.Context, archivePath string, g
 		Version:  version,
 		GameID:   game.ID,
 	}
+	// The entry written: the resolved installer's variant (#614), or the
+	// file-set entry entryFor named (#639).
+	mod.Variant = committed.Variant
 
+	if staged != nil {
+		staged.key = committed
+	}
 	return &ImportResult{
 		Mod:            mod,
 		FilesExtracted: fileCount,
 		LinkedSource:   sourceID,
 		AutoDetected:   autoDetected,
 		RetainedFileID: retainedFileID,
+		fomod:          resolved,
+		staged:         staged,
 	}, nil
 }
 
@@ -451,7 +681,7 @@ func matchImportedFile(files []domain.DownloadableFile, archiveFilename, version
 // non-fatal and keep the import marker-less. Unexported with the archive-
 // import lift (#291): PlanAdopt and ImportArchive are its only callers.
 func (s *Service) resolveImportedFile(ctx context.Context, game *domain.Game, sourceID string, sourceMod *domain.Mod, archiveFilename, version string, allowVersionFallback bool) (*domain.DownloadableFile, error) {
-	files, err := s.GetModFiles(ctx, game, sourceID, sourceMod)
+	files, err := s.GetModFiles(withFreshFileLists(ctx), game, sourceID, sourceMod) // #676: matched against a file in hand - the source's own list
 	if err != nil {
 		return nil, fmt.Errorf("listing source files: %w", err)
 	}
@@ -470,13 +700,18 @@ func (s *Service) resolveImportedFile(ctx context.Context, game *domain.Game, so
 // lift (#291): ApplyAdopt and ImportArchive call it from inside their own
 // beginOp, and core's tests reach it through MarkImportedFileCompleteForTest.
 func (s *Service) markImportedFileComplete(ctx context.Context, game *domain.Game, mod *domain.Mod, fileID string) error {
-	gameCache := s.GetGameCache(game)
-	members, err := gameCache.ListFiles(game.ID, mod.SourceID, mod.ID, mod.Version)
+	return markFileCompleteIn(s.GetGameCache(game), modCacheKey(game.ID, *mod), fileID)
+}
+
+// markFileCompleteIn stamps fileID's completion marker, every member of the
+// entry k in c attributed to it, into that entry - the real cache's, or a
+// staged tree's (#644).
+func markFileCompleteIn(c *cache.Cache, k cache.Key, fileID string) error {
+	members, err := c.ListFiles(k)
 	if err != nil {
 		return fmt.Errorf("listing cache members: %w", err)
 	}
-	versionDir := gameCache.ModPath(game.ID, mod.SourceID, mod.ID, mod.Version)
-	return cache.MarkFileCompleteWithMembers(versionDir, fileID, members)
+	return cache.MarkFileCompleteWithMembers(c.ModPath(k), fileID, members)
 }
 
 // copyDir recursively copies a directory using streaming I/O to avoid loading
@@ -620,6 +855,12 @@ type ScanResult struct {
 	Mod            *domain.Mod `json:"mod,omitempty"`   // Detected/created mod info
 	MatchedSource  string      `json:"matched_source"`  // a configured source's ID (any registered source, not just curseforge/nexusmods), or "local"
 	AlreadyTracked bool        `json:"already_tracked"` // True if already in lmm database
+	// TrackedBy names the installed mod a tracked entry belongs to (#685):
+	// the mod lmm deployed files under it for, in any profile of the game,
+	// the mod another program manages there, the mod it is named after, or
+	// the mod whose cache entry a link under it points into. Empty for an
+	// untracked entry, and for a copy-mode link lmm cannot attribute.
+	TrackedBy string `json:"tracked_by,omitempty"`
 
 	// ResolvedFile is the matched source's own file this scanned archive
 	// corresponds to (#139), when the import flow could resolve one (exact
@@ -637,7 +878,11 @@ type ScanOptions struct {
 // scanModPath scans the game's mod_path for untracked mods. Unexported
 // with the scan-import lift (#291): ScanLocal is the only caller, and a
 // frontend reaches it through that.
-func (i *Importer) scanModPath(ctx context.Context, game *domain.Game, installedMods []domain.InstalledMod, opts ScanOptions) ([]ScanResult, error) {
+//
+// tracking (#685), when not nil, is what else marks an entry as lmm's: a
+// deployed-file or managed-elsewhere record under it, in any profile, or a
+// link into lmm's cache inside it.
+func (i *Importer) scanModPath(ctx context.Context, game *domain.Game, installedMods []domain.InstalledMod, opts ScanOptions, tracking *scanTracking) ([]ScanResult, error) {
 	if game.ModPath == "" {
 		return nil, fmt.Errorf("game has no mod_path configured")
 	}
@@ -689,21 +934,29 @@ func (i *Importer) scanModPath(ctx context.Context, game *domain.Game, installed
 			info, err := os.Lstat(filePath)
 			if err == nil && info.Mode()&os.ModeSymlink != 0 {
 				// It's a symlink - already tracked
-				results = append(results, ScanResult{
+				result := ScanResult{
 					FilePath:       filePath,
 					FileName:       filename,
 					AlreadyTracked: true,
-				})
+				}
+				if tracking != nil {
+					result.TrackedBy, _ = tracking.cacheLinkOwner(filename, filePath)
+				}
+				results = append(results, result)
 				continue
 			}
 
-			// Check if already tracked by comparing to installed mods
-			alreadyTracked := i.isFileTracked(filename, installedMods)
+			// Check if already tracked: a record of lmm's for it, or an
+			// installed mod it is named after (#685).
+			// A file is not walked for links: the symlink check above is
+			// that test for one.
+			trackedBy, alreadyTracked := tracking.trackedBy(filename, "", i.trackingMod(filename, installedMods))
 
 			result := ScanResult{
 				FilePath:       filePath,
 				FileName:       filename,
 				AlreadyTracked: alreadyTracked,
+				TrackedBy:      trackedBy,
 			}
 
 			if !alreadyTracked {
@@ -729,13 +982,18 @@ func (i *Importer) scanModPath(ctx context.Context, game *domain.Game, installed
 			dirName := entry.Name()
 			dirPath := filepath.Join(modPath, dirName)
 
-			// Check if already tracked
-			alreadyTracked := i.isFileTracked(dirName, installedMods)
+			// #685: tracked when lmm deployed anything under it (any
+			// profile), a mod another program manages holds a file there,
+			// it is named after an installed mod, or it holds a link into
+			// lmm's cache - never by the name alone, which missed every
+			// extra top-level folder a mod ships.
+			trackedBy, alreadyTracked := tracking.trackedBy(dirName, dirPath, i.trackingMod(dirName, installedMods))
 
 			result := ScanResult{
 				FilePath:       dirPath,
 				FileName:       dirName,
 				AlreadyTracked: alreadyTracked,
+				TrackedBy:      trackedBy,
 			}
 
 			if !alreadyTracked {
@@ -747,28 +1005,66 @@ func (i *Importer) scanModPath(ctx context.Context, game *domain.Game, installed
 			results = append(results, result)
 		}
 	}
+	// #685 review: a cancelled scan ends, rather than reporting entries it
+	// never finished looking at.
+	if tracking != nil && tracking.err != nil {
+		return nil, tracking.err
+	}
 
 	return results, nil
 }
 
 // isFileTracked checks if a file is already tracked by comparing to installed mods
 func (i *Importer) isFileTracked(filename string, installedMods []domain.InstalledMod) bool {
+	return i.trackingMod(filename, installedMods) != nil
+}
+
+// trackingMod is the installed mod isFileTracked matches filename to, or
+// nil.
+func (i *Importer) trackingMod(filename string, installedMods []domain.InstalledMod) *domain.InstalledMod {
 	// Strip extension for comparison
 	baseName := strings.TrimSuffix(filename, filepath.Ext(filename))
 	baseNameLower := strings.ToLower(baseName)
 	filenameLower := strings.ToLower(filename)
 
-	for _, mod := range installedMods {
+	for idx := range installedMods {
+		mod := &installedMods[idx]
 		modNameLower := strings.ToLower(mod.Name)
 
 		// Check various ways the mod might be identified (case-insensitive)
 		if modNameLower == baseNameLower || modNameLower == filenameLower {
+			return mod
+		}
+		// Check if the mod's cached filename carries its ID ("Mod-12345-
+		// 1-0.7z"), as a whole word: a one-letter or short ID inside
+		// another word ("a" in "Beta Mod") is no match (#685), and an empty
+		// ID never is.
+		if containsWord(filenameLower, strings.ToLower(mod.ID)) {
+			return mod
+		}
+	}
+	return nil
+}
+
+// containsWord reports whether word occurs in s with no letter or digit
+// directly before or after it.
+func containsWord(s, word string) bool {
+	if word == "" {
+		return false
+	}
+	isWordByte := func(b byte) bool {
+		return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+	}
+	for from := 0; from <= len(s)-len(word); {
+		idx := strings.Index(s[from:], word)
+		if idx < 0 {
+			return false
+		}
+		start, end := from+idx, from+idx+len(word)
+		if (start == 0 || !isWordByte(s[start-1])) && (end == len(s) || !isWordByte(s[end])) {
 			return true
 		}
-		// Check if the mod's cached filename matches
-		if strings.Contains(filenameLower, strings.ToLower(mod.ID)) {
-			return true
-		}
+		from = start + 1
 	}
 	return false
 }

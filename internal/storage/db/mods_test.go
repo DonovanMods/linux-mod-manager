@@ -402,7 +402,7 @@ func TestModVersionRows(t *testing.T) {
 	save("sky", "p", "k", "1.0")
 	save("sky", "default", "k", "1.0")
 	save("sky", "default", "other", "1.0")
-	require.NoError(t, database.UpdateModVersion(ctx, "local", "k", "sky", "p", "2.0"))
+	require.NoError(t, database.UpdateModVersion(ctx, "local", "k", "sky", "p", "2.0", ""))
 
 	rows, err := database.ModVersionRows(ctx, "local", "k")
 	require.NoError(t, err)
@@ -410,5 +410,55 @@ func TestModVersionRows(t *testing.T) {
 		{GameID: "sky", Profile: "default", Version: "1.0"},
 		{GameID: "sky", Profile: "p", Version: "2.0", PreviousVersion: "1.0"},
 		{GameID: "sky2", Profile: "x", Version: "1.0"},
+	}, rows)
+}
+
+// #639: a heal's new files and the variant of the entry they live in are
+// one write.
+func TestSetModFileSet_WritesFilesAndVariantTogether(t *testing.T) {
+	database, err := db.New(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, database.Close()) })
+	ctx := context.Background()
+
+	installTestMod(t, database)
+	require.NoError(t, database.SetModFileSet(ctx, "nexusmods", "12345", "skyrim-se", "default", []string{"333"}, "abcdef123456"))
+	mod, err := database.GetInstalledMod(ctx, "nexusmods", "12345", "skyrim-se", "default")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"333"}, mod.FileIDs)
+	assert.Equal(t, "abcdef123456", mod.Variant)
+
+	assert.ErrorIs(t, database.SetModFileSet(ctx, "nexusmods", "missing", "skyrim-se", "default", []string{"1"}, ""), domain.ErrModNotFound)
+}
+
+// TestGameVersionRows (#678): every installed row of one game, in every
+// profile, with the versions it names - what the cache prune protects.
+func TestGameVersionRows(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.New(":memory:")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, database.Close()) }()
+
+	save := func(gameID, profile, modID, version string) {
+		t.Helper()
+		require.NoError(t, database.SaveInstalledMod(ctx, &domain.InstalledMod{
+			Mod:         domain.Mod{ID: modID, SourceID: "local", Name: modID, Version: version, GameID: gameID},
+			ProfileName: profile,
+		}))
+	}
+	save("sky2", "x", "k", "1.0")
+	save("sky", "p", "k", "1.0")
+	save("sky", "default", "other", "3.0")
+	require.NoError(t, database.UpdateModVersion(ctx, "local", "k", "sky", "p", "2.0", "abcdef123456"))
+
+	ids, err := database.InstalledGameIDs(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sky", "sky2"}, ids)
+
+	rows, err := database.GameVersionRows(ctx, "sky")
+	require.NoError(t, err)
+	assert.Equal(t, []db.GameVersionRow{
+		{SourceID: "local", ModID: "other", Name: "other", ModVersionRow: db.ModVersionRow{GameID: "sky", Profile: "default", Version: "3.0"}},
+		{SourceID: "local", ModID: "k", Name: "k", ModVersionRow: db.ModVersionRow{GameID: "sky", Profile: "p", Version: "2.0", Variant: "abcdef123456", PreviousVersion: "1.0"}},
 	}, rows)
 }

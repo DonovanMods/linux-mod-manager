@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/config"
@@ -23,6 +24,16 @@ import (
 // ordered mod refs, which is everything their plain-text output states.
 type ProfileResult struct {
 	Profile domain.Profile `json:"profile"`
+}
+
+// NewProfileResult is the ProfileResult document for profile, as every
+// frontend emits it: the profile with the address a URL import recorded
+// (origin.import_url, #622) redacted, since only the profile file keeps it
+// whole. profile itself is left as it is. Every ProfileResult is built
+// here (TestProfileResultsAreBuiltByNewProfileResult).
+func NewProfileResult(profile domain.Profile) *ProfileResult {
+	profile.Collection = redactedCollection(profile.Collection)
+	return &ProfileResult{Profile: profile}
 }
 
 // ProfileManager handles profile CRUD operations. Profile switching lives in
@@ -45,6 +56,9 @@ type ProfileManager struct {
 	// WarnWriter), where a save reports what it did beyond writing the
 	// document (save); nil for a ProfileManager built without a Service.
 	warn io.Writer
+	// saves, when set, counts every save and saveRenamed (the Service's
+	// profileSaves, #661); nil for a ProfileManager built without one.
+	saves *atomic.Int64
 }
 
 // NewProfileManager creates a new profile manager
@@ -59,7 +73,12 @@ func NewProfileManager(configDir string, database *db.DB) *ProfileManager {
 // the user a word about (config.SaveReport.Notices): a layout it had to
 // rewrite whole and where it kept the original, or a write it could not make
 // atomically (#441 review F6, F10).
+//
+// #668: every save first drops the known-conflict entries naming a mod the
+// profile no longer lists, so no flow that removes a mod has to.
 func (pm *ProfileManager) save(profile *domain.Profile) error {
+	profile.KeepKnownConflicts()
+	pm.countSave()
 	report, err := config.SaveProfileReporting(pm.configDir, profile)
 	pm.report(report)
 	return err
@@ -67,9 +86,18 @@ func (pm *ProfileManager) save(profile *domain.Profile) error {
 
 // saveRenamed is save for config.SaveRenamedProfile.
 func (pm *ProfileManager) saveRenamed(profile *domain.Profile, oldName string) error {
+	profile.KeepKnownConflicts()
+	pm.countSave()
 	report, err := config.SaveRenamedProfileReporting(pm.configDir, profile, oldName)
 	pm.report(report)
 	return err
+}
+
+// countSave counts one save on pm.saves, when it is set.
+func (pm *ProfileManager) countSave() {
+	if pm.saves != nil {
+		pm.saves.Add(1)
+	}
 }
 
 func (pm *ProfileManager) report(report config.SaveReport) {
@@ -490,16 +518,24 @@ func (pm *ProfileManager) AddMod(ctx context.Context, gameID, profileName string
 	if err != nil {
 		return err
 	}
+	if err := addRef(profile, mod); err != nil {
+		return err
+	}
+	return pm.save(profile)
+}
 
-	// Check for duplicates
+// addRef is AddMod's rule applied to profile in memory, shared with a
+// batch that holds the document (profileRefBatch.add, #663): mod is
+// appended, unless the profile already lists it, which is refused with
+// profile untouched.
+func addRef(profile *domain.Profile, mod domain.ModReference) error {
 	for _, m := range profile.Mods {
 		if m.SourceID == mod.SourceID && m.ModID == mod.ModID {
 			return fmt.Errorf("mod already in profile: %s:%s", mod.SourceID, mod.ModID)
 		}
 	}
-
 	profile.Mods = append(profile.Mods, mod)
-	return pm.save(profile)
+	return nil
 }
 
 // UpsertMod adds or updates a mod reference in a profile.
@@ -513,7 +549,40 @@ func (pm *ProfileManager) AddMod(ctx context.Context, gameID, profileName string
 // install/update-style upsert. The refusal wraps ErrModLocked and leaves the
 // profile unwritten. A same-version upsert (a FileIDs refresh / reinstall
 // repair) stays legitimate and preserves the marker as before.
+//
+// mod.Fomod (or mod.FomodFiles, #634), when set, is recorded (an install
+// of a FOMOD records the choices it was installed with); a zero one keeps
+// the recorded choices.
+// A flow that must CLEAR them - the mod's new tree is not a FOMOD
+// installer - uses upsertMod with fomodClear (#614).
 func (pm *ProfileManager) UpsertMod(ctx context.Context, gameID, profileName string, mod domain.ModReference) error {
+	rec := fomodRecord{op: fomodKeep}
+	if !mod.FomodRecord().IsZero() {
+		rec = fomodRecord{op: fomodSet, rec: mod.FomodRecord()}
+	}
+	return pm.upsertMod(ctx, gameID, profileName, mod, rec)
+}
+
+// upsertMod is UpsertMod with an explicit say over the ref's recorded FOMOD
+// choices (#614): keep them, set them, or clear them.
+func (pm *ProfileManager) upsertMod(ctx context.Context, gameID, profileName string, mod domain.ModReference, rec fomodRecord) error {
+	return pm.upsertModRef(ctx, gameID, profileName, mod, rec, false)
+}
+
+// upsertModByUser is upsertMod for a write the user deliberately asked for
+// (#613): a manual update, a rollback, an update from a file, a FOMOD
+// reconfigure. It also clears the ref's from_collection marker, so the
+// entry is the user's from then on and a collection update does not move it
+// back without asking.
+func (pm *ProfileManager) upsertModByUser(ctx context.Context, gameID, profileName string, mod domain.ModReference, rec fomodRecord) error {
+	return pm.upsertModRef(ctx, gameID, profileName, mod, rec, true)
+}
+
+// upsertModRef is upsertMod's body; disown clears from_collection on the
+// ref it updates in place. One load, upsertRef's change, one save: a flow
+// that records many refs in a loop holds the document instead
+// (profileRefBatch, #661), applying the identical upsertRef to it.
+func (pm *ProfileManager) upsertModRef(ctx context.Context, gameID, profileName string, mod domain.ModReference, rec fomodRecord, disown bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -521,6 +590,59 @@ func (pm *ProfileManager) UpsertMod(ctx context.Context, gameID, profileName str
 	profile, err := config.LoadProfile(pm.configDir, gameID, profileName)
 	if err != nil {
 		return err
+	}
+	if _, err := upsertRef(profile, profileName, mod, rec, disown); err != nil {
+		return err
+	}
+	return pm.save(profile)
+}
+
+// clearPendingRef clears the pending-install mark (#687) on every entry of
+// sourceID/modID in profile, reporting whether any carried it.
+func clearPendingRef(profile *domain.Profile, sourceID, modID string) bool {
+	changed := false
+	for i := range profile.Mods {
+		m := &profile.Mods[i]
+		if m.SourceID == sourceID && m.ModID == modID && m.PendingInstall {
+			m.PendingInstall = false
+			changed = true
+		}
+	}
+	return changed
+}
+
+// clearPendingInstall clears sourceID/modID's pending-install mark in
+// profile's saved document, for a path that records the mod installed
+// under the profile without an upsert - another profile's row copied
+// (switch, apply). The document is written only when an entry carried
+// the mark, and the write completes under a cancelled ctx: the row it
+// follows is already saved (Ruling 16).
+func (s *Service) clearPendingInstall(ctx context.Context, gameID, profile, sourceID, modID string) error {
+	return completeProfileWrite(ctx, func(context.Context) error {
+		doc, err := config.LoadProfile(s.configDir, gameID, profile)
+		if err != nil {
+			return err
+		}
+		if !clearPendingRef(doc, sourceID, modID) {
+			return nil
+		}
+		return s.NewProfileManager().save(doc)
+	})
+}
+
+// upsertRef is one ref upsert applied to profile in memory - the per-ref
+// rule every install-style write follows, whether it saves the document at
+// once (upsertModRef) or with a batch of others (profileRefBatch, #661).
+// It updates the ref for mod's SourceID/ModID in place, keeping its
+// position, or appends mod when the profile has none; appended reports the
+// latter. A refusal (a locked ref at another version, #143) leaves profile
+// untouched. profileName names the profile in that refusal.
+func upsertRef(profile *domain.Profile, profileName string, mod domain.ModReference, rec fomodRecord, disown bool) (appended bool, err error) {
+	mod.SetFomodRecord(domain.FomodRecord{})
+	mod.Todo = nil
+	mod.PendingInstall = false // #687: every upsert records an install
+	if rec.op == fomodSet {
+		mod.SetFomodRecord(rec.rec)
 	}
 
 	// Look for existing mod and update in place
@@ -541,7 +663,7 @@ func (pm *ProfileManager) UpsertMod(ctx context.Context, gameID, profileName str
 				// unconditional on apply/sync/switch, which is what made
 				// its old `profile %q` quoting user-visible drift.
 				locked := profile.Mods[i]
-				return fmt.Errorf("%w (refusing to record v%s)",
+				return false, fmt.Errorf("%w (refusing to record v%s)",
 					LockedRefRefusalError(
 						domain.Mod{ID: mod.ModID, SourceID: mod.SourceID, Name: domain.ModKey(mod.SourceID, mod.ModID)},
 						profileName,
@@ -551,6 +673,24 @@ func (pm *ProfileManager) UpsertMod(ctx context.Context, gameID, profileName str
 			}
 			profile.Mods[i].Version = mod.Version
 			profile.Mods[i].FileIDs = mod.FileIDs
+			// #660: every upsert records an install, which resolves the
+			// item's to-do.
+			profile.Mods[i].Todo = nil
+			profile.Mods[i].PendingInstall = false // #687
+			if disown {
+				profile.Mods[i].FromCollection, profile.Mods[i].SubstitutedFor = false, nil
+			}
+			// #614: an install of a FOMOD records the choices it was
+			// installed with, an install of a tree that is not one clears
+			// them (they would name a tree the row does not have), and
+			// every other write keeps them, as it keeps Disabled and
+			// Category below.
+			switch rec.op {
+			case fomodSet:
+				profile.Mods[i].SetFomodRecord(rec.rec)
+			case fomodClear:
+				profile.Mods[i].SetFomodRecord(domain.FomodRecord{})
+			}
 			// Preserve Locked marker on in-place update (#97: survives UpsertMod).
 			// Do not modify Locked; it is only changed via explicit lock/unlock operations.
 			//
@@ -571,6 +711,34 @@ func (pm *ProfileManager) UpsertMod(ctx context.Context, gameID, profileName str
 		profile.Mods = append(profile.Mods, mod)
 	}
 
+	return !found, nil
+}
+
+// healRefFileIDs moves every ref of sourceID/modID that pins exactly the
+// files from to the files to (#639): the profile half of a deploy's
+// file-id heal (#139), so the profile keeps naming the files its row was
+// healed to and no converge reinstalls them. A ref that pins nothing, or
+// pins another set, is left alone; an unchanged document is not rewritten.
+func (pm *ProfileManager) healRefFileIDs(ctx context.Context, gameID, profileName, sourceID, modID string, from, to []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	profile, err := config.LoadProfile(pm.configDir, gameID, profileName)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for i := range profile.Mods {
+		ref := &profile.Mods[i]
+		if ref.SourceID != sourceID || ref.ModID != modID || len(ref.FileIDs) == 0 || !sameFileIDs(ref.FileIDs, from) {
+			continue
+		}
+		ref.FileIDs = slices.Clone(to)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
 	return pm.save(profile)
 }
 
@@ -630,6 +798,9 @@ func (pm *ProfileManager) SetModLock(ctx context.Context, gameID, profileName, s
 	for i := range profile.Mods {
 		if profile.Mods[i].SourceID == sourceID && profile.Mods[i].ModID == modID {
 			profile.Mods[i].Locked = true
+			// #613: a lock the user sets makes the entry theirs; a
+			// collection update no longer moves it.
+			profile.Mods[i].FromCollection, profile.Mods[i].SubstitutedFor = false, nil
 			if version != "" {
 				profile.Mods[i].Version = version
 			}
@@ -638,6 +809,35 @@ func (pm *ProfileManager) SetModLock(ctx context.Context, gameID, profileName, s
 	}
 
 	return fmt.Errorf("mod %s:%s not found in profile %q", sourceID, modID, profileName)
+}
+
+// disownRef clears the from_collection marker of every reference to
+// sourceID/modID (#613): the entry is the user's from now on. A missing
+// profile, one that does not list the mod, or a reference with no marker
+// is left as it is.
+func (pm *ProfileManager) disownRef(ctx context.Context, gameID, profileName, sourceID, modID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	profile, err := config.LoadProfile(pm.configDir, gameID, profileName)
+	if errors.Is(err, domain.ErrProfileNotFound) {
+		// A row with no profile file has no marker to clear.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	changed := false
+	for i := range profile.Mods {
+		if profile.Mods[i].SourceID == sourceID && profile.Mods[i].ModID == modID && profile.Mods[i].FromCollection {
+			profile.Mods[i].FromCollection, profile.Mods[i].SubstitutedFor = false, nil
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return pm.save(profile)
 }
 
 // ClearModLock clears ONLY the locked marker for sourceID/modID; Version is
@@ -657,6 +857,8 @@ func (pm *ProfileManager) ClearModLock(ctx context.Context, gameID, profileName,
 	for i := range profile.Mods {
 		if profile.Mods[i].SourceID == sourceID && profile.Mods[i].ModID == modID {
 			profile.Mods[i].Locked = false
+			// #613: so does unlocking it (design §1).
+			profile.Mods[i].FromCollection, profile.Mods[i].SubstitutedFor = false, nil
 			return pm.save(profile)
 		}
 	}
@@ -974,7 +1176,17 @@ func (pm *ProfileManager) RemoveMod(ctx context.Context, gameID, profileName, so
 	if err != nil {
 		return err
 	}
+	if err := removeRef(profile, sourceID, modID); err != nil {
+		return err
+	}
+	return pm.save(profile)
+}
 
+// removeRef is RemoveMod's rule applied to profile in memory, shared with
+// a batch that holds the document (profileRefBatch.remove, #663): every
+// ref of sourceID/modID goes, or domain.ErrModNotFound when there is none,
+// with profile untouched.
+func removeRef(profile *domain.Profile, sourceID, modID string) error {
 	found := false
 	newMods := make([]domain.ModReference, 0, len(profile.Mods))
 	for _, m := range profile.Mods {
@@ -984,13 +1196,11 @@ func (pm *ProfileManager) RemoveMod(ctx context.Context, gameID, profileName, so
 		}
 		newMods = append(newMods, m)
 	}
-
 	if !found {
 		return domain.ErrModNotFound
 	}
-
 	profile.Mods = newMods
-	return pm.save(profile)
+	return nil
 }
 
 // RenameModRef renames gameID/profileName's reference to
@@ -1069,30 +1279,41 @@ func (pm *ProfileManager) Export(ctx context.Context, gameID, profileName string
 	if err != nil {
 		return nil, err
 	}
+	profile.Collection = withoutImportURL(profile.Collection)
 	return config.ExportProfile(profile)
 }
 
-// Import imports a profile from portable format
-func (pm *ProfileManager) Import(ctx context.Context, data []byte) (*domain.Profile, error) {
-	return pm.ImportWithOptions(ctx, data, false)
+// withoutImportURL is c without the address a URL import recorded in its
+// origin (#622): what every export writes, since the address is this
+// machine's subscription, not the collection's. c itself is left as it is.
+func withoutImportURL(c *domain.CollectionInfo) *domain.CollectionInfo {
+	if c == nil || c.Origin == nil || (c.Origin.ImportURL == "" && c.Origin.ETag == "" && c.Origin.LastModified == "") {
+		return c
+	}
+	out := *c
+	out.Origin = c.Origin.WithoutImportURL()
+	return &out
 }
 
-// ImportWithOptions imports a profile with optional force overwrite
-func (pm *ProfileManager) ImportWithOptions(ctx context.Context, data []byte, force bool) (*domain.Profile, error) {
+// importDocument saves an imported profile document - refusing one that
+// would replace a saved profile unless force - with adj, what the import
+// changes in the document's profile before saving it (#621): the collection state a
+// collection import checked itself, which the document's version-0 form
+// never carries, and the hooks and overrides the import gates hold back
+// (import_gates.go). A zero adj changes nothing. Unexported, and reached
+// only through ApplyImport, so nothing saves an imported document without
+// the import gates deciding (#621 review N3): the exported Import and
+// ImportWithOptions that used to sit here are gone.
+func (pm *ProfileManager) importDocument(ctx context.Context, data []byte, force bool, adj importAdjust) (*domain.Profile, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	profile, err := config.ImportProfile(data)
+	profile, existing, existErr, err := pm.importTarget(data, force)
 	if err != nil {
 		return nil, err
 	}
-
-	// Check if profile already exists
-	existing, existErr := config.LoadProfile(pm.configDir, profile.GameID, profile.Name)
-	if existErr == nil && !force {
-		return nil, fmt.Errorf("profile already exists: %s (use --force to overwrite)", profile.Name)
-	}
+	adj.applyTo(profile)
 	// An exported document carries no is_default - which profile is active
 	// is local state - so a replaced profile keeps its own (#446): replacing
 	// the active profile must not leave the game with none.
@@ -1111,6 +1332,29 @@ func (pm *ProfileManager) ImportWithOptions(ctx context.Context, data []byte, fo
 	}
 
 	return profile, nil
+}
+
+// importTarget parses an import document and refuses it when it would
+// replace a saved profile without force, reporting the profile it would
+// replace (existErr nil) or why there is none.
+func (pm *ProfileManager) importTarget(data []byte, force bool) (profile, existing *domain.Profile, existErr, err error) {
+	profile, err = config.ImportProfile(data)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	existing, existErr = config.LoadProfile(pm.configDir, profile.GameID, profile.Name)
+	if existErr == nil && !force {
+		return nil, nil, nil, fmt.Errorf("profile already exists: %s (use --force to overwrite)", profile.Name)
+	}
+	return profile, existing, existErr, nil
+}
+
+// checkImportable is importDocument's refusals without the save: an
+// import that acquires its mods before saving (#602) asks it first, so a
+// document that cannot be saved fails before anything is downloaded.
+func (pm *ProfileManager) checkImportable(data []byte, force bool) error {
+	_, _, _, err := pm.importTarget(data, force)
+	return err
 }
 
 // ParseProfile parses profile data without saving (for preview)
@@ -1138,7 +1382,7 @@ func (s *Service) RenameProfile(ctx context.Context, gameID, oldName, newName st
 	if err != nil {
 		return nil, err
 	}
-	return &ProfileResult{Profile: *profile}, nil
+	return NewProfileResult(*profile), nil
 }
 
 // CreateProfile is the gated Service seam over ProfileManager.Create: the
@@ -1163,7 +1407,7 @@ func (s *Service) CreateProfile(ctx context.Context, gameID, name string) (*Prof
 	if err != nil {
 		return nil, err
 	}
-	return &ProfileResult{Profile: *profile}, nil
+	return NewProfileResult(*profile), nil
 }
 
 // DeleteProfile is the gated Service seam over ProfileManager.Delete: the
@@ -1193,7 +1437,7 @@ func (s *Service) DeleteProfile(ctx context.Context, gameID, name string) (*Prof
 	if err := pm.Delete(ctx, gameID, name); err != nil {
 		return nil, err
 	}
-	return &ProfileResult{Profile: deleted}, nil
+	return NewProfileResult(deleted), nil
 }
 
 // SetDefaultProfile is the gated Service seam over ProfileManager.
@@ -1218,5 +1462,5 @@ func (s *Service) SetDefaultProfile(ctx context.Context, gameID, name string) (*
 	if err != nil {
 		return nil, err
 	}
-	return &ProfileResult{Profile: *profile}, nil
+	return NewProfileResult(*profile), nil
 }

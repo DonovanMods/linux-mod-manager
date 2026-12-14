@@ -93,7 +93,7 @@ import (
 // files are listed, and a gone main beside a new MAIN and OPTIONAL has a sole
 // MAIN stand-in.
 func selectUpdateDeployFiles(files []domain.DownloadableFile, targetVersion, installedVersion string, currentFileIDs, storedFileIDs []string, replacedIDs map[string]bool) ([]*domain.DownloadableFile, []string, error) {
-	selected, warnings, err := resolveUpdateSelection(files, targetVersion, installedVersion, storedFileIDs, replacedIDs)
+	selected, warnings, err := resolveUpdateSelection(files, targetVersion, installedVersion, storedFileIDs, replacedIDs, supersededFileIDs(currentFileIDs, storedFileIDs))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -117,7 +117,8 @@ func updateAmbiguousFileWarning(f *domain.DownloadableFile, installedVersion, ta
 }
 
 // pairAmbiguousWithReplacement reports which entry of ambiguous the target-
-// version file replacement stands in for: the first one sharing its Category
+// version file replacement stands in for: replacement itself when it is
+// one of them (#643), else the first one sharing its Category
 // (compared case-insensitively, like installFileCategoryPriority), else the
 // first one sharing its IsPrimary flag, else the first entry, else -1 when
 // there is nothing to pair. The candidates are label-identical by
@@ -137,6 +138,14 @@ func pairAmbiguousWithReplacement(ambiguous []*domain.DownloadableFile, replacem
 	if len(ambiguous) == 0 {
 		return -1
 	}
+	// #643: in a same-version update an ambiguous file is itself a
+	// candidate, and when it is the pick it stands in for itself - an
+	// unchanged optional keeps itself rather than displacing another.
+	for i, a := range ambiguous {
+		if a.ID == replacement.ID {
+			return i
+		}
+	}
 	if want := strings.ToUpper(replacement.Category); want != "" {
 		for i, a := range ambiguous {
 			if strings.ToUpper(a.Category) == want {
@@ -152,9 +161,34 @@ func pairAmbiguousWithReplacement(ambiguous []*domain.DownloadableFile, replacem
 	return 0
 }
 
+// supersededFileIDs is the set of installed file IDs a FileIDReplacements hit
+// replaced: the currentFileIDs that the remapped storedFileIDs no longer
+// carry (#643). Without a replacement map the two lists are the same and the
+// set is empty.
+func supersededFileIDs(currentFileIDs, storedFileIDs []string) map[string]bool {
+	stored := make(map[string]bool, len(storedFileIDs))
+	for _, id := range storedFileIDs {
+		stored[id] = true
+	}
+	var superseded map[string]bool
+	for _, id := range currentFileIDs {
+		if !stored[id] {
+			if superseded == nil {
+				superseded = make(map[string]bool)
+			}
+			superseded[id] = true
+		}
+	}
+	return superseded
+}
+
 // resolveUpdateSelection is selectUpdateDeployFiles' classification pass -
 // see that function's doc comment for the per-file rules it implements.
-func resolveUpdateSelection(files []domain.DownloadableFile, targetVersion, installedVersion string, storedFileIDs []string, replacedIDs map[string]bool) ([]*domain.DownloadableFile, []string, error) {
+// superseded holds the installed IDs a replacement hit already replaced
+// (#643): none of them is ever a replacement candidate, so a file is
+// replaced at most once and a superseded old main still listed under the
+// target version cannot come back as another stored file's stand-in.
+func resolveUpdateSelection(files []domain.DownloadableFile, targetVersion, installedVersion string, storedFileIDs []string, replacedIDs, superseded map[string]bool) ([]*domain.DownloadableFile, []string, error) {
 	byID := make(map[string]*domain.DownloadableFile, len(files))
 	var matches []*domain.DownloadableFile
 	for i := range files {
@@ -218,7 +252,7 @@ func resolveUpdateSelection(files []domain.DownloadableFile, targetVersion, inst
 	if needsReplacement {
 		var candidates []*domain.DownloadableFile
 		for _, m := range matches {
-			if !chosen[m.ID] {
+			if !chosen[m.ID] && !superseded[m.ID] {
 				candidates = append(candidates, m)
 			}
 		}
@@ -422,6 +456,12 @@ type UpdatePlan struct {
 	// GameID/Profile fields, just carried on the embedded domain.Mod/
 	// InstalledMod instead of duplicated).
 	Mod domain.InstalledMod `json:"mod"`
+	// ManualOnlyCleared is what the check PlanUpdate ran cleared (#627):
+	// the mod, when its source now says it serves it through its API, so
+	// `lmm update <id>` can say automatic downloads are available again.
+	// The record is gone after that check, so nothing else will say it.
+	// Never set by PlanUpdateFrom, which runs no check. omitempty.
+	ManualOnlyCleared []ManualOnlyCleared `json:"manual_only_cleared,omitempty"`
 	// Locked/LockedVersion mirror the profile ref's lock state, read once -
 	// same semantics as domain.Update.Locked/LockedVersion (CheckGameUpdates
 	// already stamps these on Update when one exists, but PlanUpdate also
@@ -466,6 +506,17 @@ type UpdatePlan struct {
 	// moving the lock to the target version leaves it refusing, so naming
 	// that remedy would be false guidance (unit Q review, I1).
 	Refusal string `json:"refusal,omitempty"`
+	// CachePrune is what the prune that follows the update frees (#678):
+	// the mod's old cached versions beyond cache.keep_previous_versions.
+	// A prediction; the result's CachePruned says what it freed. Absent
+	// when it frees nothing.
+	CachePrune *CachePruneSummary `json:"cache_prune,omitempty"`
+	// ReplacedFiles is the mod's deployed files that were replaced or
+	// changed outside lmm (#683): the update keeps them, so the game will
+	// not get the new version of those files until they are restored
+	// (PlanRestoreReplaced). Additive; absent when there are none, and on a
+	// plan whose update its apply refuses (locked, external).
+	ReplacedFiles []ReplacedFiles `json:"replaced_files,omitempty"`
 	// snapshot is the installed-mod set this plan was computed against
 	// (Ruling 5): ApplyUpdate re-derives it under beginOp and returns
 	// ErrStalePlan when it no longer matches. Unexported and outside the
@@ -498,7 +549,7 @@ func (s *Service) PlanUpdate(ctx context.Context, game *domain.Game, profileName
 		return nil, err
 	}
 
-	res, err := s.checkGameUpdates(ctx, game, profileName, []domain.InstalledMod{*mod}, nil, UpdateCheckOptions{})
+	res, err := s.checkGameUpdates(ctx, game, profileName, []domain.InstalledMod{*mod}, nil, UpdateCheckOptions{}, true)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check update: %w", err)
 	}
@@ -507,14 +558,22 @@ func (s *Service) PlanUpdate(ctx context.Context, game *domain.Game, profileName
 	if len(res.catalogMissing) > 0 {
 		return nil, s.notInCatalog(mod.SourceID, mod.ID, nil)
 	}
+	if len(res.cleared) > 0 {
+		mod.ManualOnly = false // #627: read before the check cleared it
+	}
 	// #542: an explicit single-mod update ignores a skip - the skip only
 	// hides the prompt - and applying it clears the skip.
 	updates := slices.Concat(res.updates, res.skipped)
+	var plan *UpdatePlan
 	if len(updates) == 0 {
-		return s.planUpdateBase(ctx, game, profileName, mod)
+		plan, err = s.planUpdateBase(ctx, game, profileName, mod)
+	} else {
+		plan, err = s.planUpdateFrom(ctx, game, profileName, mod, updates[0])
 	}
-
-	return s.planUpdateFrom(ctx, game, profileName, mod, updates[0])
+	if plan != nil {
+		plan.ManualOnlyCleared = res.cleared
+	}
+	return plan, err
 }
 
 // PlanUpdateFrom builds the plan for upd - the same UpdatePlan PlanUpdate
@@ -562,7 +621,7 @@ func (s *Service) planUpdateBase(ctx context.Context, game *domain.Game, profile
 		snapshot: snapshot,
 	}
 	if mod.External {
-		plan.Refusal = ReasonExternalNoUpdate
+		plan.Refusal = externalReasonFor(mod, ReasonExternalNoUpdate)
 	}
 
 	// #97: mirrors applySingleUpdate's own pre-lift profile load - a
@@ -599,6 +658,15 @@ func (s *Service) planUpdateFrom(ctx context.Context, game *domain.Game, profile
 		ref := &domain.ModReference{Version: plan.LockedVersion}
 		plan.Refusal = lockedRefUnlockOnlyMessage(mod.Mod, profileName, ref)
 	}
+	if !plan.Locked && !plan.External {
+		if plan.ReplacedFiles, err = s.updatesReplaced(ctx, game, profileName, []domain.Update{upd}); err != nil {
+			return nil, err
+		}
+		plan.CachePrune = s.predictCachePrune(ctx, game, []pruneChange{{
+			GameID: game.ID, Profile: profileName, SourceID: mod.SourceID, ModID: mod.ID,
+			Version: upd.NewVersion, Previous: mod.Version,
+		}})
+	}
 
 	return plan, nil
 }
@@ -619,6 +687,18 @@ type UpdateOptions struct {
 	Force bool
 	// SkipHooks: run no hooks even when hooks are configured (the CLI's --no-hooks).
 	SkipHooks bool
+	// Fomod answers FOMOD installer questions (#614), keyed by
+	// domain.ModKey, as InstallOptions.Fomod does. Without an answer, an
+	// update installs with the mod's recorded choices; when those no longer
+	// fit the new version's installer it refuses with
+	// *FomodChoicesRequiredError, nothing written and the download kept. The
+	// update BATCH never asks: it skips such a mod (ReasonFomodReanswer).
+	Fomod map[string]domain.FomodChoices
+
+	// deferPrune leaves the cache prune after the update to the caller
+	// (#678): the update batch prunes every mod it updated once, at its
+	// end, rather than once per mod.
+	deferPrune bool
 }
 
 // UpdateStatus classifies the outcome an UpdateApplyResult reports - the
@@ -730,6 +810,27 @@ type UpdateApplyResult struct {
 	// result document is byte-identical to what it was before.
 	ManualOnly bool   `json:"manual_only,omitzero"`
 	ModURL     string `json:"mod_url,omitzero"`
+	// FomodReanswer marks a batch item skipped because the mod's recorded
+	// FOMOD installer choices no longer fit the new version's installer
+	// (#614): Reason is ReasonFomodReanswer. The update batch and
+	// automatic updates never ask a question; the user answers them and
+	// updates the mod on its own. omitzero.
+	FomodReanswer bool `json:"fomod_reanswer,omitzero"`
+	// FomodChoicesRequired is the question behind a FomodReanswer skip
+	// (#615), so a frontend can ask it and send the answers back in
+	// UpdateBatchOptions.Fomod (or a single update's UpdateOptions.Fomod).
+	// omitempty.
+	FomodChoicesRequired *FomodChoicesRequiredError `json:"fomod_choices_required,omitempty"`
+	// CachePruned is what the prune after the update removed (#678): the
+	// mod's old cached versions beyond cache.keep_previous_versions.
+	// Absent when it removed nothing.
+	CachePruned *CachePruneSummary `json:"cache_pruned,omitempty"`
+	// ReplacedFiles is each mod whose files the flow kept because they were
+	// replaced or changed outside lmm (#683): the game still has them, not
+	// the mod's own, until they are restored (PlanRestoreReplaced). Its
+	// Warnings carry the same, one line per mod. Additive; absent when
+	// there are none.
+	ReplacedFiles []ReplacedFiles `json:"replaced_files,omitempty"`
 }
 
 // ErrModLocked reports an update apply refused because the profile ref is
@@ -844,6 +945,12 @@ func lockedRefSentence(mod domain.Mod, profileName string, ref *domain.ModRefere
 // gained the file-ID transition for #144 item 4's same-version shape) ->
 // ApplyModUpdate -> SetModLinkMethod -> UpsertMod. This is a
 // behavior-preserving extraction - see the task report for the full mapping.
+//
+// Progress (#664): UpdateDownloading ticks, ArchiveExtracting per archive,
+// UpdateDownloadDone, then commitUpdate's UpdateRunningHook (per hook that
+// runs), UpdateInstalling, UpdateRecording and UpdateModUpdated - all under
+// the mod's scope, so a renderer can say which step the mod is on until it
+// is done.
 //
 // FileIDReplacements resolution mirrors applyUpdate exactly: each of the
 // installed mod's own FileIDs is looked up in upd.FileIDReplacements; a hit
@@ -961,8 +1068,13 @@ func (s *Service) applyUpdate(ctx context.Context, game *domain.Game, plan *Upda
 	if err != nil {
 		return result, fmt.Errorf("fetching new version: %w", err)
 	}
+	// #607: the new version deploys where the old one did - the row's
+	// stated type is the mod's, not the version's.
+	newMod.ModType = mod.ModType
 
-	files, err := s.GetModFiles(ctx, game, mod.SourceID, newMod)
+	// #676: an update is the moment the mod changed, and its new version's
+	// files must be the source's own - never a stored list from before.
+	files, err := s.GetModFiles(withFreshFileLists(ctx), game, mod.SourceID, newMod)
 	if err != nil {
 		return result, fmt.Errorf("getting mod files: %w", err)
 	}
@@ -988,7 +1100,34 @@ func (s *Service) applyUpdate(ctx context.Context, game *domain.Game, plan *Upda
 			}
 		}
 	}
-	filesToDownload, selectionWarnings, err := selectUpdateDeployFiles(files, newVersion, mod.Version, mod.FileIDs, effectiveFileIDs, replacedIDs)
+	// #662: installed ids holding copies of one main file at different
+	// versions heal before the update reads them, so a stale copy is not
+	// carried over as an "unchanged extra" beside the new one. Only copies
+	// are dropped (domain.SameFile): a main file that is a separate
+	// component at another version is a file the mod uses, and an update -
+	// an automatic one included - never drops it. A collection's mod keeps
+	// the curator's files. The update's plan resolves no files, so the
+	// heal is said here.
+	currentFileIDs := mod.FileIDs
+	if recorded := s.recordedRef(ctx, game.ID, profileName, mod.SourceID, mod.ID); recorded == nil || !recorded.FromCollection {
+		if heal := healStoredMains(storedFilesFound(files, mod.FileIDs), mod.Version); heal != nil && len(heal.Dropped) > 0 {
+			heal.SourceID, heal.ModID, heal.Name = mod.SourceID, mod.ID, mod.Name
+			dropped := droppedIDs(heal)
+			var cur, eff []string
+			for i, id := range mod.FileIDs {
+				if dropped[id] {
+					continue
+				}
+				cur = append(cur, id)
+				eff = append(eff, effectiveFileIDs[i])
+			}
+			currentFileIDs, effectiveFileIDs = cur, eff
+			msg := heal.Sentence()
+			result.Warnings = append(result.Warnings, msg)
+			emit(WarningEvent{Scope: scope, Phase: UpdateWarning, Message: msg})
+		}
+	}
+	filesToDownload, selectionWarnings, err := selectUpdateDeployFiles(files, newVersion, mod.Version, currentFileIDs, effectiveFileIDs, replacedIDs)
 	var unavailable *UpdateTargetUnavailableError
 	if errors.As(err, &unavailable) {
 		unavailable.SourceID, unavailable.ModID, unavailable.ModName, unavailable.Profile = mod.SourceID, mod.ID, mod.Name, profileName
@@ -1008,30 +1147,72 @@ func (s *Service) applyUpdate(ctx context.Context, game *domain.Game, plan *Upda
 	// flag freshly-updated mods whose file version differs from the mod
 	// version. effectiveVersion keys the cache (via newMod.Version), the DB
 	// row, and the profile ref below, matching every install flow.
+	//
+	// #662: a main file at the target version names it, so a separate
+	// component kept at its own version (Textures 1.0 beside Core 1.3)
+	// never becomes the version the mod records.
 	effectiveVersion := domain.EffectiveInstalledVersion(newVersion, filesToDownload)
+	if slices.ContainsFunc(filesToDownload, func(f *domain.DownloadableFile) bool { return isVersionedMain(f) && f.Version == newVersion }) {
+		effectiveVersion = newVersion
+	}
 	newMod.Version = effectiveVersion
 
 	var downloadedFileIDs []string
 	var checksums []fileChecksum // #372 - saved after applyModUpdate below
-	for _, file := range filesToDownload {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		progressFn := func(e Event) {
-			if forwardFetchStep(e, scope, emit) {
+	// #614: a FOMOD mod's new version installs with this run's answers,
+	// else its recorded choices; the tree they resolve to is the new
+	// variant, and its choices (with the new installer's config hash) are
+	// recorded.
+	recorded := s.recordedRef(ctx, game.ID, profileName, mod.SourceID, mod.ID)
+	fx := s.fomodInputFor(ctx, game, profileName, recorded, mod.SourceID, mod.ID, opts.Fomod)
+	// #634: a mod recorded per file replays each old file's choices on the
+	// new file that replaces it.
+	pairs := pairUpdateFiles(mod.FileIDs, files, filesToDownload, upd.FileIDReplacements)
+	fx.fileChoices = remapFomodFiles(fx.fileChoices, pairs)
+	// The new files layer in the order the hint gave the files they replace.
+	fx.orderHint = remapFileOrder(fx.orderHint, pairs)
+	fx.fileIDs = make([]string, len(filesToDownload))
+	for i, f := range filesToDownload {
+		fx.fileIDs[i] = f.ID
+	}
+	// progressFor is file i's sink. The files are acquired one after
+	// another, each downloaded and then extracted, so each tick and each
+	// extracting step says which file it is (#664) - a renderer measuring
+	// the download from its percent alone would otherwise start over at
+	// the second file.
+	progressFor := func(i int) EventSink {
+		at := FilePosition{FileIndex: i + 1, FileTotal: len(filesToDownload)}
+		return func(e Event) {
+			if forwardFetchStep(e, scope, func(fe Event) {
+				if step, ok := fe.(StepEvent); ok && step.Phase == ArchiveExtracting {
+					step.FilePosition = at
+					fe = step
+				}
+				emit(fe)
+			}) {
 				return
 			}
 			d, ok := e.(DownloadEvent)
 			if !ok || d.TotalBytes <= 0 {
 				return
 			}
-			emit(DownloadEvent{Scope: scope, Phase: UpdateDownloading, Percent: d.Percent})
+			emit(DownloadEvent{Scope: scope, Phase: UpdateDownloading, Percent: d.Percent, FilePosition: at})
 		}
-		downloadResult, err := s.downloadMod(ctx, mod.SourceID, game, newMod, file, progressFn)
-		if err != nil {
-			return result, fmt.Errorf("downloading update: %w", err)
+	}
+	newMod.Variant = ""
+	results, resolved, err := s.downloadModFiles(ctx, s.GetGameCache(game), mod.SourceID, game, newMod, filesToDownload, fx,
+		// #639: the new files commit to the entry that is exactly their
+		// tree - never layered onto the old set's at the same version,
+		// which the old row (and any other profile's) still names.
+		modFileHooks{sink: func(i int, _ *domain.DownloadableFile) EventSink { return progressFor(i) }, checkCtx: true, fileSet: true})
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil && errors.Is(err, cerr) {
+			return result, err
 		}
-		checksums = appendChecksum(checksums, file.ID, downloadResult)
+		return result, fmt.Errorf("downloading update: %w", err)
+	}
+	for i, file := range filesToDownload {
+		checksums = appendChecksum(checksums, file.ID, results[i])
 		downloadedFileIDs = append(downloadedFileIDs, file.ID)
 	}
 	emit(StepEvent{Scope: scope, Phase: UpdateDownloadDone})
@@ -1046,6 +1227,8 @@ func (s *Service) applyUpdate(ctx context.Context, game *domain.Game, plan *Upda
 		hooks:     hooks,
 		runner:    runner,
 		hookCtx:   hookCtx,
+		fomod:     resolved,
+		byUser:    mod.UpdatePolicy != domain.UpdateAuto,
 	}, opts, result, emit)
 	return result, err
 }
@@ -1070,6 +1253,20 @@ type updateCommit struct {
 	hooks     *ResolvedHooks
 	runner    *HookRunner
 	hookCtx   HookContext
+	// fomod is the new version's FOMOD resolve outcome (#614), recorded on
+	// the profile ref; nil when it is not an installer.
+	fomod *fomodResolved
+	// byUser is a version the user chose for this mod (#613): an update
+	// from a file, or an update of a mod not on the auto policy. It clears
+	// the ref's from_collection marker. An update the auto policy drives -
+	// the curator's "latest", or the user's own auto setting - keeps it:
+	// following the newest file is what that policy already asked for.
+	byUser bool
+	// commitEntry, when set, puts the new files in the cache (#644: an
+	// update from a file's staged tree). It runs after the before_each
+	// hooks, the last refusal, and right before the Replace that reads
+	// the entry - so a refused update changes no cache entry.
+	commitEntry func() error
 }
 
 // commitUpdate is the update flow from "the new files are cached" to the
@@ -1078,7 +1275,10 @@ type updateCommit struct {
 // previous_file_ids for rollback), the checksums, the link method, the
 // profile ref, and the merged-pak sync - with ApplyUpdate's compensations on
 // a failed DB or profile write. On success it fills result's identity
-// fields; on error result keeps whatever diagnostics it gathered.
+// fields; on error result keeps whatever diagnostics it gathered. Each of
+// those steps is reported as it starts (#664: UpdateRunningHook,
+// UpdateInstalling, UpdateRecording), and UpdateModUpdated once all are
+// done, for both ApplyUpdate and ApplyUpdateFromArchive.
 func (s *Service) commitUpdate(ctx context.Context, game *domain.Game, profileName string, c updateCommit, opts UpdateOptions, result *UpdateApplyResult, emit func(Event)) error {
 	mod, newMod, scope := c.mod, c.newMod, c.scope
 	hooks, runner, hookCtx := c.hooks, c.runner, c.hookCtx
@@ -1094,8 +1294,17 @@ func (s *Service) commitUpdate(ctx context.Context, game *domain.Game, profileNa
 		return err
 	}
 
+	// #664: each hook that will actually run is a step of its own - a
+	// user's script can take as long as it likes.
+	runUpdateHook := func(name, command string) error {
+		if !opts.SkipHooks && runner != nil && command != "" {
+			emit(StepEvent{Scope: scope, Phase: UpdateRunningHook, Detail: name})
+		}
+		return runHook(ctx, opts.SkipHooks, runner, &hookCtx, name, command)
+	}
+
 	hookCtx.ModID, hookCtx.ModName, hookCtx.ModVersion = mod.ID, mod.Name, mod.Version
-	if err := runHook(ctx, opts.SkipHooks, runner, &hookCtx, "uninstall.before_each", hooks.GetUninstallBeforeEach()); err != nil {
+	if err := runUpdateHook("uninstall.before_each", hooks.GetUninstallBeforeEach()); err != nil {
 		if !opts.Force {
 			return fmt.Errorf("uninstall.before_each hook failed: %w", err)
 		}
@@ -1111,7 +1320,7 @@ func (s *Service) commitUpdate(ctx context.Context, game *domain.Game, profileNa
 	installer := s.newInstallerWithLinker(game, s.getLinker(linkMethod))
 
 	hookCtx.ModID, hookCtx.ModName, hookCtx.ModVersion = newMod.ID, newMod.Name, newMod.Version
-	if err := runHook(ctx, opts.SkipHooks, runner, &hookCtx, "install.before_each", hooks.GetInstallBeforeEach()); err != nil {
+	if err := runUpdateHook("install.before_each", hooks.GetInstallBeforeEach()); err != nil {
 		if !opts.Force {
 			return fmt.Errorf("install.before_each hook failed: %w", err)
 		}
@@ -1129,24 +1338,39 @@ func (s *Service) commitUpdate(ctx context.Context, game *domain.Game, profileNa
 	// commit must restore the old IDs' members and remove the uncommitted
 	// new file's sole members, not leave both deployed. See
 	// Installer.ReplaceForUpdate / resolveSharedDirUpdate.
+	emit(StepEvent{Scope: scope, Phase: UpdateInstalling})
+	if c.commitEntry != nil {
+		if err := c.commitEntry(); err != nil {
+			return err
+		}
+	}
 	if err := installer.ReplaceForUpdate(ctx, game, &mod.Mod, newMod, profileName, mod.FileIDs, downloadedFileIDs); err != nil {
 		return fmt.Errorf("deploying update: %w", err)
 	}
 
 	hookCtx.ModID, hookCtx.ModName, hookCtx.ModVersion = mod.ID, mod.Name, mod.Version
-	if err := runHook(ctx, opts.SkipHooks, runner, &hookCtx, "uninstall.after_each", hooks.GetUninstallAfterEach()); err != nil {
+	if err := runUpdateHook("uninstall.after_each", hooks.GetUninstallAfterEach()); err != nil {
 		msg := fmt.Sprintf("uninstall.after_each hook failed: %v", err)
 		result.Warnings = append(result.Warnings, msg)
 		emit(WarningEvent{Scope: scope, Phase: UpdateWarning, Message: msg})
 	}
 	hookCtx.ModID, hookCtx.ModName, hookCtx.ModVersion = newMod.ID, newMod.Name, newMod.Version
-	if err := runHook(ctx, opts.SkipHooks, runner, &hookCtx, "install.after_each", hooks.GetInstallAfterEach()); err != nil {
+	if err := runUpdateHook("install.after_each", hooks.GetInstallAfterEach()); err != nil {
 		msg := fmt.Sprintf("install.after_each hook failed: %v", err)
 		result.Warnings = append(result.Warnings, msg)
 		emit(WarningEvent{Scope: scope, Phase: UpdateWarning, Message: msg})
 	}
 
-	if err := s.applyModUpdate(ctx, mod.SourceID, mod.ID, game.ID, profileName, effectiveVersion, downloadedFileIDs); err != nil {
+	emit(StepEvent{Scope: scope, Phase: UpdateRecording})
+
+	// #614: the choices the replaced version was installed with become
+	// previous_fomod, in the same transaction as previous_version, so a
+	// rollback restores them with it.
+	var replacedFomod domain.FomodRecord
+	if prev := s.recordedRef(ctx, game.ID, profileName, mod.SourceID, mod.ID); prev != nil {
+		replacedFomod = prev.FomodRecord()
+	}
+	if err := s.applyModUpdate(ctx, mod.SourceID, mod.ID, game.ID, profileName, effectiveVersion, newMod.Variant, replacedFomod, downloadedFileIDs); err != nil {
 		// recovery must not inherit the caller's cancellation (v2 Phase 1 Task 3 C1 class)
 		if rerr := installer.ReplaceForUpdate(context.WithoutCancel(ctx), game, newMod, &mod.Mod, profileName, downloadedFileIDs, mod.FileIDs); rerr != nil {
 			s.logger().Warn("rollback after failed install also failed", "step", "replace_for_update", "err", rerr)
@@ -1178,10 +1402,26 @@ func (s *Service) commitUpdate(ctx context.Context, game *domain.Game, profileNa
 
 	pm := s.NewProfileManager()
 	modRef := domain.ModReference{SourceID: mod.SourceID, ModID: mod.ID, Version: effectiveVersion, FileIDs: downloadedFileIDs}
-	if err := pm.UpsertMod(ctx, game.ID, profileName, modRef); err != nil {
+	fomodRec := fomodRecordOf(c.fomod)
+	upsert := pm.upsertMod
+	if c.byUser {
+		upsert = pm.upsertModByUser
+	}
+	if err := upsert(ctx, game.ID, profileName, modRef, fomodRec); err != nil {
 		// recovery must not inherit the caller's cancellation (v2 Phase 1 Task 3 C1 class)
 		rctx := context.WithoutCancel(ctx)
-		if rerr := s.rollbackModVersion(rctx, mod.SourceID, mod.ID, game.ID, profileName); rerr != nil {
+		// The swap makes the version this update installed the rollback
+		// target, so its previous_fomod must be THAT version's choices
+		// (#614 review): the ones it resolved to, none for a plain tree, or
+		// - nothing re-resolved - the recorded ones it was installed with.
+		installedFomod := replacedFomod
+		switch fomodRec.op {
+		case fomodSet:
+			installedFomod = fomodRec.rec
+		case fomodClear:
+			installedFomod = domain.FomodRecord{}
+		}
+		if _, rerr := s.rollbackModVersion(rctx, mod.SourceID, mod.ID, game.ID, profileName, installedFomod); rerr != nil {
 			s.logger().Warn("rollback after failed install also failed", "step", "rollback_mod_version", "err", rerr)
 		}
 		if rerr := installer.ReplaceForUpdate(rctx, game, newMod, &mod.Mod, profileName, downloadedFileIDs, mod.FileIDs); rerr != nil {
@@ -1200,6 +1440,7 @@ func (s *Service) commitUpdate(ctx context.Context, game *domain.Game, profileNa
 	// Review finding 5: an update deploys over whatever is at the path, so
 	// a capture it could not take is reported here, on the same channel.
 	s.takeCaptureWarnings(game.ID, OpUpdate, UpdateWarning, &result.Warnings, emit)
+	result.ReplacedFiles = s.takeReplacedFiles(game.ID)
 
 	// #197 postsmoke fix: also emit UpdateWarning - appending to
 	// result.Warnings alone is not loud enough, since applyUpdate
@@ -1218,5 +1459,130 @@ func (s *Service) commitUpdate(ctx context.Context, game *domain.Game, profileNa
 		}
 	}
 
+	// #678: the update is done; its mod's old versions beyond the setting
+	// go. Never fatal. A batch prunes once, at its end.
+	if !opts.deferPrune {
+		pruned, pruneWarnings := s.pruneAfterFlow(ctx, game, []domain.ModReference{{SourceID: newMod.SourceID, ModID: newMod.ID}}, Scope{Op: OpUpdate}, EventSink(emit))
+		result.CachePruned = pruned
+		result.Warnings = append(result.Warnings, pruneWarnings...)
+	}
+
+	emit(ModEvent{Scope: scope, Phase: UpdateModUpdated, Version: effectiveVersion})
 	return nil
+}
+
+// pairUpdateFiles pairs each file an update replaces (oldIDs, the row's
+// file ids) with the new file replacing it (#634), for a mod recorded per
+// file: a file kept as it was is its own pair; else the source's own
+// replacement; else, when one file is replaced by one file, that file;
+// else the one new file with the old file's name (pool is the source's
+// whole listing, old files included where it still lists them), or else
+// with its category. Each new file pairs at most once, and an old file
+// with no confident pair has none - its installer then asks, rather than
+// replay one file's choices on another file's installer.
+func pairUpdateFiles(oldIDs []string, pool []domain.DownloadableFile, newFiles []*domain.DownloadableFile, replacements map[string]string) map[string]string {
+	pairs := map[string]string{}
+	taken := map[string]bool{}
+	isNew := make(map[string]*domain.DownloadableFile, len(newFiles))
+	for _, f := range newFiles {
+		isNew[f.ID] = f
+	}
+	pair := func(old, to string) {
+		pairs[old], taken[to] = to, true
+	}
+	for _, old := range oldIDs {
+		if isNew[old] != nil {
+			pair(old, old)
+		}
+	}
+	for _, old := range oldIDs {
+		if to, ok := replacements[old]; ok && pairs[old] == "" && isNew[to] != nil && !taken[to] {
+			pair(old, to)
+		}
+	}
+	if len(oldIDs) == 1 && len(newFiles) == 1 && pairs[oldIDs[0]] == "" && !taken[newFiles[0].ID] {
+		pair(oldIDs[0], newFiles[0].ID)
+	}
+	known := make(map[string]*domain.DownloadableFile, len(pool))
+	for i := range pool {
+		known[pool[i].ID] = &pool[i]
+	}
+	// unique is the one untaken new file whose key matches want, if exactly
+	// one does, and exactly one unpaired old file has that key.
+	unique := func(key func(*domain.DownloadableFile) string, want string) string {
+		if want == "" {
+			return ""
+		}
+		olds := 0
+		for _, old := range oldIDs {
+			if f := known[old]; f != nil && pairs[old] == "" && key(f) == want {
+				olds++
+			}
+		}
+		var found string
+		for _, f := range newFiles {
+			if taken[f.ID] || key(f) != want {
+				continue
+			}
+			if found != "" {
+				return ""
+			}
+			found = f.ID
+		}
+		if olds != 1 {
+			return ""
+		}
+		return found
+	}
+	name := func(f *domain.DownloadableFile) string { return strings.ToLower(strings.TrimSpace(f.Name)) }
+	category := func(f *domain.DownloadableFile) string { return strings.ToUpper(strings.TrimSpace(f.Category)) }
+	for _, key := range []func(*domain.DownloadableFile) string{name, category} {
+		for _, old := range oldIDs {
+			f := known[old]
+			if pairs[old] != "" || f == nil {
+				continue
+			}
+			if to := unique(key, key(f)); to != "" {
+				pair(old, to)
+			}
+		}
+	}
+	return pairs
+}
+
+// remapFomodFiles carries a per-file FOMOD record (#634) across an update:
+// each old file's choices go to the new file pairs names for it. A
+// recording with no pair is dropped, so that file's installer asks. The
+// choices are replayed, so a new installer they no longer fit asks too
+// (FomodReasonStale).
+func remapFomodFiles(rec domain.FomodFiles, pairs map[string]string) domain.FomodFiles {
+	if rec.IsZero() {
+		return rec
+	}
+	out := domain.FomodFiles{}
+	for old, c := range rec {
+		if to, ok := pairs[old]; ok && !c.IsZero() {
+			out[to] = c
+		}
+	}
+	return out
+}
+
+// remapFileOrder carries a per-file record's layer-order hint (#634)
+// across an update, each old file's place going to its pair. A hint left
+// naming fewer than two paired files orders nothing among them, and what
+// is left of it would only move its one file ahead of the rest - turning
+// "patch before main" into "main before everything" - so it is dropped,
+// and the files layer by id.
+func remapFileOrder(order []string, pairs map[string]string) []string {
+	var out []string
+	for _, old := range order {
+		if to, ok := pairs[old]; ok && !slices.Contains(out, to) {
+			out = append(out, to)
+		}
+	}
+	if len(out) < 2 {
+		return nil
+	}
+	return out
 }

@@ -14,7 +14,9 @@
 // comment - a live source.ChangelogProvider read every time), so this is
 // the one section that fetches, lazily, once the panel is open.
 
+import { deployedKey, deployedPath } from "../deploypath.js";
 import { html, useEffect, useMemo, useRef, useState } from "../render.js";
+import { describe } from "../describe.js";
 import { trapFocus } from "../focustrap.js";
 import { exitMillis } from "../motion.js";
 import { navigate } from "../router.js";
@@ -22,12 +24,14 @@ import { getModDetail, getCategories, ApiError } from "../api.js";
 import { takePanelFocus } from "../panelfocus.js";
 import { useSourceName } from "../sourcenames.js";
 import { findingLabel } from "../verify.js";
-import { healthLabel } from "../modrows.js";
+import { conflictRole } from "../conflicts.js";
+import { healthLabel, managedLabel } from "../modrows.js";
 import { pendingToggleLabel, toggleRequestFor } from "../toggleack.js";
 import { displayVersion } from "../version.js";
 import { authorTitle, displayAuthor } from "../author.js";
 import { InlineJob } from "./jobprogress.js";
 import { copyTargets, openCopyToProfile } from "./plan_mod_copy.js";
+import { managedAgainToast } from "./managedelsewheremodal.js";
 import { ModPageLink } from "./modpagelink.js";
 import {
   MANUAL_DOWNLOAD_NOTE,
@@ -291,6 +295,7 @@ export function ModPanel({
                     actions=${actions}
                   >
                     <button
+                      ...${describe("Shows a plan to download and install this mod into this profile, then installs it on Confirm (lmm install).")}
                       type="button"
                       class="button button--primary"
                       onClick=${() =>
@@ -441,7 +446,12 @@ export function ModPanel({
           />
         </p>
 
-        ${row.external && html`<${ManagedBySteam} row=${row} />`}
+        ${
+          row.external &&
+          (row.managed_elsewhere
+            ? html`<${ManagedByProgram} row=${row} actions=${actions} />`
+            : html`<${ManagedBySteam} row=${row} />`)
+        }
         ${row.isManual && html`<${ManualDownloadNote} />`}
         ${
           // issue 418: this mod's health, in every state rather than only
@@ -484,13 +494,15 @@ export function ModPanel({
                 type="button"
                 class="button button--primary"
                 disabled=${row.isManual}
-                title=${
+                ...${describe(
                   // Issue 543: a MANUAL-ONLY mod's update is "Update from
                   // file…" below - this one would only be skipped. Disabled,
                   // not removed: the readout of the update that just learned
                   // it (the failed download's way out) lives in this slot.
-                  row.isManual ? MANUAL_DOWNLOAD_NOTE : undefined
-                }
+                  row.isManual
+                    ? MANUAL_DOWNLOAD_NOTE
+                    : "Shows a plan to update this mod to its newest version, then updates it on Confirm (lmm update <mod>).",
+                )}
                 onClick=${() =>
                   actions.openPlan({
                     kind: "updates",
@@ -512,6 +524,7 @@ export function ModPanel({
               actions=${actions}
             >
               <button
+                ...${describe(row.enabled ? "Disables this mod and takes its files out of the game, keeping it installed (lmm mod disable)." : "Enables this mod and deploys its files (lmm mod enable).")}
                 type="button"
                 class="button"
                 data-action="toggle"
@@ -558,6 +571,7 @@ export function ModPanel({
               actions=${actions}
             >
               <button
+                ...${describe("Shows a plan to add this mod, at its installed version, to another profile of this game (lmm mod copy).")}
                 type="button"
                 class="button"
                 data-action="copy-to-profile"
@@ -580,6 +594,7 @@ export function ModPanel({
             actions=${actions}
           >
             <button
+              ...${describe(row.external ? "Shows a plan to stop tracking this item - its files stay where Steam or the other program keeps them - then does it on Confirm (lmm uninstall)." : "Shows a plan to remove this mod's files from the game and this profile, then does it on Confirm (lmm uninstall).")}
               type="button"
               class="button button--danger"
               onClick=${() =>
@@ -637,13 +652,9 @@ export function ModPanel({
               <ul class="plan__paths">
                 ${conflicts.map(
                   (c) =>
-                    html`<li key=${c.path} class="mono">
-                      ${c.path}
-                      ${
-                        c.load_order_winner.key === row.key
-                          ? " (wins)"
-                          : ` (loses to ${c.load_order_winner.name})`
-                      }
+                    html`<li key=${deployedKey(c.path, c.root)} class="mono">
+                      ${deployedPath(c.path, c.root)}
+                      ${conflictRole(c, row.key)}
                     </li>`,
                 )}
               </ul>
@@ -786,8 +797,8 @@ export function ModSettingsControls({ row, actions, panelRef }) {
   }
 
   return html`
-    <div class="slide-over__settings">
-      <label class="slide-over__setting">
+    <div class="form-actions slide-over__settings">
+      <label class="form-check">
         <input
           type="checkbox"
           checked=${row.locked}
@@ -796,7 +807,19 @@ export function ModSettingsControls({ row, actions, panelRef }) {
         />
         Locked${row.locked && row.locked_version ? html` at <span class="mono">${row.locked_version}</span>` : ""}
       </label>
-      <label class="slide-over__setting">
+      ${
+        // issue 667: the collection's own lock. Said before the click, since
+        // the click cannot be taken back: an unlocked mod is the user's, and
+        // a later collection update no longer moves it.
+        row.locked &&
+        row.locked_by_collection &&
+        html`<p class="form-hint" data-testid="unlock-collection-note">
+          Locked by the profile's collection. Unlocking makes this mod yours:
+          the collection will no longer manage its version, and update checks
+          include it again.
+        </p>`
+      }
+      <label class="form-field form-field--inline">
         Update policy
         <select
           value=${row.update_policy}
@@ -816,7 +839,7 @@ export function ModSettingsControls({ row, actions, panelRef }) {
       </label>
       ${
         convertApplies &&
-        html`<label class="slide-over__setting">
+        html`<label class="form-check">
           <input
             type="checkbox"
             name="convert-paks"
@@ -918,8 +941,8 @@ export function CategoryControl({ row, route, actions }) {
   const unchanged = value.trim() === own;
   const listID = `category-suggestions-${row.key}`;
   return html`
-    <form class="slide-over__category" onSubmit=${submit}>
-      <label class="slide-over__setting">
+    <form class="form-row slide-over__category" onSubmit=${submit}>
+      <label class="form-field form-field--inline">
         Category
         <input
           ref=${inputRef}
@@ -941,6 +964,7 @@ export function CategoryControl({ row, route, actions }) {
         ${suggestions.map((name) => html`<option value=${name}></option>`)}
       </datalist>
       <button
+        ...${describe("Files this mod under the category typed here, in this profile (lmm mod set-category).")}
         type="submit"
         class="button"
         data-action="save-category"
@@ -955,7 +979,7 @@ export function CategoryControl({ row, route, actions }) {
           class="button"
           data-action="clear-category"
           disabled=${state.busy}
-          title="Drop your own category - the source's applies again, if it has one"
+          ...${describe("Drops your own category - the source's applies again, if it has one (lmm mod set-category --clear).")}
           onClick=${() => save("")}
         >
           Clear
@@ -987,6 +1011,57 @@ const STEAM_OWNERSHIP_NOTE =
   "Steam owns its files and applies its updates the next time you launch " +
   "the game. Uninstalling it here removes lmm's tracking only - unsubscribe " +
   "in the Steam client to remove the item itself.";
+
+/**
+ * ManagedByProgram is issue 684's block for a mod another program manages:
+ * which program, what lmm still does with it, and the undo. The undo is a
+ * single-step write (no plan), so its outcome is shown here, inline.
+ */
+export function ManagedByProgram({ row, actions }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function manageWithLmm() {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await actions.clearModManagedElsewhere(
+        row.source_id,
+        row.id,
+      );
+      // The block goes away with the state, so the outcome - and issue
+      // 683's restore, when the other program replaced files - is a toast.
+      actions.pushToast(managedAgainToast(row.name, result));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return html`
+    <section class="slide-over__section" data-testid="managed-by-program">
+      <h3 class="slide-over__heading">${`Managed by ${managedLabel(row)}`}</h3>
+      <p class="slide-over__detail">
+        lmm keeps tracking this mod and leaves its files to that program: no
+        deploys, updates or content checks, and uninstalling it here only stops
+        tracking it. Managing it with lmm again changes nothing on disk - a file
+        the other program replaced is kept as yours.
+      </p>
+      <p class="slide-over__detail">
+        <button
+          ...${describe("lmm manages this mod's files again; files the other program replaced are kept as yours (lmm mod set-managed --unset).")}
+          type="button"
+          class="button"
+          data-action="manage-with-lmm"
+          disabled=${busy}
+          onClick=${manageWithLmm}
+        >
+          Manage with lmm again
+        </button>
+      </p>
+      ${error && html`<p class="modal__error" role="alert">${error}</p>`}
+    </section>
+  `;
+}
 
 export function ManagedBySteam({ row }) {
   return html`

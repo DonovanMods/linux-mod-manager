@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source/httpclient"
 )
 
@@ -30,8 +31,18 @@ const (
 type Client struct {
 	httpClient *http.Client
 	rest       *httpclient.Client
-	apiKey     string
 	graphqlURL string
+
+	// retry is httpClient's transport: every request this client sends,
+	// REST and GraphQL alike, is retried through it (#671), and holds is
+	// the throttle and quota holds it keeps.
+	retry *httpclient.RetryTransport
+	holds *nexusHolds
+
+	// apiKey is read and written only under keyMu (#601): lmm serve
+	// re-keys a live source (SetAPIKey) while requests are in flight.
+	keyMu  sync.RWMutex
+	apiKey string
 
 	// knownGames is the game domains the games endpoint has confirmed, so a
 	// 404 from a mod endpoint is checked against its game once (#540).
@@ -46,6 +57,35 @@ type Client struct {
 	categories     map[string]map[int]string
 	categoryMisses map[string]time.Time
 	now            func() time.Time
+
+	// tier caches AccountTier's answer for tierKey, the key it was asked
+	// with (#601), until tierAt+tierTTL (#607: a plan gates on it now, and
+	// an account can be upgraded or lapse under a long-running `lmm
+	// serve`). A changed key asks again, and so does a download the API
+	// refuses as Premium-only (forgetTier). A failed check is never cached.
+	tierMu  sync.Mutex
+	tierKey string
+	tier    source.Tier
+	tierAt  time.Time
+}
+
+// tierTTL is how long an account tier is trusted before it is asked again.
+const tierTTL = 15 * time.Minute
+
+// clock is the client's time source (now, for tests), else time.Now.
+func (c *Client) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+// forgetTier drops the cached account tier: the API just refused a download
+// as Premium-only, which a cached Premium answer contradicts.
+func (c *Client) forgetTier() {
+	c.tierMu.Lock()
+	defer c.tierMu.Unlock()
+	c.tier, c.tierKey, c.tierAt = "", "", time.Time{}
 }
 
 // categoryRetryAfter is how long a game domain whose category list could not
@@ -65,30 +105,51 @@ type gameResponse struct {
 }
 
 // NewClient creates a new NexusMods API client
-func NewClient(httpClient *http.Client, apiKey string) *Client {
+func NewClient(httpClient *http.Client, apiKey string, opts ...Option) *Client {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-
-	return &Client{
-		httpClient: httpClient,
-		rest: httpclient.New(httpclient.Options{
-			HTTPClient:  httpClient,
-			BaseURL:     defaultBaseURL,
-			APIKey:      apiKey,
-			AuthHeader:  "apikey",
-			AuthLabel:   "NexusMods",
-			ErrorMapper: mapStatusError,
-		}),
-		apiKey:     apiKey,
-		graphqlURL: defaultGraphQLURL,
+	var o options
+	for _, opt := range opts {
+		opt(&o)
 	}
+	c := &Client{}
+	c.holds = newNexusHolds(o.holdsPath(), nil, c.key)
+	httpClient, c.retry = newRetryingClient(httpClient, c.holds)
+
+	c.httpClient = httpClient
+	c.rest = httpclient.New(httpclient.Options{
+		HTTPClient:  httpClient,
+		BaseURL:     defaultBaseURL,
+		APIKey:      apiKey,
+		AuthHeader:  "apikey",
+		AuthLabel:   "NexusMods",
+		ErrorMapper: mapStatusError,
+	})
+	c.apiKey = apiKey
+	c.graphqlURL = defaultGraphQLURL
+	return c
 }
 
 // SetAPIKey sets the API key for authentication
+//
+// A quota hold the old key earned no longer holds this client (#671
+// review): the quota is the key's, kept under the key's fingerprint
+// (#675), and a new key has its own. A throttle or breaker hold stands -
+// it is the host's. Setting the same key again lifts nothing: its quota is
+// still spent.
 func (c *Client) SetAPIKey(key string) {
+	c.keyMu.Lock()
+	defer c.keyMu.Unlock()
 	c.apiKey = key
 	c.rest.SetAPIKey(key)
+}
+
+// key returns the configured API key.
+func (c *Client) key() string {
+	c.keyMu.RLock()
+	defer c.keyMu.RUnlock()
+	return c.apiKey
 }
 
 // SetBaseURL overrides the REST API base URL — primarily used by tests that
@@ -99,16 +160,45 @@ func (c *Client) SetBaseURL(u string) {
 
 // IsAuthenticated returns true if an API key is configured
 func (c *Client) IsAuthenticated() bool {
-	return c.apiKey != ""
+	return c.key() != ""
 }
 
-// ValidateAPIKey validates an API key by calling the NexusMods validate endpoint
-func (c *Client) ValidateAPIKey(ctx context.Context, key string) (err error) {
+// validateResponse is the part of GET /v1/users/validate.json lmm reads: the
+// account's tier (#601). The endpoint also sends "is_premium?" duplicates,
+// which are not decoded.
+type validateResponse struct {
+	IsPremium bool `json:"is_premium"`
+}
+
+// validateBodyLimit bounds how much of the validate endpoint's answer is
+// read: the real one is a few hundred bytes.
+const validateBodyLimit = 64 << 10
+
+// errInvalidKey is the validate endpoint's 401.
+var errInvalidKey = errors.New("invalid API key")
+
+// errUndecodable marks a 200 from the validate endpoint whose body did not
+// decode: the key is valid, only the tier is unknown.
+var errUndecodable = errors.New("undecodable validate response")
+
+// ValidateAPIKey validates an API key by calling the NexusMods validate
+// endpoint. A 200 is a valid key whatever its body says: only AccountTier
+// needs the body.
+func (c *Client) ValidateAPIKey(ctx context.Context, key string) error {
+	_, err := c.validate(ctx, key)
+	if errors.Is(err, errUndecodable) {
+		return nil
+	}
+	return err
+}
+
+// validate asks the validate endpoint about key and decodes its answer.
+func (c *Client) validate(ctx context.Context, key string) (v validateResponse, err error) {
 	url := c.rest.BaseURL() + "/v1/users/validate.json"
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return fmt.Errorf("creating request: %w", err)
+		return v, fmt.Errorf("creating request: %w", err)
 	}
 
 	req.Header.Set("apikey", key)
@@ -116,7 +206,7 @@ func (c *Client) ValidateAPIKey(ctx context.Context, key string) (err error) {
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("executing request: %w", err)
+		return v, requestFailed(err)
 	}
 	defer func() {
 		if cerr := resp.Body.Close(); err == nil && cerr != nil {
@@ -125,24 +215,89 @@ func (c *Client) ValidateAPIKey(ctx context.Context, key string) (err error) {
 	}()
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		return errors.New("invalid API key")
+		return v, errInvalidKey
 	}
 
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, validateBodyLimit))
 	if resp.StatusCode != http.StatusOK {
-		body, readErr := io.ReadAll(resp.Body)
 		if readErr != nil {
-			return fmt.Errorf("API error (status %d); reading body: %w", resp.StatusCode, readErr)
+			return v, fmt.Errorf("API error (status %d); reading body: %w", resp.StatusCode, readErr)
 		}
-		return fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(body))
+		return v, fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(body))
 	}
+	if readErr != nil {
+		return v, fmt.Errorf("%w: reading response: %w", errUndecodable, readErr)
+	}
+	if err := json.Unmarshal(body, &v); err != nil {
+		return v, fmt.Errorf("%w: %w", errUndecodable, err)
+	}
+	return v, nil
+}
 
-	return nil
+// AccountTier reports the configured key's account tier from the validate
+// endpoint's is_premium, cached per key for tierTTL (see Client.tier), and
+// forgotten on a Premium-only download refusal (forgetTier). No key, or a
+// key the endpoint rejects, is domain.ErrAuthRequired.
+func (c *Client) AccountTier(ctx context.Context) (source.Tier, error) {
+	key := c.key()
+	if key == "" {
+		return "", fmt.Errorf("NexusMods: %w", domain.ErrAuthRequired)
+	}
+	c.tierMu.Lock()
+	defer c.tierMu.Unlock()
+	if c.tier != "" && c.tierKey == key && c.clock().Sub(c.tierAt) < tierTTL {
+		return c.tier, nil
+	}
+	v, err := c.validate(ctx, key)
+	if errors.Is(err, errInvalidKey) {
+		return "", fmt.Errorf("NexusMods rejected the API key: %w", domain.ErrAuthRequired)
+	}
+	if err != nil {
+		return "", fmt.Errorf("checking the NexusMods account tier: %w", err)
+	}
+	tier := source.TierFree
+	if v.IsPremium {
+		tier = source.TierPremium
+	}
+	c.tierKey, c.tier, c.tierAt = key, tier, c.clock()
+	return tier, nil
 }
 
 // doRequest performs an authenticated REST request and JSON-decodes the response.
-// Thin wrapper around httpclient.Client.DoJSON, kept for callsite stability.
+// Thin wrapper around httpclient.Client.DoJSON, kept for callsite stability;
+// a throttle the retries could not outlast is said in its own words
+// (throttleError), not as "executing request to <path>".
 func (c *Client) doRequest(ctx context.Context, method, path string, result interface{}) error {
-	return c.rest.DoJSON(ctx, method, path, result)
+	err := c.rest.DoJSON(ctx, method, path, result)
+	if throttled := throttleError(err); throttled != nil {
+		return throttled
+	}
+	return err
+}
+
+// throttleError is err's throttle, when the retrying transport gave up on
+// one (#671): a *httpclient.StatusError ("NexusMods rate limit: try again in
+// 30s ...") or a *source.RetryLaterError (a hold). Both already name
+// NexusMods and say when to come back, so the request path and the
+// transport's own wrapping only bury that. nil for any other error.
+func throttleError(err error) error {
+	var status *httpclient.StatusError
+	if errors.As(err, &status) {
+		return status
+	}
+	var later *source.RetryLaterError
+	if errors.As(err, &later) {
+		return later
+	}
+	return nil
+}
+
+// requestFailed words a request that got no usable answer.
+func requestFailed(err error) error {
+	if throttled := throttleError(err); throttled != nil {
+		return throttled
+	}
+	return fmt.Errorf("executing request: %w", err)
 }
 
 // apiStatusError is a REST endpoint's non-2xx answer with the status kept
@@ -499,13 +654,13 @@ func (c *Client) SearchMods(ctx context.Context, gameDomain, query, category str
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	if c.apiKey != "" {
-		req.Header.Set("apikey", c.apiKey)
+	if key := c.key(); key != "" {
+		req.Header.Set("apikey", key)
 	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("executing request: %w", err)
+		return nil, requestFailed(err)
 	}
 	defer func() {
 		if cerr := resp.Body.Close(); err == nil && cerr != nil {
@@ -586,10 +741,34 @@ func (c *Client) GetDownloadLinks(ctx context.Context, gameDomain string, modID,
 
 	var links []DownloadLink
 	if err := c.doRequest(ctx, http.MethodGet, path, &links); err != nil {
+		if isPremiumOnly(err) {
+			c.forgetTier()
+			return nil, &source.AccountRestrictedError{Reason: premiumOnlyReason}
+		}
+		if isStatus(err, http.StatusNotFound) || isStatus(err, http.StatusGone) {
+			// #676: the file is gone, which a stale file list explains.
+			return nil, fmt.Errorf("getting download links: file %d: %w: %w", fileID, source.ErrFileGone, err)
+		}
 		return nil, fmt.Errorf("getting download links: %w", err)
 	}
 
 	return links, nil
+}
+
+// premiumOnlyReason is what a free account's download refusal says (#601):
+// the API's own sentence carries a typo and embedded indentation, so lmm
+// says it plainly instead.
+const premiumOnlyReason = "NexusMods serves downloads through its API to Premium accounts only, and this API key's account is not Premium: download the file from the mod's page instead"
+
+// isPremiumOnly reports whether err is the download_link endpoint refusing a
+// free account (#601): a 403 whose body says the links are "for premium users
+// only". Both are required - a 403 alone is also a removed or hidden file -
+// and the wording is matched, not the whole message, which carries the
+// API's own typo ("visting") and embedded indentation.
+func isPremiumOnly(err error) bool {
+	var se *apiStatusError
+	return errors.As(err, &se) && se.status == http.StatusForbidden &&
+		strings.Contains(strings.ToLower(se.body), "premium users only")
 }
 
 // ModRequirement represents a dependency returned from the GraphQL API
@@ -619,13 +798,13 @@ func (c *Client) GetModRequirements(ctx context.Context, gameDomain string, modI
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	if c.apiKey != "" {
-		req.Header.Set("apikey", c.apiKey)
+	if key := c.key(); key != "" {
+		req.Header.Set("apikey", key)
 	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("executing request: %w", err)
+		return nil, requestFailed(err)
 	}
 	defer func() {
 		if cerr := resp.Body.Close(); err == nil && cerr != nil {

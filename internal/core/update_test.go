@@ -45,7 +45,7 @@ func seedUpdatableMod(t *testing.T, svc *core.Service, game *domain.Game, source
 
 	gameCache := svc.GetGameCache(game)
 	for path, content := range files {
-		require.NoError(t, gameCache.Store(game.ID, sourceID, modID, version, path, content))
+		require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: sourceID, ModID: modID, Version: version}, path, content))
 	}
 
 	im := &domain.InstalledMod{
@@ -499,7 +499,7 @@ func TestService_ApplyUpdate_RollbackPreconditionPreserved(t *testing.T) {
 	game := &domain.Game{ID: "g1", Name: "Game", ModPath: gameDir, LinkMethod: domain.LinkSymlink}
 
 	old := seedUpdatableMod(t, svc, game, "src", "mod1", "Mod One", "1.0", []string{"old-1"}, map[string][]byte{"mod1-old.esp": []byte("old-content")})
-	require.True(t, svc.GetGameCache(game).Exists("g1", "src", "mod1", "1.0"))
+	require.True(t, svc.GetGameCache(game).Exists(cache.Key{GameID: "g1", SourceID: "src", ModID: "mod1", Version: "1.0"}))
 
 	mock := &multiFileDownloadSource{
 		mockSourceWithDownloads: newMockSourceWithDownloads("src"),
@@ -516,12 +516,12 @@ func TestService_ApplyUpdate_RollbackPreconditionPreserved(t *testing.T) {
 	_, err = svc.ApplyUpdate(context.Background(), game, plan, core.UpdateOptions{}, nil)
 	require.NoError(t, err)
 
-	assert.True(t, svc.GetGameCache(game).Exists("g1", "src", "mod1", "1.0"), "the previous version's cache entry must survive an update, for rollback")
+	assert.True(t, svc.GetGameCache(game).Exists(cache.Key{GameID: "g1", SourceID: "src", ModID: "mod1", Version: "1.0"}), "the previous version's cache entry must survive an update, for rollback")
 
 	updated, err := svc.GetInstalledMod(context.Background(), "src", "mod1", "g1", "default")
 	require.NoError(t, err)
 	assert.Equal(t, "1.0", updated.PreviousVersion, "doUpdateRollback's precondition: PreviousVersion must be set")
-	assert.True(t, svc.GetGameCache(game).Exists("g1", updated.SourceID, updated.ID, updated.PreviousVersion), "doUpdateRollback's precondition: the previous version must still be cached")
+	assert.True(t, svc.GetGameCache(game).Exists(cache.Key{GameID: "g1", SourceID: updated.SourceID, ModID: updated.ID, Version: updated.PreviousVersion}), "doUpdateRollback's precondition: the previous version must still be cached")
 }
 
 // TestService_ApplyUpdate_DownloadFailure covers the download-failure trace
@@ -559,7 +559,7 @@ func TestService_ApplyUpdate_DownloadFailure(t *testing.T) {
 	oldContent, err2 := os.ReadFile(filepath.Join(gameDir, "mod1-old.esp"))
 	require.NoError(t, err2, "the originally-deployed file must survive untouched")
 	assert.Equal(t, "old-content", string(oldContent))
-	assert.False(t, svc.GetGameCache(game).Exists("g1", "src", "mod1", "2.0"))
+	assert.False(t, svc.GetGameCache(game).Exists(cache.Key{GameID: "g1", SourceID: "src", ModID: "mod1", Version: "2.0"}))
 
 	updated, err := svc.GetInstalledMod(context.Background(), "src", "mod1", "g1", "default")
 	require.NoError(t, err)
@@ -1016,8 +1016,8 @@ func TestApplyUpdate_RecordsEffectiveFileVersion(t *testing.T) {
 	assert.Equal(t, "1.0", updated.PreviousVersion, "rollback must still target the prior installed version")
 
 	gameCache := svc.GetGameCache(game)
-	assert.True(t, gameCache.Exists("g1", "src", "mod1", "2.0b"), "cache must be keyed by the effective file version")
-	assert.False(t, gameCache.Exists("g1", "src", "mod1", "2.0"), "cache must not be keyed by the mod-level version")
+	assert.True(t, gameCache.Exists(cache.Key{GameID: "g1", SourceID: "src", ModID: "mod1", Version: "2.0b"}), "cache must be keyed by the effective file version")
+	assert.False(t, gameCache.Exists(cache.Key{GameID: "g1", SourceID: "src", ModID: "mod1", Version: "2.0"}), "cache must not be keyed by the mod-level version")
 
 	pm := svc.NewProfileManager()
 	profile, err := pm.Get(context.Background(), "g1", "default")
@@ -1167,7 +1167,7 @@ func TestApplyUpdate_OldFileStillListedUpstream_AdvancesToNewVersion(t *testing.
 		"previous_version == version is the smoke report's DB signature for a no-op 'update'")
 
 	gameCache := svc.GetGameCache(game)
-	assert.True(t, gameCache.Exists("g1", "src", "mod1", "1.0.3"), "the new version must be cached under its own key")
+	assert.True(t, gameCache.Exists(cache.Key{GameID: "g1", SourceID: "src", ModID: "mod1", Version: "1.0.3"}), "the new version must be cached under its own key")
 
 	newContent, err := os.ReadFile(filepath.Join(gameDir, "mod1-103.esp"))
 	require.NoError(t, err, "the new version's file must be deployed")
@@ -1666,7 +1666,7 @@ func TestApplyUpdate_FileOnlyUpdate_SameVersionStringApplies(t *testing.T) {
 // the shape every real install has written since manifests were introduced.
 func seedSameVersionManifest(t *testing.T, svc *core.Service, game *domain.Game, sourceID, modID, version, fileID string, members []string) {
 	t.Helper()
-	versionDir := svc.GetGameCache(game).ModPath(game.ID, sourceID, modID, version)
+	versionDir := svc.GetGameCache(game).ModPath(cache.Key{GameID: game.ID, SourceID: sourceID, ModID: modID, Version: version})
 	require.NoError(t, cache.MarkFileCompleteWithMembers(versionDir, fileID, members))
 }
 
@@ -1838,7 +1838,15 @@ func TestApplyUpdate_SameVersionFileOnlyUpdate_ChainedUpdatesStayUndeployed(t *t
 // {B} -> {A,B}, where NO old ID departs - an asymmetric gate falls back to
 // union there and deploys a stale generation's member that was never
 // deployed before the update. After a compensated failure the game dir must
-// hold exactly the pre-update deployment: a.esp and b.esp, never s.esp.
+// hold the pre-update deployment: a.esp and b.esp.
+//
+// #639 changed the premise: the new set {B} is not the set the old entry
+// holds ({A,B} plus the stale S), so it commits to an entry of its own and
+// the two never share a directory. The compensation then reinstalls the old
+// row's own entry whole, exactly as `lmm deploy` deploys that row - so the
+// stale generation's s.esp, which only the shared-directory narrowing kept
+// out, is no longer this test's to forbid. What stays pinned: the restored
+// parts, the restored record, and an old entry the update never touched.
 func TestApplyUpdate_SameVersionFileOnlyUpdate_PureRemovalCompensationStaysNarrow(t *testing.T) {
 	configDir := t.TempDir()
 	svc, err := core.NewService(core.ServiceConfig{ConfigDir: configDir, DataDir: t.TempDir(), CacheDir: t.TempDir()})
@@ -1855,7 +1863,7 @@ func TestApplyUpdate_SameVersionFileOnlyUpdate_PureRemovalCompensationStaysNarro
 	// A stale, departed generation: its member sits in the shared dir with
 	// recorded provenance but was NOT deployed before the update.
 	gameCache := svc.GetGameCache(game)
-	require.NoError(t, gameCache.Store("g1", "src", "mod1", "1.0", "mod1-fileS.esp", []byte("S")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: "g1", SourceID: "src", ModID: "mod1", Version: "1.0"}, "mod1-fileS.esp", []byte("S")))
 	seedSameVersionManifest(t, svc, game, "src", "mod1", "1.0", "fileS", []string{"mod1-fileS.esp"})
 
 	mock := &multiFileDownloadSource{
@@ -1891,21 +1899,27 @@ func TestApplyUpdate_SameVersionFileOnlyUpdate_PureRemovalCompensationStaysNarro
 	assert.NoError(t, statErr, "the removed part must be restored by the compensation")
 	_, statErr = os.Stat(filepath.Join(gameDir, "mod1-fileB.esp"))
 	assert.NoError(t, statErr, "the retained part must stay deployed")
-	_, statErr = os.Lstat(filepath.Join(gameDir, "mod1-fileS.esp"))
-	assert.True(t, os.IsNotExist(statErr),
-		"the reversed compensation must narrow too - a stale generation's member never deployed pre-update must not appear")
+	assert.True(t, gameCache.HasFileIDs(cache.Key{GameID: "g1", SourceID: "src", ModID: "mod1", Version: "1.0"}, []string{"fileA", "fileB", "fileS"}),
+		"#639: the update's new set had an entry of its own; the old one is untouched")
 
 	updated, err := svc.GetInstalledMod(context.Background(), "src", "mod1", "g1", "default")
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"fileA", "fileB"}, updated.FileIDs, "RollbackModVersion must have restored the record")
+	assert.Empty(t, updated.Variant, "and the old row's own entry")
 }
 
 // TestApplyUpdate_SameVersionFileOnlyUpdate_LegacyCacheFallsBackToUnion is
 // the hard backward-compat rule for pre-manifest cache entries: the old
 // file's provenance is unrecorded (seedUpdatableMod writes no markers - the
 // exact on-disk shape of every cache entry made before manifests existed),
-// so nothing may be undeployed, nothing may error, and nothing may warn -
-// the historical union behavior, silently.
+// so nothing may error and nothing may warn.
+//
+// #639 changed what happens to the old file: the legacy entry names no set,
+// and its row records another one ({A}), so the update's {B} commits to an
+// entry of its own instead of layering onto the legacy tree. The old tree is
+// then retired whole, as a version change retires it, so a.esp is
+// undeployed - the union the shared directory forced is gone, which is the
+// fix, not a regression. The legacy entry itself is left as it was.
 func TestApplyUpdate_SameVersionFileOnlyUpdate_LegacyCacheFallsBackToUnion(t *testing.T) {
 	svc := newFlowsTestService(t)
 	gameDir := t.TempDir()
@@ -1938,14 +1952,18 @@ func TestApplyUpdate_SameVersionFileOnlyUpdate_LegacyCacheFallsBackToUnion(t *te
 	require.NoError(t, err, "a legacy cache entry must never make the update fail")
 	assert.Empty(t, result.Warnings, "the fallback must be silent - no warning storm for every old cache")
 
-	_, statErr := os.Stat(filepath.Join(gameDir, "mod1-fileA.esp"))
-	assert.NoError(t, statErr, "without provenance nothing may be undeployed - union behavior preserved")
+	_, statErr := os.Lstat(filepath.Join(gameDir, "mod1-fileA.esp"))
+	assert.True(t, os.IsNotExist(statErr), "#639: the old tree is retired whole, from its own entry")
 	_, statErr = os.Stat(filepath.Join(gameDir, "mod1-fileB.esp"))
 	assert.NoError(t, statErr)
+	files, err := svc.GetGameCache(game).ListFiles(cache.Key{GameID: "g1", SourceID: "src", ModID: "mod1", Version: "1.0"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"mod1-fileA.esp"}, files, "the legacy entry is left as it was")
 
 	updated, err := svc.GetInstalledMod(context.Background(), "src", "mod1", "g1", "default")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"fileB"}, updated.FileIDs, "the record still advances")
+	assert.NotEmpty(t, updated.Variant, "into the new set's own entry")
 }
 
 // TestApplyUpdate_SameVersionFileOnlyUpdate_CompensatedFailureRestoresSuperseded

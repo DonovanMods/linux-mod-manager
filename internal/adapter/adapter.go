@@ -487,13 +487,20 @@ var ErrNotAMod = errors.New("this archive is not a mod for this game")
 var ErrPreconditionUnmet = errors.New("the game's adapter refused this operation")
 
 // DeployedMod is one deployed mod as a LaunchAdvisor sees it: its display
-// name and its deployed files, mod-path-relative and SLASH-separated, for
-// NormalizeRequest.Members' reason.
+// name and its deployed files under the game's mod_path, mod-path-relative
+// and SLASH-separated, for NormalizeRequest.Members' reason. A file the
+// mod deploys under the game root (RootInstallPath, #629) is not among
+// them: it is not mod-path-relative. One it deploys into the prefix
+// (RootPrefix, #636) is in PrefixFiles instead.
 type DeployedMod struct {
 	// Name is the mod's display name.
 	Name string
-	// Files are the mod's deployable files.
+	// Files are the mod's deployable files under the mod_path.
 	Files []string
+	// PrefixFiles are the mod's deployable files under the prefix user
+	// directory (#636), relative to it and SLASH-separated, as
+	// PrefixPlacer.PrefixPath placed them.
+	PrefixFiles []string
 }
 
 // Advice is a LaunchAdvisor's answer: what the user must do, in words, and
@@ -520,6 +527,32 @@ type LaunchAdvisor interface {
 	// user to set for this game, "" for none. It is pure: it touches no
 	// disk.
 	LaunchAdvice(g *domain.Game, mods []DeployedMod, previous string) Advice
+}
+
+// PrefixConsumer is the optional capability of an adapter whose game keeps
+// state lmm writes inside the game's Wine or Proton prefix rather than its
+// install directory (#605) - a Bethesda game's Plugins.txt, under
+// drive_c/users/<user>/AppData/Local. It is how core knows a prefix it
+// cannot resolve is worth a `prefix_unresolved` finding: for every other
+// game, an unresolved prefix is simply nothing lmm needs.
+//
+// It is a capability of its own, rather than implied by the plugin-order
+// capability that will use it, so the question "does this game need a
+// prefix" has one answer whatever later needs one. Core resolves the
+// prefix itself (domain.Game.Prefix, Steam's compatdata); the adapter
+// supplies only the yes/no, pure and with no disk access.
+type PrefixConsumer interface {
+	// UsesPrefix reports whether lmm writes into g's prefix for this
+	// adapter.
+	UsesPrefix(g *domain.Game) bool
+}
+
+// UsesPrefix reports whether the adapter needs g's prefix: false for an
+// adapter with no PrefixConsumer, which is every adapter but bethesda
+// (#606).
+func UsesPrefix(a GameAdapter, g *domain.Game) bool {
+	pc, ok := a.(PrefixConsumer)
+	return ok && pc.UsesPrefix(g)
 }
 
 // Route classifies one deployable file: an adapter that implements no

@@ -17,6 +17,7 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source/custom"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -74,7 +75,7 @@ func seedVerifyMod(t *testing.T, svc *core.Service, game *domain.Game, sourceID,
 	if storeCache {
 		gameCache := svc.GetGameCache(game)
 		for _, fileID := range fileIDs {
-			require.NoError(t, gameCache.Store(game.ID, sourceID, modID, version, fileID, []byte("content-"+fileID)))
+			require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: sourceID, ModID: modID, Version: version}, fileID, []byte("content-"+fileID)))
 		}
 	}
 
@@ -525,7 +526,7 @@ func TestVerify_CompileGameStatuses(t *testing.T) {
 	// A pre-#221 pak cache entry: a deployable member on disk, but no
 	// retained source (predates #221's widened ingest) - PakNeedsReingest's
 	// lazy-migration case.
-	require.NoError(t, gameCache.Store(game.ID, "fake-compiler", "legacypak", "1.0", "legacypak.pak", []byte("legacy-bytes")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: "fake-compiler", ModID: "legacypak", Version: "1.0"}, "legacypak.pak", []byte("legacy-bytes")))
 	require.NoError(t, svc.SaveInstalledMod(context.Background(), &domain.InstalledMod{
 		Mod:          domain.Mod{ID: "legacypak", SourceID: "fake-compiler", Name: "Legacy Pak", Version: "1.0", GameID: game.ID},
 		ProfileName:  "default",
@@ -537,7 +538,7 @@ func TestVerify_CompileGameStatuses(t *testing.T) {
 
 	// The same pre-#221 shape, but SourceLocal - the note text switches on
 	// this.
-	require.NoError(t, gameCache.Store(game.ID, domain.SourceLocal, "locallegacy", "1.0", "locallegacy.pak", []byte("local-legacy-bytes")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: domain.SourceLocal, ModID: "locallegacy", Version: "1.0"}, "locallegacy.pak", []byte("local-legacy-bytes")))
 	require.NoError(t, svc.SaveInstalledMod(context.Background(), &domain.InstalledMod{
 		Mod:          domain.Mod{ID: "locallegacy", SourceID: domain.SourceLocal, Name: "Local Legacy Pak", Version: "1.0", GameID: game.ID},
 		ProfileName:  "default",
@@ -712,13 +713,22 @@ func newEmptyDirSource(t *testing.T, sourceID, modID string) source.ModSource {
 // values down to core.VerifyEvent - the shape every test in this file
 // actually asserts against - dropping anything else (there is never
 // anything else, since Verify's sink only ever emits VerifyEvent, but the
-// sink is a core.EventSink and the recorder's slice is typed core.Event).
+// sink is a core.EventSink and the recorder's slice is typed core.Event),
+// and the later passes' progress ticks.
 func verifyEvents(recorded []core.Event) []core.VerifyEvent {
 	out := make([]core.VerifyEvent, 0, len(recorded))
 	for _, e := range recorded {
-		if ve, ok := e.(core.VerifyEvent); ok {
-			out = append(out, ve)
+		ve, ok := e.(core.VerifyEvent)
+		if !ok {
+			continue
 		}
+		// The later passes' phase ticks (#677) are pinned on their own,
+		// in verify_progress_phases_test.go; the sequences here are about
+		// the rows and the version pass's per-mod ticks.
+		if ve.Kind == core.VerifyEvProgress && ve.Phase != core.VerifyPhaseVersions {
+			continue
+		}
+		out = append(out, ve)
 	}
 	return out
 }
@@ -984,7 +994,7 @@ func newNeedsReingestFixGame(t *testing.T, src source.ModSource, sourceID string
 	require.NoError(t, err)
 
 	gameCache := svc.GetGameCache(game)
-	require.NoError(t, gameCache.Store(game.ID, sourceID, "legacypak", "1.0", "legacypak.pak", []byte("legacy-bytes")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: sourceID, ModID: "legacypak", Version: "1.0"}, "legacypak.pak", []byte("legacy-bytes")))
 	require.NoError(t, svc.SaveInstalledMod(context.Background(), &domain.InstalledMod{
 		Mod:          domain.Mod{ID: "legacypak", SourceID: sourceID, Name: "Legacy Pak", Version: "1.0", GameID: game.ID},
 		ProfileName:  "default",
@@ -1097,7 +1107,7 @@ func newVersionRepairFixGame(t *testing.T, deployed bool) (*core.Service, *domai
 	svc.RegisterSource(src)
 
 	gameCache := svc.GetGameCache(game)
-	require.NoError(t, gameCache.Store(game.ID, "test-src", "mod1", "1.5", "2", []byte("plugin content")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: "test-src", ModID: "mod1", Version: "1.5"}, "2", []byte("plugin content")))
 
 	seedVerifyMod(t, svc, game, "test-src", "mod1", "Mod One", "1.5", []string{"2"}, false)
 	require.NoError(t, svc.SaveFileChecksum(context.Background(), "test-src", "mod1", game.ID, "default", "2", "deadbeef"))
@@ -1177,8 +1187,8 @@ func TestVerify_Fix_VersionMismatch_NotDeployed_RepairsCacheAndRecord(t *testing
 	require.Equal(t, "Repaired: 1.5 → 1.0", f.Repair)
 
 	gameCache := svc.GetGameCache(game)
-	require.True(t, gameCache.Exists(game.ID, "test-src", "mod1", "1.0"), "cache must exist under the effective version")
-	require.False(t, gameCache.Exists(game.ID, "test-src", "mod1", "1.5"), "cache must no longer exist under the recorded version")
+	require.True(t, gameCache.Exists(cache.Key{GameID: game.ID, SourceID: "test-src", ModID: "mod1", Version: "1.0"}), "cache must exist under the effective version")
+	require.False(t, gameCache.Exists(cache.Key{GameID: game.ID, SourceID: "test-src", ModID: "mod1", Version: "1.5"}), "cache must no longer exist under the recorded version")
 
 	mod, err := svc.GetInstalledMod(context.Background(), "test-src", "mod1", game.ID, "default")
 	require.NoError(t, err)
@@ -1208,7 +1218,7 @@ func TestVerify_Fix_VersionMismatch_RenameBlocked_NoRelink(t *testing.T) {
 	svc, game := newVersionRepairFixGame(t, true)
 
 	gameCache := svc.GetGameCache(game)
-	require.NoError(t, gameCache.Store(game.ID, "test-src", "mod1", "1.0", "2", []byte("unvetted 1.0 content")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: "test-src", ModID: "mod1", Version: "1.0"}, "2", []byte("unvetted 1.0 content")))
 
 	deployedPath := filepath.Join(game.ModPath, "2")
 	preTarget, err := os.Readlink(deployedPath)
@@ -1222,8 +1232,8 @@ func TestVerify_Fix_VersionMismatch_RenameBlocked_NoRelink(t *testing.T) {
 	require.Equal(t, "ok", f.Status)
 	require.Equal(t, "cache entry for 1.0 already exists; left 1.5 in place", f.Note)
 
-	require.True(t, gameCache.Exists(game.ID, "test-src", "mod1", "1.5"), "old cache entry must be left in place")
-	require.True(t, gameCache.Exists(game.ID, "test-src", "mod1", "1.0"), "pre-existing new cache entry must be left untouched")
+	require.True(t, gameCache.Exists(cache.Key{GameID: game.ID, SourceID: "test-src", ModID: "mod1", Version: "1.5"}), "old cache entry must be left in place")
+	require.True(t, gameCache.Exists(cache.Key{GameID: game.ID, SourceID: "test-src", ModID: "mod1", Version: "1.0"}), "pre-existing new cache entry must be left untouched")
 
 	postTarget, err := os.Readlink(deployedPath)
 	require.NoError(t, err)
@@ -1267,8 +1277,15 @@ func TestVerify_Fix_VersionMismatch_LockedPrimary_RefusesRepair(t *testing.T) {
 	require.Equal(t, "1.5", mod.Version, "a locked record must not be rewritten by --fix")
 
 	gameCache := svc.GetGameCache(game)
-	require.True(t, gameCache.Exists(game.ID, "test-src", "mod1", "1.5"))
-	require.False(t, gameCache.Exists(game.ID, "test-src", "mod1", "1.0"), "cache must not be renamed to the effective version for a locked mod")
+	require.True(t, gameCache.Exists(cache.Key{GameID: game.ID, SourceID: "test-src", ModID: "mod1", Version: "1.5"}))
+	require.False(t, gameCache.Exists(cache.Key{GameID: game.ID, SourceID: "test-src", ModID: "mod1", Version: "1.0"}), "cache must not be renamed to the effective version for a locked mod")
+
+	profile, err := pm.Get(context.Background(), game.ID, "default")
+	require.NoError(t, err)
+	ref := profile.FindRef("test-src", "mod1")
+	require.NotNil(t, ref)
+	require.Equal(t, "1.5", ref.Version, "the profile ref (the lock's target) must not be rewritten")
+	require.True(t, ref.Locked, "the lock must remain set")
 
 	details := repairDetails(events)
 	require.Len(t, details, 1)
@@ -1296,6 +1313,8 @@ func TestVerify_Fix_VersionMismatch_LockedPrimary_RefusesRepair(t *testing.T) {
 func TestVerify_Fix_VersionMismatch_SiblingRepaired(t *testing.T) {
 	svc, game := newVersionRepairFixGame(t, false)
 	addVersionRepairSibling(t, svc, game, "second", "1.5", []string{"2"})
+	// "third" records a different version: not a candidate, left alone.
+	addVersionRepairSibling(t, svc, game, "third", "2.0", []string{"2"})
 
 	result, events := runVersionRepairFix(t, svc, game)
 
@@ -1312,6 +1331,15 @@ func TestVerify_Fix_VersionMismatch_SiblingRepaired(t *testing.T) {
 	secondRef := secondProfile.FindRef("test-src", "mod1")
 	require.NotNil(t, secondRef)
 	require.Equal(t, "1.0", secondRef.Version, "sibling profile YAML ref must be corrected")
+
+	thirdMod, err := svc.GetInstalledMod(context.Background(), "test-src", "mod1", game.ID, "third")
+	require.NoError(t, err)
+	require.Equal(t, "2.0", thirdMod.Version, "a sibling recording a different version must not be touched")
+	thirdProfile, err := pm.Get(context.Background(), game.ID, "third")
+	require.NoError(t, err)
+	thirdRef := thirdProfile.FindRef("test-src", "mod1")
+	require.NotNil(t, thirdRef)
+	require.Equal(t, "2.0", thirdRef.Version, "nor its profile YAML ref")
 
 	f := mismatchFinding(t, result.Findings)
 	require.Equal(t, "ok", f.Status)
@@ -1383,6 +1411,7 @@ func TestVerify_Fix_VersionMismatch_SiblingLocked_DeclinedWithWarning(t *testing
 	secondRef := secondProfile.FindRef("test-src", "mod1")
 	require.NotNil(t, secondRef)
 	require.True(t, secondRef.Locked, "the sibling must remain locked")
+	require.Equal(t, "1.5", secondRef.Version, "the locked sibling's profile YAML ref must be unchanged")
 
 	f := mismatchFinding(t, result.Findings)
 	wantNote := "locked in profile(s): second (move the lock or unlock instead)"
@@ -1688,8 +1717,8 @@ func TestVerify_FullOrder_Integration(t *testing.T) {
 	// file_count_mismatch: cache dir exists (still holds the version
 	// directory itself) but is empty despite a recorded non-zero FileIDs
 	// count - the fileCountPrePass fixture.
-	require.NoError(t, gameCache.Store(game.ID, "fake-compiler", "fc-mod", "1.0", "fc-file", []byte("x")))
-	require.NoError(t, os.Remove(gameCache.GetFilePath(game.ID, "fake-compiler", "fc-mod", "1.0", "fc-file")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: "fake-compiler", ModID: "fc-mod", Version: "1.0"}, "fc-file", []byte("x")))
+	require.NoError(t, os.Remove(gameCache.GetFilePath(cache.Key{GameID: game.ID, SourceID: "fake-compiler", ModID: "fc-mod", Version: "1.0"}, "fc-file")))
 	require.NoError(t, svc.SaveInstalledMod(context.Background(), &domain.InstalledMod{
 		Mod:          domain.Mod{ID: "fc-mod", SourceID: "fake-compiler", Name: "FC Mod", Version: "1.0", GameID: game.ID},
 		ProfileName:  "default",
@@ -1708,7 +1737,7 @@ func TestVerify_FullOrder_Integration(t *testing.T) {
 
 	// legacypak: a pre-#221 pak cache entry (deployable member, no retained
 	// source) - the needs_reingest fixture.
-	require.NoError(t, gameCache.Store(game.ID, "fake-compiler", "legacypak", "1.0", "legacypak.pak", []byte("legacy-bytes")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: "fake-compiler", ModID: "legacypak", Version: "1.0"}, "legacypak.pak", []byte("legacy-bytes")))
 	require.NoError(t, svc.SaveInstalledMod(context.Background(), &domain.InstalledMod{
 		Mod:          domain.Mod{ID: "legacypak", SourceID: "fake-compiler", Name: "Legacy Pak", Version: "1.0", GameID: game.ID},
 		ProfileName:  "default",
@@ -1858,4 +1887,27 @@ func TestVerify_FixableReason_EmptyWhenFixable(t *testing.T) {
 	require.Len(t, result.Findings, 1)
 	assert.True(t, result.Findings[0].Fixable)
 	assert.Empty(t, result.Findings[0].FixableReason)
+}
+
+// #684 review B4: a sibling row lmm does not own the files of - a Steam
+// Workshop item, or a mod another program manages - is never a sibling
+// repair's: its version is that agent's, and a relink would write lmm's
+// copy over the agent's files.
+func TestVerify_Fix_VersionMismatch_ExternalSiblingIsLeftAlone(t *testing.T) {
+	svc, game := newVersionRepairFixGame(t, false)
+	addVersionRepairSibling(t, svc, game, "second", "1.5", []string{"2"})
+	row, err := svc.GetInstalledMod(context.Background(), "test-src", "mod1", game.ID, "second")
+	require.NoError(t, err)
+	row.External, row.ExternalPath, row.Deployed, row.LinkMethod = true, t.TempDir(), true, domain.LinkSymlink
+	require.NoError(t, svc.SaveInstalledMod(context.Background(), row))
+
+	result, events := runVersionRepairFix(t, svc, game)
+	require.Equal(t, 0, result.Issues)
+
+	second, err := svc.GetInstalledMod(context.Background(), "test-src", "mod1", game.ID, "second")
+	require.NoError(t, err)
+	assert.Equal(t, "1.5", second.Version, "an external sibling's record is not lmm's to rewrite")
+	for _, d := range repairDetails(events) {
+		assert.NotContains(t, d.Detail, "profile second")
+	}
 }

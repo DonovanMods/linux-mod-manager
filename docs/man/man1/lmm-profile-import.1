@@ -1,16 +1,18 @@
 .nh
-.TH "LMM" "1" "Nov 2026" "lmm 2.3.0" "User Commands"
+.TH "LMM" "1" "Dec 2026" "lmm 2.4.0" "User Commands"
 
 .SH NAME
-lmm-profile-import - Import a profile
+lmm-profile-import - Import a profile or a collection as a new profile
 
 
 .SH SYNOPSIS
-\fBlmm profile import [file] [flags]\fP
+\fBlmm profile import [file|https-url] [flags]\fP
 
 
 .SH DESCRIPTION
-Import a profile from a YAML file, or from a Steam Workshop collection.
+Import a profile from a file or an https address - an lmm collection
+(.lmmc, or its YAML document) or an older profile export - or from a Steam
+Workshop or NexusMods collection.
 
 .PP
 Missing mods are downloaded and installed automatically, after a
@@ -18,6 +20,57 @@ confirmation prompt; pass -y/--yes to skip the prompt and answer yes. Use
 --no-install to skip that entirely and just save the profile, installing
 nothing. Use --force to overwrite an existing profile with the same name
 instead of failing.
+
+.PP
+An lmm collection (what 'lmm profile export' writes) is matched to one of
+your games by its Steam app id, then by its source ids; when none or
+several match, choose with --game. The plan shows the collection's
+description and instructions, its hooks, its config overrides, the items
+lmm cannot fetch (to get by hand), and mods from sources you do not have.
+A collection that needs features this version of lmm does not have is
+refused, with nothing written. --as names the imported profile.
+
+.PP
+An https address is downloaded (at most 64 MiB for a .lmmc, 4 MiB for a
+YAML document; a redirect to plain http is refused) and imported the same
+way, with one difference: hooks are never imported from an address, even
+with --with-hooks; the plan lists them and the result counts them. The
+address is recorded in the profile file as its collection origin, without
+any user:password part; everywhere else, lmm shows it without its query
+string. An older profile export from an address imports into --game, else
+the game its game_id names, and unlike one from a file it takes --as.
+
+.PP
+Whatever the file's format, two things are held back until you ask, and
+both are listed before anything is written. Hooks are scripts lmm would
+run, so they are imported only with --with-hooks. Config overrides are
+imported when they are text config files (.ini, .cfg, .conf, .txt, .json,
+\&.xml, .toml, .yaml, .yml, .properties, .config, .ltx, .lsx, .cvars,
+\&.ron), except loader configurations that can make the game load a DLL
+(doorstop_config.ini, enblocal.ini); those and any other file type are
+skipped unless you pass --allow-any-overrides. The result says what was
+held back.
+
+.PP
+A .lmmc may carry its author's own files (bundled items: a patch, a
+config pack), which install like any mod and are kept with the
+collection, so lmm verify --fix can rebuild them. The plan lists each
+with its file count and size. One that holds code (a DLL or other
+executable, a system script, or a loader configuration) is skipped
+unless you pass --allow-any-overrides. A plain YAML document cannot
+carry files, so a bundled item in one is refused.
+
+.PP
+A collection may also record, per mod file, an exact file list (only the
+listed files are installed, each checked against its md5) and binary
+patches (BSDIFF40, carried in a .lmmc's patches/ or in a NexusMods
+collection's own archive, with its bundled files). A patch is applied
+only to the file it was made against, by its CRC32: any other file
+refuses the import, with nothing written, where Vortex would install the
+file unpatched. A collection that patches code (a DLL or other
+executable, a system script, or a loader configuration) is refused
+unless you pass --allow-any-overrides. The plan lists every file list and
+patch.
 
 .PP
 --workshop-collection takes a Steam Workshop collection id or the URL of
@@ -36,18 +89,48 @@ nothing, and the profile is a record of what the collection contains
 rather than a set you turn on and off.
 
 .PP
+The game directory holds the active profile's mods, so an import into a
+profile that is not the active one records its mods - downloading what
+the cache lacks - and deploys nothing. --switch then switches to the
+imported profile once the import finishes, as 'lmm profile switch' does:
+the active profile's deployed mods are taken down and the imported
+profile is deployed and made active. A collection with items left to
+finish switches too, with a warning naming them. A switch that fails
+never undoes the import; the import stands, and the switch's error is
+reported beside it. --no-switch never switches. With neither, an
+interactive run shows what the switch would do and asks "Switch to
+<profile> now? [Y/n]" after the import; a run that is not interactive
+(stdin is not a terminal, -y, or --json) does not switch.
+
+.PP
 Examples:
   lmm profile import survival.yaml --game skyrim-se
   lmm profile import survival.yaml --game skyrim-se --yes
   lmm profile import survival.yaml --game skyrim-se --no-install
   lmm profile import survival.yaml --game skyrim-se --force
+  lmm profile import survival.lmmc
+  lmm profile import survival.lmmc --yes --switch
+  lmm profile import survival.lmmc --game skyrim-se --with-hooks --as survival-2
+  lmm profile import https://example.com/survival.lmmc --as survival
   lmm profile import --workshop-collection 2500900001 --game space-engineers-2
   lmm profile import --workshop-collection https://steamcommunity.com/sharedfiles/filedetails/?id=2500900001 --as ships
 
 
 .SH OPTIONS
+\fB--allow-any-overrides\fP[=false]
+	import overrides that are not text config files, bundled files that hold code, and patches to code, too (listed in the plan; without it the first two are skipped and a collection patching code is refused)
+
+.PP
 \fB--as\fP=""
-	name the imported profile (--workshop-collection only; a file names its own profile)
+	name the imported profile (a collection, --workshop-collection or --nexus-collection; an older profile export names its own)
+
+.PP
+\fB--fomod-choices\fP=""
+	answer FOMOD installer questions from a JSON file (the profile's fomod: shape or Vortex's choices array; key it by source:id when several mods ask, or by source:id#file-id for one file's installer)
+
+.PP
+\fB--fomod-defaults\fP[=false]
+	answer FOMOD installer questions with the installer's own preselection
 
 .PP
 \fB--force\fP[=false]
@@ -58,8 +141,48 @@ Examples:
 	help for import
 
 .PP
+\fB--nexus-collection\fP=""
+	import a NexusMods collection (its slug, slug@revision, or the URL of its page) instead of a file
+
+.PP
 \fB--no-install\fP[=false]
 	skip installing missing mods
+
+.PP
+\fB--no-switch\fP[=false]
+	never switch to the imported profile, and do not ask
+
+.PP
+\fB--optional\fP=[]
+	with --nexus-collection, install this optional item (its id as the plan lists it, mod-id:file-id; repeatable)
+
+.PP
+\fB--skip\fP=[]
+	with --nexus-collection, leave out this mod, whose pinned file NexusMods no longer offers (source:mod-id, or the mod id; repeatable)
+
+.PP
+\fB--skip-file\fP=[]
+	with --nexus-collection, leave out this mod's gone optional file and install the rest of it (source:mod-id, or the mod id; repeatable)
+
+.PP
+\fB--switch\fP[=false]
+	switch to the imported profile once the import finishes, deploying it (the active profile's mods are taken down)
+
+.PP
+\fB--use-current\fP=[]
+	with --nexus-collection, install the current file of the same role in place of this mod's pinned file NexusMods no longer offers (source:mod-id, or the mod id; repeatable)
+
+.PP
+\fB--use-current-all\fP[=false]
+	with --nexus-collection, install the current file of the same role in place of every pinned file NexusMods no longer offers, where one stands in
+
+.PP
+\fB--with-hooks\fP[=false]
+	import the hooks the file carries (they are scripts lmm runs; listed in the plan)
+
+.PP
+\fB--with-optional\fP[=false]
+	with --nexus-collection, install the collection's optional mods too (they are left out by default)
 
 .PP
 \fB--workshop-collection\fP=""
@@ -108,4 +231,4 @@ Examples:
 
 
 .SH HISTORY
-10-Nov-2026 Auto generated by spf13/cobra
+14-Dec-2026 Auto generated by spf13/cobra

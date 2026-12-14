@@ -14,41 +14,11 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestImportCommand_Integration(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping integration test")
-	}
-
-	// This is a placeholder for manual testing
-	// Full integration tests would require:
-	// 1. Setting up a test config directory
-	// 2. Creating a test game config
-	// 3. Running the import command
-	// 4. Verifying files are deployed
-
-	t.Log("Import command integration test - run manually with: ./lmm import testmod.zip -g testgame")
-}
-
-func TestCreateTestArchive_Helper(t *testing.T) {
-	// Verify the test helper works correctly
-	tempDir := t.TempDir()
-	archivePath := tempDir + "/test.zip"
-
-	createTestArchive(t, archivePath, map[string]string{
-		"file1.txt":     "content1",
-		"dir/file2.txt": "content2",
-	})
-
-	// Verify archive was created
-	info, err := os.Stat(archivePath)
-	require.NoError(t, err)
-	require.True(t, info.Size() > 0, "archive should not be empty")
-}
 
 // fakeMatchSource is a minimal source.ModSource test double for import's
 // scan-matching and --id default resolution tests. Duplicated rather than
@@ -291,6 +261,9 @@ func setupDoImportTest(t *testing.T) (*core.Service, *domain.Game) {
 			oldProfile, oldSource, oldModID, oldForce, oldDryRun, oldSkipMatch
 		verbose, noColor, noHooks = oldVerbose, oldNoColor, oldNoHooks
 	})
+	oldManaged, oldManagedBy, oldOnly := importManaged, importManagedBy, importOnly
+	importManaged, importManagedBy, importOnly = nil, "", nil
+	t.Cleanup(func() { importManaged, importManagedBy, importOnly = oldManaged, oldManagedBy, oldOnly })
 
 	return svc, game
 }
@@ -372,7 +345,7 @@ func TestDoImport_ConflictDecline_LeavesAPreExistingCacheEntryIntact(t *testing.
 	createTestArchive(t, archiveBPath, map[string]string{"shared.txt": "from-B"})
 
 	// An entry already lives at exactly that identity.
-	require.NoError(t, svc.GetGameCache(game).Store("g1", "acme-source", "B1", "1.0", "shared.txt", []byte("pre-existing")))
+	require.NoError(t, svc.GetGameCache(game).Store(cache.Key{GameID: "g1", SourceID: "acme-source", ModID: "B1", Version: "1.0"}, "shared.txt", []byte("pre-existing")))
 	before := dumpTree(t, svc.GetGameCachePath(game))
 
 	var err error
@@ -388,7 +361,7 @@ func TestDoImport_ConflictDecline_LeavesAPreExistingCacheEntryIntact(t *testing.
 	assert.Equal(t, before, dumpTree(t, svc.GetGameCachePath(game)),
 		"a declined conflict must leave the cache tree exactly as it found it")
 
-	entryDir := svc.GetGameCache(game).ModPath("g1", "acme-source", "B1", "1.0")
+	entryDir := svc.GetGameCache(game).ModPath(cache.Key{GameID: "g1", SourceID: "acme-source", ModID: "B1", Version: "1.0"})
 	cached, rErr := os.ReadFile(filepath.Join(entryDir, "shared.txt"))
 	require.NoError(t, rErr)
 	assert.Equal(t, "pre-existing", string(cached),
@@ -552,10 +525,10 @@ func TestDoImport_ArchiveWithID_ResolvesFileIDAndStampsMarker(t *testing.T) {
 		"the resolved source file ID must be recorded on the DB row")
 
 	gameCache := svc.GetGameCache(game)
-	assert.True(t, gameCache.HasFileIDs("g1", "acme-source", "999", "2.0", []string{"55"}),
+	assert.True(t, gameCache.HasFileIDs(cache.Key{GameID: "g1", SourceID: "acme-source", ModID: "999", Version: "2.0"}, []string{"55"}),
 		"the import-written cache entry must carry the resolved file's completion marker")
 
-	manifests, err := gameCache.FileManifests("g1", "acme-source", "999", "2.0")
+	manifests, err := gameCache.FileManifests(cache.Key{GameID: "g1", SourceID: "acme-source", ModID: "999", Version: "2.0"})
 	require.NoError(t, err)
 	require.Contains(t, manifests, "55")
 	assert.True(t, manifests["55"].Recorded, "the marker must carry a recorded member manifest")
@@ -633,6 +606,169 @@ func TestRunImportScan_MatchedSource_ResolvesFileIDAndStampsMarker(t *testing.T)
 	assert.True(t, installed.AdoptedInPlace,
 		"scan imports keep their manual-download semantics regardless of file resolution")
 
-	assert.True(t, svc.GetGameCache(game).HasFileIDs("g1", "acme-source", "42", installed.Version, []string{"77"}),
+	assert.True(t, svc.GetGameCache(game).HasFileIDs(cache.Key{GameID: "g1", SourceID: "acme-source", ModID: "42", Version: installed.Version}, []string{"77"}),
 		"the scan-written cache entry must carry the resolved file's completion marker")
+}
+
+// TestRunImportScan_ManagedAdoptsTheNamedEntryAsManagedElsewhere pins scan
+// mode's --managed/--managed-by (#684): the named entry is listed as managed
+// by the program and adopted that way, the other one - named with --only
+// (#685) - as an ordinary mod.
+func TestRunImportScan_ManagedAdoptsTheNamedEntryAsManagedElsewhere(t *testing.T) {
+	svc, game := setupDoImportTest(t)
+	game.DeployMode = domain.DeployCopy
+	require.NoError(t, os.WriteFile(filepath.Join(game.ModPath, "TSMAddon-1.0.zip"), []byte("app"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(game.ModPath, "Other-1.0.zip"), []byte("mine"), 0644))
+	importManaged = []string{"TSMAddon-1.0.zip"}
+	importManagedBy = "TSM app"
+	importOnly = []string{"Other-1.0.zip"}
+
+	out, err := captureStdoutErr(t, func() error {
+		return runImportScan(context.Background(), game, svc, "default")
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "  - TSMAddon (local, v1.0) — managed by TSM app\n")
+	assert.Contains(t, out, "  - Other (local, v1.0)\n")
+
+	mods, err := svc.GetInstalledMods(context.Background(), game.ID, "default")
+	require.NoError(t, err)
+	require.Len(t, mods, 2)
+	for _, m := range mods {
+		assert.Equal(t, m.Name == "TSMAddon", m.ManagedElsewhere, m.Name)
+		if m.ManagedElsewhere {
+			assert.Equal(t, "TSM app", m.ManagedBy)
+		}
+	}
+}
+
+// TestRunImportScan_ManagedRefusals: --managed-by alone names no entry, and
+// an entry the scan did not find is refused before anything is adopted.
+func TestRunImportScan_ManagedRefusals(t *testing.T) {
+	svc, game := setupDoImportTest(t)
+	game.DeployMode = domain.DeployCopy
+	require.NoError(t, os.WriteFile(filepath.Join(game.ModPath, "Other-1.0.zip"), []byte("mine"), 0644))
+
+	importManagedBy = "TSM app"
+	_, err := captureStdoutErr(t, func() error {
+		return runImportScan(context.Background(), game, svc, "default")
+	})
+	require.ErrorContains(t, err, "--managed")
+
+	importManaged = []string{"Nope.zip"}
+	_, err = captureStdoutErr(t, func() error {
+		return runImportScan(context.Background(), game, svc, "default")
+	})
+	require.ErrorIs(t, err, core.ErrUnknownAdoptEntry)
+	mods, err := svc.GetInstalledMods(context.Background(), game.ID, "default")
+	require.NoError(t, err)
+	assert.Empty(t, mods)
+}
+
+// TestRunImportScan_ManagedAloneAdoptsOnlyThatEntry is #685's owner case in
+// the CLI: `lmm import --managed TradeSkillMaster --managed-by "TSM app"`
+// adopts exactly that entry, as managed, lists exactly it, and says the
+// other untracked entry is left alone.
+func TestRunImportScan_ManagedAloneAdoptsOnlyThatEntry(t *testing.T) {
+	svc, game := setupDoImportTest(t)
+	game.DeployMode = domain.DeployExtract
+	for _, d := range []string{"TradeSkillMaster", "TradeSkillMaster_AppHelper"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(game.ModPath, d), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(game.ModPath, d, d+".toc"), []byte("x"), 0o644))
+	}
+	importManaged = []string{"TradeSkillMaster"}
+	importManagedBy = "TSM app"
+
+	out, err := captureStdoutErr(t, func() error {
+		return runImportScan(context.Background(), game, svc, "default")
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "Ready to import 1 mod(s):\n  - TradeSkillMaster (local) — managed by TSM app\n")
+	assert.Contains(t, out, "Not adopting 1 other untracked entry (not named with --only or --managed)\n")
+	assert.NotContains(t, out, "  - TradeSkillMaster_AppHelper")
+
+	mods, err := svc.GetInstalledMods(context.Background(), game.ID, "default")
+	require.NoError(t, err)
+	var names []string
+	for _, m := range mods {
+		names = append(names, m.Name)
+		if m.Name == "TradeSkillMaster" {
+			assert.True(t, m.ManagedElsewhere)
+			assert.Equal(t, "TSM app", m.ManagedBy)
+		}
+	}
+	assert.Contains(t, names, "TradeSkillMaster")
+	assert.NotContains(t, names, "TradeSkillMaster_AppHelper")
+}
+
+// TestRunImportScan_OnlyAdoptsTheNamedEntries pins --only (#685): the plan
+// lists exactly the named entries and the adopt takes on exactly those.
+func TestRunImportScan_OnlyAdoptsTheNamedEntries(t *testing.T) {
+	svc, game := setupDoImportTest(t)
+	game.DeployMode = domain.DeployCopy
+	for _, n := range []string{"Alpha-1.0.zip", "Beta-1.0.zip", "Gamma-1.0.zip"} {
+		require.NoError(t, os.WriteFile(filepath.Join(game.ModPath, n), []byte(n), 0o644))
+	}
+	before, err := svc.GetInstalledMods(context.Background(), game.ID, "default")
+	require.NoError(t, err)
+	importOnly = []string{"Alpha-1.0.zip", "Gamma-1.0.zip"}
+
+	out, err := captureStdoutErr(t, func() error {
+		return runImportScan(context.Background(), game, svc, "default")
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "Ready to import 2 mod(s):\n  - Alpha (local, v1.0)\n  - Gamma (local, v1.0)\n")
+	assert.Contains(t, out, "Not adopting 1 other untracked entry")
+	assert.Contains(t, out, "Imported: 2, Skipped: 0, Failed: 0")
+
+	after, err := svc.GetInstalledMods(context.Background(), game.ID, "default")
+	require.NoError(t, err)
+	assert.Len(t, after, len(before)+2)
+	for _, m := range after {
+		assert.NotEqual(t, "Beta", m.Name, "an entry not named is left alone")
+	}
+}
+
+// TestRunImportScan_NamingATrackedEntryIsRefused pins #685's refusal: an
+// entry lmm already tracks is not adopted again, and the error names the
+// mod it belongs to.
+func TestRunImportScan_NamingATrackedEntryIsRefused(t *testing.T) {
+	svc, game := setupDoImportTest(t)
+	game.DeployMode = domain.DeployCopy
+	require.NoError(t, os.WriteFile(filepath.Join(game.ModPath, "Mine.zip"), []byte("x"), 0o644))
+	require.NoError(t, svc.SaveInstalledMod(context.Background(), &domain.InstalledMod{
+		Mod:         domain.Mod{ID: "m9", SourceID: "acme-source", Name: "Mine", Version: "1.0", GameID: game.ID},
+		ProfileName: "default", UpdatePolicy: domain.UpdateNotify, Enabled: true,
+	}))
+	importOnly = []string{"Mine.zip"}
+
+	_, err := captureStdoutErr(t, func() error {
+		return runImportScan(context.Background(), game, svc, "default")
+	})
+	require.ErrorIs(t, err, core.ErrAdoptEntryTracked)
+	assert.ErrorContains(t, err, `belongs to "Mine", so there is nothing to adopt`)
+
+	// Naming it as managed points at handing the installed mod over.
+	importOnly, importManaged = nil, []string{"Mine.zip"}
+	_, err = captureStdoutErr(t, func() error {
+		return runImportScan(context.Background(), game, svc, "default")
+	})
+	require.ErrorIs(t, err, core.ErrAdoptEntryTracked)
+	assert.ErrorContains(t, err, "lmm mod set-managed")
+}
+
+// TestDoImport_OnlyIsScanModeOnly: --only names scanned entries, so an
+// archive import and --workshop refuse it.
+func TestDoImport_OnlyIsScanModeOnly(t *testing.T) {
+	svc, game := setupDoImportTest(t)
+	importOnly = []string{"Alpha"}
+	archive := filepath.Join(t.TempDir(), "a.zip")
+	require.NoError(t, os.WriteFile(archive, []byte("x"), 0o644))
+	err := doImport(context.Background(), importCmd, svc, game, []string{archive})
+	require.ErrorContains(t, err, "--only applies to scan mode")
+
+	oldWorkshop := importWorkshop
+	importWorkshop, importSkipMatch = true, false
+	t.Cleanup(func() { importWorkshop = oldWorkshop })
+	err = doImport(context.Background(), importCmd, svc, game, nil)
+	require.ErrorContains(t, err, "--only applies to scan mode")
 }

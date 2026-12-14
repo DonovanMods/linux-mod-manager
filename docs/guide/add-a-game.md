@@ -76,6 +76,28 @@ from under them. It tells you what to do first: take the mods out of the
 game folder, change the folder, then put them back. The message lists each
 step.
 
+## Tell lmm where the game's prefix is
+
+A Windows game runs inside a Wine or Proton **prefix**, the folder that
+holds its `drive_c`. A few games keep files there that lmm needs to
+write. For a Steam game you don't have to do anything: lmm finds Steam's
+prefix for it each time, in whichever of your Steam libraries has it, so
+it keeps up when Steam moves the game. Set a prefix only to override
+that, or for a game from Heroic, Lutris or another launcher:
+
+```bash
+lmm game edit skyrim-se --prefix "~/Games/Heroic/Prefixes/default/Skyrim Special Edition"
+lmm game show skyrim-se     # the prefix lmm uses, and where it came from
+```
+
+If the prefix has more than one user folder under `drive_c/users`, pick
+the game's with `--prefix-user <name>`. lmm only uses a user folder that
+is really inside the prefix; one that is a link to somewhere else, such as
+your home folder, is refused. `--prefix ""` goes back to what
+lmm finds by itself. In the browser, the same two fields are in the
+game's editor under **⚙ Setup → Games**. See
+[Configuration](../configuration.md#prefix-gamesyaml) for the details.
+
 ## Pick a CurseForge game flavor
 
 Some games come in several flavors that CurseForge files under one game.
@@ -278,6 +300,153 @@ w3:
     nexusmods: warcraft3reforged
   launch_code: W3
 ```
+
+## Bethesda games
+
+Skyrim Special Edition (and Anniversary Edition), Skyrim VR, Fallout 4,
+Fallout 4 VR, Starfield and Skyrim (2011) use the `bethesda` adapter. When
+`lmm game detect` adds one from Steam it sets that for you. It lays out
+archives packed relative to the game folder, such as SKSE's, into `Data/`,
+and it knows each game's plugin rules.
+
+### The plugin list
+
+For a game with the `bethesda` adapter, every deploy writes the game's
+`Plugins.txt` (and `loadorder.txt`, for Skyrim 2011) in the game's Wine
+prefix, so the plugins your mods ship are active and in a working order:
+masters first, each plugin after its masters, and then the order of your
+mods. `lmm deploy` prints what it wrote, and the web UI says it when the
+deploy finishes. A plugin you installed by hand, or one bought through the
+game's Creations menu, stays where it was and keeps its state. The first
+time lmm writes the list it keeps the one you had, and `lmm purge` puts it
+back, keeping whatever you or the game changed in it since. A plugin new to
+the profile loads last, so a mod you just added wins its conflicts. The list
+is written before an `install.after_all` or `uninstall.after_all` hook
+runs, so a hook of yours can read or adjust it.
+
+The deploy reports a plugin that needs a master you do not have active, or
+more active plugins than the game loads, as an error: the game would not
+start. When lmm cannot find the game's prefix, it deploys the mods, does
+not write the list, and says what to set (see the section above).
+`lmm verify` reports the same, and notices when one of lmm's plugins has
+been moved or deactivated since; `lmm verify --fix` writes the list again.
+A profile can set its own plugin order and rules: see
+[The plugin list](../configuration.md#the-plugin-list-plugins).
+
+A game you added before lmm knew this keeps the adapter it has: lmm never
+changes it by itself. Mission Control shows a note offering the `bethesda`
+adapter, with a **Use the bethesda adapter** button, and `lmm verify`
+prints the same suggestion. In the terminal:
+
+```bash
+lmm game edit skyrim-se --adapter bethesda
+```
+
+{: .warning }
+Mods you already installed keep the layout they were installed with: the
+switch only changes how mods installed or updated after it are laid out.
+To lay one out again, uninstall it (from every profile that has it) and
+install it again. When the game has mods installed, Mission Control asks
+before it switches, and `lmm game edit` prints the same warning.
+
+## The Witcher 3 and Baldur's Gate 3
+
+The Witcher 3 uses the `witcher3` adapter, and Baldur's Gate 3 the
+`baldurs-gate-3` adapter; `lmm game detect` sets them when it adds the
+game from Steam. Both tell lmm where the mod types a NexusMods collection
+gives its mods are deployed (see
+[Importing a NexusMods collection](profiles.md#importing-a-nexusmods-collection)),
+so such a collection can be imported. A game you added before keeps its
+adapter; Mission Control and `lmm verify` suggest the new one. In the
+terminal:
+
+```bash
+lmm game edit witcher3 --adapter witcher3
+lmm game edit baldurs-gate-3 --adapter baldurs-gate-3
+```
+
+The `witcher3` adapter changes nothing about how a mod you install is laid
+out: switching to it needs no reinstall, and mods you already installed stay
+exactly where they are.
+
+### Baldur's Gate 3's .pak mods
+
+Baldur's Gate 3 loads `.pak` mods only from the `Mods` folder in its
+Wine/Proton prefix,
+`drive_c/users/steamuser/AppData/Local/Larian Studios/Baldur's Gate 3/Mods`,
+not from the game's `Data/` folder. With the `baldurs-gate-3` adapter lmm
+deploys every `.pak` a mod ships there, directly inside `Mods` (a folder the
+archive wraps it in is dropped, because the game ignores a pak in a
+subfolder). Everything else a mod ships, loose files and a pak named like
+one of the game's own (a replacer), still goes into `Data/`. A mod's
+`info.json` is not deployed.
+
+lmm finds the prefix as described in
+[Tell lmm where the game's prefix is](#tell-lmm-where-the-games-prefix-is).
+If it can't, lmm refuses to deploy anything for the game (and to remove
+paks it already put there) and says what to set; it never puts a pak
+anywhere else instead. Two paks of one mod that would land on the same
+name in `Mods` are refused, naming both. Wherever lmm lists a deployed file, one in
+the prefix is shown with the prefix named in front:
+`<prefix>/AppData/Local/Larian Studios/Baldur's Gate 3/Mods/MyMod.pak`, and
+the web UI's health view marks it with a **Prefix** badge. A pak of your
+own with the same name (in any letter case) is kept first and put back
+when the mod goes, and
+lmm only writes inside the prefix's user folder: a folder on the way that
+is a link to somewhere else is refused.
+
+The game also has to be told to load a pak: its mod list,
+`PlayerProfiles/Public/modsettings.lsx` beside the `Mods` folder, must
+enable it. lmm writes that list at every deploy, keeping the game's own
+entry and any mods you enabled some other way, and keeps your paks in the
+order your profile records. See
+[Pak mods and their order](bg3-mods.md).
+
+Switching a game you added before to `baldurs-gate-3` moves its paks: the
+next deploy takes them out of `Data/` and puts them in the `Mods` folder,
+with no reinstall. The switch warns you that it will.
+
+## Telling lmm which game a copy is
+
+lmm recognises a game from Steam by itself. A copy from GOG or Epic, added
+by hand through Heroic or Lutris under an id of your own, can say which
+game it is by naming its entry in lmm's game catalog (the games
+`lmm game detect` knows). In the browser, pick it under **Game catalog
+entry** in the game's editor. In the terminal:
+
+```bash
+lmm game edit my-gog-skyrim --catalog skyrim-se
+```
+
+lmm then treats it as that game: a Bethesda game gets its plugin rules,
+and lmm suggests the adapter the catalog sets the game up with. If you
+give an id the catalog doesn't have, lmm lists the ones it does.
+`--catalog ""` takes the setting off again.
+
+### Files that belong in the game folder
+
+A script extender's loader (`skse64_loader.exe` and its DLLs) and an ENB
+(`d3d11.dll`, `enbseries/`, or a whole preset with an `enbseries.ini`)
+belong in the game folder itself, beside the game's executable, not in
+`Data/`. The `bethesda` adapter recognises them, and lmm deploys them
+there; the rest of the same mod still goes into `Data/`.
+
+Wherever lmm lists a deployed file, one in the game folder is shown with
+the folder named in front: `<game root>/d3d11.dll`, beside
+`textures/sky.dds` for a file in `Data/`. That is how `lmm deploy
+--dry-run`, `lmm verify`, `lmm purge`, `lmm conflicts` and `lmm mod files`
+print them, and how the web UI's health and verify views show them.
+
+The game folder holds the game's own files. If a mod's file would replace
+one the game ships (a `d3d11.dll` of the game's own, say), lmm keeps a copy
+of the game's file first and puts it back when the mod is uninstalled,
+disabled or purged, exactly as it does in `Data/`. lmm only ever writes
+inside the game folder: a folder there that is a link to somewhere else is
+refused, and the mod's deploy says so.
+
+A mod deployed before the game used the `bethesda` adapter put those files
+into `Data/`. The next deploy (`lmm deploy`, or **Deploy** in the web UI)
+moves them to the game folder; there is no need to reinstall the mod.
 
 ## Games from other stores
 

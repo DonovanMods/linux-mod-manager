@@ -7,6 +7,2314 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-14
+
+lmm 2.4 imports NexusMods collections, runs FOMOD installers for every
+game, and writes the plugin and load-order files Bethesda games,
+Cyberpunk 2077 and Baldur's Gate 3 read. Every feature works in both the
+CLI and the web UI.
+
+### Highlights
+
+- **NexusMods collections**: import one as a profile, including its FOMOD
+  answers, plugin order, exact file lists and binary patches (#597, #607).
+  The import installs what it can and leaves the rest as to-dos (#660).
+  `lmm profile fill` installs pending mods from your own downloads, so a
+  free account can finish one (#608), and `lmm profile sync --collection`
+  updates a collection profile from where it came from (#613).
+- **lmm collections**: share a profile as a versioned `.lmmc` file or an
+  https link, with bundled files (#621, #622, #623).
+- **FOMOD installers** run for every game, and you answer them in the
+  terminal or the web UI. Your answers are recorded and replayed, and
+  `lmm mod fomod` asks the questions again (#614, #615).
+- **Plugins and load order**: a `bethesda` adapter and a deterministic
+  plugin sort that writes `Plugins.txt` (`lmm plugins`, #606, #616, #617),
+  Cyberpunk 2077's archive order (#620), and Baldur's Gate 3's
+  `modsettings.lsx`, so the .pak mods lmm deploys are enabled (#636, #646).
+- **Deployment**: files that belong in the game's root folder go there
+  (#629), a removed mod hands a shared file to the next mod in load order
+  (#633, #638), and overrides are converged on switch and apply (#631).
+- **Faster checks**: update checks, verifies and deploys reuse a mod's
+  file list while the mod is unchanged (#672, #676). NexusMods rate limits
+  are waited out and reported (#671).
+- **Cache**: lmm keeps the installed version and up to 3 earlier versions
+  of each mod and prunes the rest (#678).
+
+### Upgrading from 2.3
+
+- The database moves to a new schema. A `lmm serve` still running the
+  older binary stops writing and asks to be restarted (#648).
+- `lmm profile import` now holds back hooks, and overrides that aren't
+  text config files, from every file. Pass `--with-hooks` or
+  `--allow-any-overrides` to keep them when re-importing your own export
+  (#621).
+
+<!-- release-notes-end -->
+
+### Added
+
+- **Verify reports a mod the profile lists but that isn't installed
+  (#687).** `lmm verify` and the web UI's Health card report a profile
+  entry with no install under the profile, when nothing explains why, as
+  "listed in the profile but not installed" (status
+  `listed_not_installed`, with the entry's `source_id`). A warning `--fix`
+  never acts on. Each direction acts on that one entry: `lmm install`
+  installs the mod, and the new `lmm profile remove-entry` removes the
+  entry and leaves every other one as it is (`lmm profile sync` would
+  remove it too, but it rewrites the whole profile). The Health row offers
+  both, as **Install…** and **Remove from profile…**, each through its
+  plan. Entries meant to wait are left out: a collection's items (#660's
+  to-dos, #608's fill), entries switched off, and entries
+  `lmm profile import` saved without installing them (`--no-install`, a
+  manual download, a failed download). The profile file now marks those
+  last ones `pending_install: true` until the mod is installed, by
+  whichever flow installs it; an export never carries the mark, and a
+  profile JSON document carries `pending_install` only when it is set. A
+  profile imported with `--no-install` before this release has no mark, so
+  verify lists its entries until you apply the profile or remove them.
+- **`lmm game prune` removes lmm's records of games `games.yaml` doesn't
+  list (#687).** An adopt in earlier versions could save a mod's record
+  under its site's own game id (CurseForge's `1` for World of Warcraft), a
+  game no configuration names, so no game-scoped command could reach it.
+  `lmm game list` now says when lmm holds such records, and
+  `lmm game prune` (with `--dry-run`, `--yes` and `--json`) deletes them:
+  the installed records under each such id, in every profile, their
+  deploy records, manual-only marks and cached file lists. It never
+  touches a file - the game's snapshots and any cache folder for its id
+  stay where they are - and it keeps a game's records,
+  saying why, when its profiles are still in the config directory or files
+  lmm deployed are still on disk or are recorded where lmm can't place
+  them without the game. In the web UI, Setup > Games lists them
+  under **Unknown games**, with **Remove records…** opening the same
+  preview.
+- **`lmm game prune` no longer keeps a game id for records of another
+  program's files, and says what to do when it keeps one (#688).** Held
+  records (the files of a mod another program manages, such as an addon
+  WowUp keeps) are no longer counted as files lmm deployed, so an old
+  adopt's records under CurseForge's `1` are removed even though the
+  AddOns folder still exists; the records go with their mod and the files
+  stay. A game is kept only for a file lmm itself deployed that is still
+  on disk and that no configured game records too. The reason counts
+  those files and names a few, says to add the game back and run
+  `lmm purge` or delete them, and says when the id looks like a site's
+  own game id (all digits, or a configured game's id on a source). The
+  `--dry-run` list and its JSON (`held_records`, beside
+  `deploy_records`, which now counts lmm's own records only) show held
+  records apart, and Setup > Games' **Unknown games** says the same.
+
+- **Every action button says what it does, and the Profile card says which
+  way each of its buttons goes (#686).** Hover over a button, or move to it
+  with Tab, and a short description says what it does and names the
+  command that does the same (for example `lmm profile apply`); Escape
+  hides it, it stays on screen at a phone's width, and screen readers
+  announce it as the button's description. It covers the attention cards,
+  the library's toolbar, row menu and batch bar, the top bar, and every
+  plan's Confirm, and it replaces the hover-only `title` explanations
+  buttons had. The Profile card names the mods involved ("2 mods in this
+  profile are not installed: ExploreForever and TradeSkillMaster") and says
+  what each button does to them. Its **Sync…** is now **Update from
+  game…** (in the profiles list too), its **Apply profile…** is **Apply
+  to game…**, and the Conflicts card's
+  **Resolve…** is **Choose winner…**. `lmm status --game` lists the same
+  mods under its drift line and names both commands, and
+  `profile_drift` in `--json` gains `not_installed_names`, `unlisted_names`
+  and `version_names` (the first three of each). The one-line help of `lmm
+profile apply`, `sync`, `switch` and `import` now says which way each
+  goes.
+  A button refused for a reason (Update all with nothing to update, a
+  locked mod's Re-link, Roll back or Update from file) stays reachable
+  with Tab and says why, and the first Escape on a description only
+  hides it - a dialog or menu under it stays open. A listed mod no profile
+  has is named from the newest snapshot that recorded it.
+- **Files replaced outside lmm are one finding per mod, and `lmm mod
+restore` takes them back (#683).** When another program (an addon's own
+  updater, say) replaced 756 of a mod's deployed links, `lmm verify`
+  printed 756 warnings that blamed you and told you to delete each file.
+  It now prints one line per mod, "TradeSkillMaster: 756 of its files were
+  replaced outside lmm (by you or another program, such as an addon's own
+  updater)", with a sample of paths; `--verbose` and `--json` list every
+  path (the row's new `paths`, plus `restorable`). `lmm mod restore
+<mod-id>` (and **Restore lmm's files…** on the web UI's Health row) lists
+  every file it will overwrite with the mod's own, asks first, and writes
+  nothing if any listed file changed since the list, or a file it needs from
+  the cache is gone. It never writes through a folder that links out of
+  the game's folders (an addon's development checkout linked in). `--fix` alone still
+  never overwrites such a file. Deploy, update, profile switch and profile
+  apply now say in the plan, and again in the result, how many files they
+  will keep and that the game will not get the new version of them until
+  they are restored (`replaced_files` on each plan and result), where an
+  update used to report success. An uninstall's or `deploy --purge`'s plan
+  counts only the files Apply removes and lists the rest as kept, where it
+  used to say "would remove 756 files" and then keep them.
+- **Adopt picks exactly the entries you name, and never offers lmm's own
+  folders (#685).** `lmm import --only <entry>` (repeatable) adopts just
+  the named entries and leaves the rest; `--managed <entry>` names its entry
+  the same way, so `lmm import --managed TradeSkillMaster --managed-by
+"TSM app"` adopts only TradeSkillMaster, where it used to adopt every untracked
+  entry and only mark that one. The web UI's adopt preview has an **Adopt**
+  box on every entry, **Select all** / **Select none**, and its **Managed by
+  another program** tick picks its entry; a tick picks in the browser and
+  the picks travel with **Confirm**, so ticking never searches the sources
+  again. The scan now counts an entry as
+  tracked when lmm deployed any file under it in any profile of the game,
+  when a mod another program manages lives there, or when it holds links
+  into lmm's cache, so a mod's extra folders (EllesmereUIBags under
+  EllesmereUI, QuestieTrace under Questie) are no longer offered as new
+  local mods; the preview lists them under **Already tracked** with the mod
+  each belongs to, and a scanned entry's `tracked_by` names it in `--json`.
+  A named entry is always adopted or reported: one lmm tracks is refused
+  with the mod it belongs to, and one that duplicates an installed mod is
+  marked in the plan (`duplicate_of`) and reported as skipped with its reason
+  (`skipped_entries` on the result); so is the second of two named entries
+  that are the same source mod (`duplicate_of_entry` names the first). A plan
+  that names entries lists the rest as `unselected`. The scan looks inside
+  at most 200,000 files for links into lmm's cache; an entry it could not
+  finish checking is offered as before and listed in `unchecked_for_links`,
+  which the CLI and the preview both mention. The web UI's finished adopt job now says how many
+  entries it adopted, skipped and failed, and names each skipped or failed
+  one with its reason, where it used to say only "Done" - which is how a
+  named entry could go unadopted without a word. A mod's ID now has to
+  appear in a file name as a whole word for the scan to count the file as
+  that mod's, so a short ID no longer claims an unrelated folder.
+- **A mod can be left to the program that keeps it up to date (#684).**
+  Some mods come with their own updater (an addon's companion app, a
+  launcher). Mark one **Managed by another program…** in its **⋯** menu, or
+  run `lmm mod set-managed <mod-id> --by "<program>"`, and lmm keeps it in
+  the library, marked **Managed** with the program's name, and leaves its
+  files alone. Deploy, profile switch and apply, purge and snapshot restore
+  never write, remove or take them over. Uninstall only stops tracking it.
+  Update checks skip it, because lmm would not apply an update the other
+  program owns and its recorded version would read "update available"
+  forever; `lmm update` counts it as "managed by another program". Verify
+  checks only that its files are present, with no checksum or "replaced"
+  findings. Conflict checks still know its paths. Its line in the game's
+  `Plugins.txt`, Cyberpunk 2077 `modlist.txt` or Baldur's Gate 3
+  `modsettings.lsx` is kept where it is, through later deploys and a
+  purge, as a line lmm did not add. Enable, disable, update, rollback,
+  re-link, copy to another profile, install and archive import are refused
+  with the program's name. The state is the game's, not one profile's:
+  every profile's copy of the mod takes it, so switching or applying any
+  profile never installs, enables or removes the mod, and a profile
+  created, duplicated or imported later keeps it managed, with its paths.
+  **Manage with lmm again** (`--unset`) changes nothing on disk: lmm claims
+  its recorded paths again, a file the other program replaced is kept as
+  the user's, never overwritten, and the list line is lmm's again at once
+  (the lists re-sync, and a Baldur's Gate 3 module goes back to being one
+  lmm added), so a later disable or purge takes it out with the file. When the other program replaced some of its files, the
+  result says how many (`replaced_files` on the JSON document) and offers
+  #683's restore (`lmm mod restore`, the toast's **Restore lmm's files…**);
+  it never runs it. A restore of a mod another program manages is
+  refused. A snapshot taken while the mod was managed restores it as
+  the ordinary mod it is now. `lmm import` scan mode adopts an entry
+  straight into this state with `--managed <entry>` and `--managed-by`,
+  recording the files under an adopted folder, and the web adopt preview
+  has a per-entry checkbox. That marks every profile's row of the mod, and
+  a plain adopt of an entry whose mod (or, for a local entry, whose file)
+  another profile has handed over is adopted the same way, under the same
+  program, with a note saying why. A cache prune keeps any version the
+  mod's links in the game still point into: it reads the mod's set-aside
+  records, and `--include-uninstalled` first looks for links into the
+  cache in the game folders, so a mod you stopped tracking keeps the cache
+  entry its links use (a game folder it can't read keeps that game's
+  whole cache). A Steam Workshop item can't be handed over:
+  Steam already manages it.
+  Underneath, a managed mod is the second kind of external mod (#269): it
+  shares the `external` column and the refusals, and two additive columns,
+  `managed_elsewhere` and `managed_by`, set it apart. Its deployed-file
+  records move to a new `managed_elsewhere_files` table (schema v32) so no
+  ledger walk touches its files, and they come back when the state is
+  turned off. New JSON: `managed_elsewhere`/`managed_by` on installed mods,
+  `DeployPlanMod.class` `managed_elsewhere`, `PurgePlan.managed_elsewhere`,
+  `SnapshotRestorePlan.managed_elsewhere`, `skipped.managed_elsewhere`,
+  `managed_elsewhere_unchanged` on switch and apply plans, verify's
+  `managed_elsewhere` count and finding flags, and the
+  `ManagedElsewhereResult` document from `POST
+/api/v1/mods/{source}/{id}/managed-elsewhere` (body `{by}`) and
+  `.../managed-elsewhere/clear`.
+- **The Updates card's notices can be dismissed (#679).** Two lines stayed
+  on the Updates card until the next **Check for updates**: "automatic
+  downloads are available again" (#627) and an automatic re-link
+  (#590). Each now has a **Dismiss** button, which forgets the line for
+  that game and profile, so a page reload doesn't bring it back. Focus
+  then moves to the next note's Dismiss, the card's Check again, or, when
+  the card goes away, the library toolbar, and a screen reader hears
+  "Dismissed the notice about" and the mod's name. A card
+  with no updates on it, only notes like these, no longer reads "Updates
+  (0)" or offers Select all, Skip all, **Update all (0)** or Update
+  selected. It keeps **Check again**. Under it is `POST
+/api/v1/updates/notices/dismiss`, which takes `{kind, source_id,
+mod_id}` (kind `manual_only_cleared` or `relinked`; a re-link is named
+  by its old mod id) or `{all: true}`. It forgets only the server's
+  in-memory notice and writes nothing to the database. The CLI needs no
+  counterpart: `lmm update` prints these lines on the check that produced
+  them and keeps nothing.
+- **lmm prunes old mod versions from its cache (#678).** The cache kept
+  every version of every mod forever; a mod that updates weekly filled it
+  with versions nobody goes back to. Per mod, lmm now keeps every
+  installed version, the newest 3 other versions
+  (`cache.keep_previous_versions` in `config.yaml`, default 3; `0` keeps
+  only installed ones, `unlimited` or a negative count never prunes), and
+  on top of those every older version a profile or snapshot still needs:
+  a rollback target, a locked or pinned version, a collection pin (the one
+  a substitute stands in for and a skipped one included), another
+  profile's version, a snapshot's, one the game directory's links still
+  point into. A needed version among the newest 3
+  counts as one of them, so updates from 1.0 to 5.0 keep 5.0, 4.0, 3.0 and
+  2.0. "Newest" is when lmm first cached the version (a stamp written once
+  per entry), so a re-stamp or a repair never makes an old version look
+  new; a FOMOD install's variants are one version with their plain tree.
+  Games that share one cache folder (compared as the same directory,
+  symlinks included) protect each other's versions, and so do the records
+  of a game removed from `games.yaml`. A mod nothing references at all
+  (uninstalled with its cache kept) is left whole and listed as "not
+  installed anywhere"; only `lmm cache prune --include-uninstalled`, or the
+  matching checkbox in the web preview, removes it. The merged pak's entry
+  and anything in the cache lmm's markers do not vouch for are never
+  touched, and a game whose profiles, installed records or snapshots lmm
+  cannot read is left whole, with the reason. An update, rollback, profile
+  apply or switch, or collection update prunes the mods it changed
+  afterwards (an update batch once, at its end); its plan says what that
+  frees ("frees 1.2 GiB (2 old versions)"), and a prune that fails is a
+  warning, never a failed update. `lmm cache` (or `lmm cache status`)
+  shows each game's cache size, what a prune frees and the mods not
+  installed anywhere, `lmm cache prune` (`--game`, `--dry-run`, `--yes`,
+  `--include-uninstalled`, `--json`) prunes every game or one, and `lmm
+cache keep` shows or sets the setting, which a running `lmm serve`
+  follows at once. The web UI's new **Setup → Storage** section shows the
+  same status, sets the same setting, and prunes through a preview listing
+  every version it removes with its size; every flow's preview says what
+  its prune frees. Nothing is pruned on its own when you upgrade: existing
+  old versions go at each mod's next update, or by an explicit prune.
+
+- **NexusMods holds outlast the command that set them (#675).** When
+  NexusMods (or Cloudflare in front of it) asks lmm to wait, when lmm's
+  own breaker trips, or when a key's hourly and daily quota are both
+  spent, the hold is now written to `nexusmods-holds.json` in the data
+  directory, as Thunderstore's already were. The next `lmm` command, and a
+  running `lmm serve`, honour it: a script running `lmm update` and then
+  `lmm verify` no longer hits the limit again on its first request. A
+  command that starts inside a hold says so before it asks anything ("Not
+  asking NexusMods again until 14:03:00 (in 12m)."), and waits out a hold
+  that ends within two minutes. The quota hold is kept per key, under a
+  one-way fingerprint of the key (never the key itself), so a different
+  key is not held; setting the same key again lifts nothing. A missing,
+  unreadable or damaged file holds nothing, the file is written
+  atomically and readable only by you, and an expired hold is dropped.
+  The store is the one Thunderstore used, moved into the shared HTTP
+  client; Thunderstore's holds behave as before.
+
+- **A collection imported from an address is checked for a new version
+  (#674).** Importing an `.lmmc` from an https address now records the
+  ETag and Last-Modified the server answered with (`origin.etag`,
+  `origin.last_modified` in the profile file: this machine's record, like
+  the address, never read from a document or exported), and a collection
+  update records the new version's. The collection revision check (#673)
+  sends them back in a conditional GET: a 304 is up to date, and a changed
+  document is read, within the import's size cap, for its version, so
+  "revision N available" appears only when it is newer. A profile with no
+  validators recorded (imported before this, or from a server sending
+  neither) is downloaded in full to check, at most once per five-minute
+  cache window. The same cache, `--refresh` / **Check for updates**
+  bypass, `lmm update` line and Updates-card line as a NexusMods
+  collection; `collection_revision.origin` is `url`. The check has its own
+  20-second deadline (the import and the sync keep theirs), and a failed
+  answer is kept for the same window. A document with no version reads as
+  checked with its version unknown (`latest_unknown`), and one older than
+  the installed version as the sync's own refusal. Only an address lmm
+  doesn't fetch (not https, or no host) is still reported as not
+  checkable, saying why.
+
+- **A collection is checked as a collection (#673).** A collection
+  profile's update check asks the collection for its latest revision
+  instead of checking the mods it locks one by one (#667 already leaves
+  those out; a mod you unlocked is checked like any other). For a NexusMods
+  collection that is one small GraphQL request, through the same retrying
+  client and rate-limit holds as every other NexusMods request (#671). `lmm
+update` prints "Collection X: revision N available (installed M)" with
+  the `lmm profile sync <profile> --collection` command, or "up to date
+  (revision M)", and the web Updates card's collection line says the same,
+  with **Update collection…**; a newer revision brings the card up even
+  when no mod has an update. A collection imported from an `.lmmc` address
+  isn't checked: lmm records no validator for the address, so learning its
+  version means fetching the whole document, which is what the sync plan
+  does. One imported from a file has nowhere to ask, and a Steam Workshop
+  collection records no collection revision; the line says which. The
+  update report gains `collection_revision` (`name`, `origin`,
+  `installed`, `installed_unknown`, `latest`, `available`, `checked`,
+  `reason`, `error`, `held_until`, `held_by`, `sync`), and NexusMods gains
+  a `LatestCollectionRevision` source method. When NexusMods is holding
+  requests, both frontends say until when ("NexusMods is holding requests
+  until 14:03; revision not checked"). The answer is kept for five minutes,
+  so opening pages doesn't re-ask; **Check for updates** (`lmm update
+--refresh`) asks again, and a collection update forgets it. A collection
+  you authored yourself (an exported profile) gets no line.
+
+- **Mark a conflict as intended (#668).** Two mods sharing a file is
+  often the point: a collection's order exists so one of its mods replaces
+  another's files. A profile now records **known conflicts**, each a mod
+  pair with a direction ("Mod B overrides Mod A"), covering every file the
+  two share, including one they come to share after an update. The mark
+  records the winner, so a reorder that makes the other mod win reports the
+  conflict again. A file's conflict is known when its winner is marked over
+  every other mod that has the file.
+  - `lmm conflicts` lists the unresolved conflicts first and folds the
+    known ones into a count; `--all` lists them too. `lmm conflicts ack
+<winner> <loser>` marks a pair, `lmm conflicts ack --all-current`
+    accepts every present conflict as it stands, and `lmm conflicts unack`
+    removes a mark. `--json` rows gain `known` (additive), and ack/unack
+    emit a new `KnownConflictsResult` document.
+  - The web UI's Conflicts card gains **Mark as intended** on each row and
+    **Mark all as intended**. Known conflicts leave the card and the
+    attention area for a collapsed "N known conflicts" line with
+    **Unmark** (`POST /api/v1/conflicts/mark` and `/unmark`). The library's
+    conflict badge is muted for a mod whose conflicts are all known, the mod
+    panel and mod page say "known", and the reorder preview marks a known
+    winner and an order that makes it a conflict again.
+  - A collection import marks every conflict between two of the
+    collection's own mods known, and a profile fill or Finish collection
+    marks the pairs the mods it installs bring. `lmm profile sync
+--collection` recomputes them against the new version, keeps your own
+    marks, and leaves a pair you unmarked unmarked.
+  - The profile file gains a `known_conflicts:` list (with `origin: user`
+    or `collection`). A removed mod takes its marks with it, and a re-linked
+    one (`lmm mod edit`) keeps them under its new identity. Snapshots
+    and `lmm profile duplicate` carry the list.
+
+- **A collection's locked mods are no longer checked for updates; Skip all
+  (#667).** A mod whose profile entry is locked by its collection (a
+  collection import locks each mod it pins) is the collection's to move,
+  so a bulk update check never asks its site about it: `lmm update`, the
+  web Updates card, automatic updates and update batches leave it out,
+  which also makes checking a big collection profile much quicker. Both
+  frontends count those mods in one line instead of a row apiece ("352
+  mods locked by collection Welcome to Night City (not checked)"), naming
+  `lmm profile sync <profile> --collection`, or the card's **Update
+  collection…** button, when the collection records an origin. The update
+  report's `skipped` gains `locked`, `collection` and `collection_sync`
+  (omitted when zero). A lock you set yourself is checked as before, and
+  `lmm update <mod-id>`, which names the mod, still asks. Unlocking a
+  collection's mod makes it yours and returns it to the checks: the web
+  UI's side panel and row menu say so before the click, `lmm mod unlock`
+  says so after, the mod listing and the mod detail carry
+  `locked_by_collection` and the unlock's settings document
+  `left_collection`. `lmm update -v` counts the mods it actually asks.
+  There is no cheap check for a new collection revision yet (it would need
+  a source query of its own), so neither frontend announces one.
+  - **Skip all / Unskip all**: #542's skip for every update offered at
+    once. In the terminal, `lmm update --skip-all` / `--unskip-all` (a new
+    `UpdateSkipAllResult` document under `--json`, with `applied` and
+    `not_applied` counts) skips what its own check offers. In the web UI,
+    a **Skip all** button on the Updates card sends the rows the card
+    shows to `POST /api/v1/updates/skip-all` (`{"updates": [...]}`), so it
+    works even when another source's check failed, and **Unskip all** on
+    the skipped-updates line calls `POST /api/v1/updates/unskip-all`. Each
+    writes in one transaction; a row whose mod is gone, or that names the
+    installed version, counts as not applied. A collection's locked mods
+    are never skipped.
+
+- **Switch to a collection's profile when its import finishes (#666).**
+  Importing into a profile that is not the active one records its mods
+  and deploys nothing, so the library stayed on the old profile.
+  `lmm profile import` now takes `--switch`, which switches to the
+  imported profile once the import finishes, as `lmm profile switch`
+  does: the active profile's mods come down and the imported profile is
+  deployed and made active. `--no-switch` never switches. With neither, an
+  interactive run shows the switch's plan after the import and asks
+  `Switch to <profile> now? [Y/n]`; a run that is not interactive, `-y`
+  or `--json` keeps today's behaviour. In the web UI the import's plan has
+  **Switch to this profile when the import finishes**, ticked by default
+  and saying whose mods come down, and the page moves to the new profile
+  when the job ends (or, if you moved on meanwhile, a notice offers **Go
+  to** it). A collection with items left to finish still
+  switches, with its warning; a failed switch never undoes the import.
+  `--json` and the job's result carry a new `switch` object
+  (`core.ImportSwitch`); the job's options take `switch`.
+
+- **Search a game's NexusMods collections (#651).** `lmm search
+--collections [query]` lists the game's collections on NexusMods (no API
+  key needed): name, curator, endorsements, mod count, latest revision and
+  the page address `lmm profile import --nexus-collection` takes, with
+  `--sort`, `--limit` and `--json` (a new `CollectionSearchReport`
+  document). Without a query it lists the game's collections in the sort's
+  order. Adult collections are listed, as NexusMods lists them, and
+  marked. The web UI's search page gains a **Collections** tab
+  (`?type=collections`, `GET /api/v1/search/collections`) whose results
+  offer **Import…**, opening the import dialog with the address filled in;
+  the search box links to it beside **See all results**, and **Import
+  collection…** links to the game's collections.
+
+- **Baldur's Gate 3: lmm enables the .pak mods it deploys (#646).** The game
+  loads a pak from its `Mods` folder only while its mod list,
+  `PlayerProfiles/Public/modsettings.lsx` in the game's prefix, names it.
+  On a game set up with `adapter: baldurs-gate-3`, every deploy now lists
+  the module each pak's `meta.lsx` declares. The game's own `GustavX` entry
+  stays first, an entry lmm did not add (a mod you or the in-game manager
+  enabled) is kept byte for byte where it is, a pak with no `meta.lsx` (an
+  override pak) gets no entry, as in Vortex, and a pak lmm cannot read is
+  left out with a warning that names it. lmm never creates the list: until
+  the game has written it on its first run, a deploy warns instead. A list
+  from before Patch 7 is left alone, with a warning. The list lmm first
+  replaced is kept, and `lmm purge` (or switching off every mod with a pak)
+  puts it back, keeping what changed in it since.
+  - The paks' order is the profile's `load_orders: {baldursgate3: [...]}`,
+    shown and changed with `lmm load-order list|move|reset` and the web
+    reorder modal's new **Paks** tab. A pak the order does not name goes at
+    the end, and `reset` keeps the paks listed in the order they have.
+  - `lmm verify` and the Health card report a pak the list has dropped or
+    moved (the game empties its list when it meets a mod it cannot load),
+    or whose entry's name, version or checksum no longer matches the pak,
+    and `--fix` lists it again.
+  - An entry you added yourself for a mod you later install with lmm is
+    taken over, and given back as you wrote it when that mod is disabled
+    or purged.
+  - A NexusMods collection's top-level `loadOrder` fills the pak order on a
+    Baldur's Gate 3 game, so such collections are no longer refused for
+    `manifest:loadOrder` (every other game's still is). `mergedData`, which
+    the survey found only in Witcher 3 script-merge collections, stays
+    refused.
+  - The paks are read by a new standard-library reader of Larian's LSPK
+    format (versions 15, 16 and 18; LZ4 and zlib), which reads only a pak's
+    file list and `meta.lsx`, caps every size, and is fuzzed. A
+    zstd-compressed `meta.lsx`, which none of the 56 most popular mods
+    surveyed uses, is not read; the deploy says so.
+  - JSON, all additive: `FileLoadOrderReport` gains `enables` (true for a
+    list that enables its files), `CollectionLoadOrderSummary` gains
+    `enables`, and load-order findings gain the codes
+    `load_order_pak_unreadable`, `load_order_list_missing` and
+    `load_order_list_format`. The deploy's Baldur's Gate 3 advice now names
+    the list lmm writes instead of saying it doesn't.
+
+- **Plan previews name the mod a shared file passes to (#638).** When
+  removing a mod's file hands a shared path to the next mod in load order
+  (#633), the plan now says so before you confirm, instead of only after:
+  "Data/foo.dll passes to Mod B (from Mod A)". The CLI's previews for
+  `uninstall --dry-run`, `update rollback`, `update --from-file`,
+  `mod copy --replace`, `profile apply` and `profile switch` list them grouped
+  by the mod that takes the files (five paths per mod, then "and N more"),
+  and the web UI's plan views for the same kinds show the same list. The
+  heir is computed from the load-order rule and the functions Apply itself
+  uses, and the preview says it is expected: Apply still decides from live
+  state and reports what it did. A plan lists each other mod's cached files
+  at most once and reads the profile once, however many mods it turns off.
+  Every
+  plan document (`--dry-run --json`, `/api/v1` plans) gains an additive
+  `handoffs` list (`path`, `root`, `from`, `to`), absent when there are none;
+  a mod copy carries it per entry. An update from a mod site names none: the
+  new version's files are not known until it is downloaded.
+
+- **A collection import installs what it can, and the rest is left to
+  finish (#660).** A collection import (NexusMods, `.lmmc`, a link) and a
+  collection update are no longer all or nothing: one mod that fails no
+  longer throws away the other 999. Every mod that installs is installed;
+  each one that does not stays in the profile, in its place in the load
+  order, with why and the one action that resolves it - answer its
+  installer, use the mod's current file, retry the download, download it
+  by hand, install a missing tool, or skip it (the skip is remembered, so
+  an update does not add it back). The import never stops part-way to
+  ask. It ends "Imported 998 of 1000 mods; 2 need you", with the command
+  for each, and its last line is the command to run next. **`lmm profile
+finish <profile>`** lists and resolves the list (`--retry <mod>|all`,
+  `--use-current`, `--skip-file`, `--skip`, `--from <folder>`, the FOMOD
+  flags, `--dry-run`, `--json`); a retry reuses the archives an earlier
+  attempt downloaded, and says so. Deploy, launch, `profile switch` and
+  `profile apply` run on an unfinished collection with a warning that the
+  game may not behave as the curator intended, and leave its items alone;
+  `lmm status` counts them. The web UI's API gains the `collection_finish`
+  plan kind and `GET /api/v1/profiles/{name}/todos`; a collection import
+  job that leaves items to finish succeeds, with them on its tally
+  (`todos`, `total`).
+- **Finish collection in the web UI (#660).** A collection import, update
+  or finish that leaves mods to finish now reads "Imported 38 of 40 mods;
+  2 need you" in amber, never as a green success ("Recorded", as the CLI
+  says it, into a profile that is not the active one), and its notice and
+  activity entry lead with **Finish collection** until the collection is
+  finished; a clean one reads "Imported 40 mods". Finish collection lists each mod left with why and
+  its one action - answer its installer (in the installer wizard), use
+  the current file or skip a gone file, retry, or download it by hand
+  (the fill folder chooser and drop zone) - beside Skip, plus Retry all;
+  each is a plan to confirm, which says how many downloaded files it
+  reuses. It opens from the Profile card ("Finish collection: 2 of 40 need
+  you"), the profile's row in Manage profiles and the import's notice and
+  activity entry. The deploy, switch and apply plans name the mods left to
+  finish, the Profile card counts them, and Play's notice says the
+  collection is incomplete. A gone pin the curator pinned exactly is
+  marked so in the import plan. An activity entry's event log keeps only
+  the latest progress line per mod; its failures, refusals and notes all
+  stay.
+- **A gone pin defaults to the mod's current file (#660).** When a file the
+  collection pins is gone and a current file stands in for it, the import
+  installs the current file without asking first, and the plan says so -
+  and says when the curator pinned that version exactly (`curator_exact`
+  in `--json`, beside `default`). `--skip <mod>` leaves it out instead. A
+  gone pin nothing stands in for is left to finish rather than refusing
+  the import. In the browser the current file is preselected, with Skip
+  beside it.
+
+- **A collection pinning a file NexusMods no longer offers is decided at
+  plan time, per mod (#657).** Authors who remove old files on every update
+  (the Unofficial Skyrim Special Edition Patch does) used to fail a
+  NexusMods collection's whole import after every other download. The plan
+  now finds such pins first, from the collection's own file list and at
+  most one file listing per mod it does not vouch for. A file missing from
+  the mod's listing is gone; an archived one is not (NexusMods still serves
+  it, so the curator's file installs, with a plan note). Each gone pin is
+  listed under **Needs your attention** with the current file that would
+  stand in for it, in the gone file's role: the mod's current main file
+  for a gone main file, a current file of the same kind whose name matches
+  for a gone optional one (never a current main beside the curator's).
+  `lmm profile import --nexus-collection` and `lmm profile sync
+--collection` take `--use-current <mod>` (repeatable),
+  `--use-current-all`, `--skip-file <mod>` (leave a gone optional file out,
+  install the rest) and `--skip <mod>`; the web UI offers the same choices
+  per mod, and Confirm waits until each is decided.
+  Without a choice the import refuses, writing nothing, and `--json` carries
+  the pins as the error's `details`. A mod installed at its current file
+  keeps `from_collection` and records the pin it stands in for
+  (`substituted_for:` in the profile file); a skipped mod is recorded under
+  `collection_baseline: skipped:`. A collection update leaves a substitute
+  while the same gone file is pinned and follows the curator's newer pin,
+  keeps a skipped mod out while its pin is still gone, and brings it back,
+  listed for attention, when the curator pins an available file
+  (`--keep-skipped <mod>`, or the web UI's **Keep it skipped**, keeps it
+  out, and the declined pin is remembered). It decides its own gone pins
+  the same way; a mod you changed yourself needs its decided only when you
+  take the collection's side of its conflict. The curator's installer choices are not
+  replayed on a substituted archive: its installer asks.
+- **A collection's plan is grouped, with a summary first (#654).** A
+  NexusMods collection's import plan, and a collection update's, leads
+  with a summary line: how many mods will be installed, how many are
+  optional and how many of those are selected, how many installers will ask
+  questions, how many to download by hand, how many external or
+  prerequisite items, and anything lmm cannot import. Then the optional
+  mods (each with its version, the curator's description, its file page
+  and its id), then **Needs your attention** (installers that will ask,
+  old-version files, items to get by hand and prerequisite steps, each
+  with why), then every item. In the browser each count goes to its
+  section, the optional mods are tick boxes beside their names with
+  **Select all** and **Select none**, toggling one updates the summary,
+  the full list is folded away until opened, and long names and notes wrap
+  instead of running off the window. The `--json` plan gains
+  `collection.source.summary` (and the update plan `source.summary`):
+  the counts and the attention items with reason codes.
+- **`lmm profile import --nexus-collection` takes `--optional <id>`
+  (#654)**, repeatable, to include one optional mod by the id the plan
+  lists, as `lmm profile sync --collection` already did and as the web
+  UI's per-mod tick box does. On both commands, and in the web UI, an id
+  that is not one of the collection's optional mods is now refused with
+  the ids that are, instead of being accepted and opting nothing in.
+- **Importing a collection is easy to find in the web UI (#650).** The
+  profile picker's menu has **Import collection…** under **Manage
+  profiles…**, and Mission Control's Profile card has the same button: it
+  opens a small window with the Profiles window's own import inputs (a
+  collection file, a collection's address, a Steam Workshop collection, a
+  NexusMods collection). The search box (the omnibar and the search page)
+  now recognises a pasted NexusMods collection address (with or without a
+  revision), a bare slug when the search finds no mods for it, and an
+  `https://` address of a `.lmmc` file, as it already recognised a Steam
+  Workshop collection's link, and offers **Import it…**, which opens the
+  same plan the Profiles window does. A NexusMods collection for another
+  game than the selected one says so instead of offering an import the
+  source would refuse.
+- **`--nexus-collection` takes a revision's page address and an `http://`
+  page address (#650).** `lmm profile import --nexus-collection
+https://www.nexusmods.com/games/<game>/collections/<slug>/revisions/<n>`
+  (or the `next.nexusmods.com` form) imports revision `<n>`, as
+  `<slug>@<n>` does; naming a revision both ways is refused. An `http://`
+  collection page address is read as its `https://` one: it only names the
+  collection, which lmm always resolves through the NexusMods API over
+  https (a collection fetched from a `.lmmc` address is still https only).
+  The web UI's NexusMods input and its search box take the same forms, and
+  the two parsers are held to one shared fixture.
+
+- **Baldur's Gate 3's .pak mods deploy where the game loads them (#636).**
+  On a game with the `baldurs-gate-3` adapter, every `.pak` a mod ships now
+  deploys into the `Mods` folder in the game's Wine/Proton prefix
+  (`drive_c/users/steamuser/AppData/Local/Larian Studios/Baldur's Gate 3/Mods`),
+  directly inside it (a folder the archive wraps the pak in is dropped,
+  since the game ignores a pak in a subfolder), instead of into `Data/`,
+  where the game never reads it. Loose files, and a pak named like one of
+  the game's own (a replacer), still go into `Data/`; a mod's `info.json`
+  is no longer deployed, and a mod with two paks that would land on one
+  name in `Mods` is refused, naming both. lmm finds the prefix as it does
+  for a Bethesda game's `Plugins.txt` (`prefix:`/`prefix_user:`, else
+  Steam's compatdata); when it can't, every flow that would deploy for the
+  game is refused at plan time with a message naming what to set, and so
+  is any uninstall, disable, purge or update of files already deployed
+  there - lmm never puts the pak anywhere else, and never forgets one it
+  cannot find. Every flow handles the new place: deploy, install, update
+  and rollback, uninstall, disable and enable, purge, profile switch and
+  apply, verify (and `--fix`), conflicts, mod files and snapshots, in the
+  terminal and the web UI alike. A pak of your own with the same name
+  (whatever its letter case, as Wine matches names) is kept first and put
+  back when the mod's goes; lmm writes only inside the prefix's user
+  folder, refuses a folder on the way that is a link elsewhere, and never
+  removes a folder there. Wherever lmm lists a deployed file, one in the
+  prefix is shown as `<prefix>/AppData/...`, and the web UI's Health card
+  marks such a row with a **Prefix** badge; in `--json` and the web API, a
+  document that reports a deployed file as an object gains the root value
+  `"prefix"` (a mod_path file still has no `root` field, so every existing
+  document is unchanged), and a refused plan answers 409. The game also
+  loads a pak only once its `modsettings.lsx` enables it, which lmm
+  doesn't write yet: after a deploy that placed one, both frontends say
+  so. The adapter also knows the `bg3-replacer` mod type a NexusMods
+  collection can state (deployed into `Data/`). Switching a game to
+  `baldurs-gate-3` now warns that its paks move, and the next deploy moves
+  them out of `Data/` with no reinstall; switching away moves them back.
+  The database moves to schema version 28 (`deployed_files` accepts the
+  new root), so an older lmm refuses to open it, as for every schema
+  change.
+
+- **The web UI installs several files of a mod at once (#637).** The
+  install preview's file picker is now a checkbox per file instead of a
+  single-choice list, so a main file and its patch install in one job, as
+  `lmm install --file a,b` does. The main file starts checked as before,
+  the preview lists every checked file, and Confirm waits until at least
+  one is checked. When several of the files carry a FOMOD installer, the
+  installer window asks about each file in turn, headed with its name. A
+  selection the CLI refuses (a pak and an exmodz that are two forms of the
+  same mod) fails with the same message.
+
+- **The web UI offers Apply whenever a profile has drifted (#641).** The
+  Profile card used to offer **Apply profile…** only when a listed mod was
+  not installed at all, so a hand-edited version, other files (#639),
+  other FOMOD choices or tree inputs (#614, #610), another mod type
+  (#607), a mod left disabled or a changed override (#631) needed a
+  terminal and `lmm profile apply`. Core now works out the active
+  profile's drift by the apply plan's own comparison, without a download
+  or a source call, and the card offers Apply whenever there is any,
+  naming the reasons ("Differs from what is installed: 2 mods at another
+  version, 1 override changed"). `lmm status --game <game>` prints the
+  same line, and its `--json` (and `GET /api/v1/status?game=`) carries the
+  counts as a new `profile_drift` member (`not_installed`, `version`,
+  `mod_type`, `files`, `fomod`, `not_enabled`, `unlisted`,
+  `switched_off`, `overrides`), absent when nothing differs. The override
+  count is the one part that looks at the game directory; it is skipped
+  when nothing about the game is override-related, and otherwise
+  remembered until the next change lmm makes or the next edit of a
+  profile file.
+
+- **A collection's exact file lists, binary patches and bundled files
+  (#610).** A NexusMods collection's replicate-mode items (`hashes`) now
+  install only the files the curator listed, each checked against its
+  md5; its BSDIFF40 patches are applied as the mod installs - only to the
+  file each was made against, by its CRC32: any other file refuses the
+  import with nothing written, a deliberate divergence from Vortex, which
+  installs the file unpatched; and its `bundle` items install from the
+  collection's own archive, like a `.lmmc`'s bundled files (#623), even on
+  a free account. A patch in any other format raises `patch_format`, which
+  stays unsupported. Both are recorded on the profile as each mod's new
+  `file_list:` and `patches:` (keyed by file id), so a rebuild - a switch,
+  an apply, a deploy that finds the cache gone, `lmm verify --fix` -
+  installs the same tree, which is a cache variant of its own. An lmm
+  collection carries them and requires `file_list` / `patches` (both join
+  the supported features, and `bundled` is no longer refused for a
+  NexusMods collection); a `.lmmc` carries the patches as
+  `patches/<sha256>.diff`, and lmm keeps every imported patch under the
+  game's `collections/patches/`. Paths are checked and never rewritten. A
+  patch to code (a DLL, an executable, a system script or a loader
+  configuration) needs `--allow-any-overrides` (the web UI's **Apply these
+  patches**), and without it the import is refused rather than installed
+  unpatched; a kept patch applies only to the mods' files an import
+  admitted it for, so any profile document - an older export included, whose plan now
+  lists its file lists and patches too - naming one for another file is
+  gated the same way, and a patch whose result is native code applies only
+  where that was allowed; a bundle holding code is held back as a `.lmmc`'s is. The
+  plan, in the terminal and the web UI, lists each item's file list and
+  patches and the bundled items. Of the 72 surveyed NexusMods collections,
+  51 now import (40 before). See the guide's
+  [Importing a NexusMods collection](docs/guide/profiles.md#importing-a-nexusmods-collection)
+  and [the collection format](docs/collection-format.md#exact-file-lists-and-patches).
+- **Update a collection profile from where it came from (#613).** `lmm
+profile sync --collection` (in the web UI, **Update collection…** beside
+  the profile in the Profiles window) fetches a profile's collection again
+  (the address it was imported from, compared by the document's `id` and
+  `version`, or its NexusMods collection's newest revision) and plans the
+  update: the mods the new version adds, the ones whose pin it moves, the
+  ones it no longer lists, and conflicts with mods you changed yourself
+  (locked, unlocked, updated, rolled back, updated from a file, re-answered
+  the installer of, reinstalled at another version or with other answers,
+  set to update automatically, or re-linked; an update the auto policy
+  makes on its own does not count). A mod the collection brought in follows its new pin even when
+  locked (the lock was the collection's); a mod it drops is kept, as yours,
+  unless you remove it (`--remove`, `--remove-obsolete`, or a tick box);
+  and your own version of a conflicting mod is kept unless you take the
+  collection's (`--override`, `--override-conflicts`, or a tick box). Mods
+  you added keep their place. The plugin list, the file load orders (#620)
+  and config overrides follow the same rule through a three-way merge against what the collection last
+  applied: your on/off states, moves, added plugins and edited overrides
+  stay yours, and where you and the collection both changed one the plan
+  names the conflict and keeps yours unless you override it. An obsolete
+  mod that fails to uninstall stays in the profile, installed, and the
+  result says so. The new version passes every import check
+  (the feature gate, held-back overrides, hooks listed and never applied),
+  installs through the same all-acquired-first engine, and a NexusMods
+  update drops the old revision's recipe from the cache once nothing uses
+  it. `--dry-run --json` prints the plan. A plain `lmm profile sync` is
+  unchanged. Profiles now mark each entry a collection brought in
+  (`from_collection: true`) and record what the collection last applied
+  to the plugin list and overrides (`collection_baseline:`); both are this
+  machine's record, and no export carries them;
+  and `lmm profile list --json`/`lmm status --json` profile rows carry
+  `collection_origin` (`url` or `source`) for a profile that can update. A collection
+  served as a `.lmmc` with bundled items updates them as an import installs
+  them: an item holding code is held back without `--allow-any-overrides`,
+  and one the profile already has stays at its version.
+
+- **Cyberpunk 2077's archive load order (#620).** A Cyberpunk 2077 game on
+  the new `cyberpunk2077` adapter (Steam detection sets it; `lmm verify`
+  suggests it for a game added before) can keep the order its `.archive`
+  mods load in, in the profile's new `load_orders:` block, and lmm writes it
+  to `archive/pc/mod/modlist.txt` at every deploy. It is opt-in: a profile
+  with no order leaves the list alone. `lmm load-order list|move|reset`
+  (with `--dry-run` and `--json`) and the web UI's **Archives** tab in the
+  Reorder window show the order (what placed each archive, and its mod) and
+  change it; the first move records the order. An archive lmm
+  did not deploy is never reordered: lmm lists every one where the game
+  loads it now, as Vortex does, and a purge takes back the ones it added. A
+  mod that ships its own `modlist.txt` is not written over, and the list lmm
+  first replaced is kept: `lmm purge` and `lmm load-order reset` put it
+  back, keeping what changed since. `lmm verify` reports an archive of lmm's
+  the list has dropped or moved since (`load_order_drift`, with
+  `fixed_load_order_drift` for `--fix`, which rewrites it). Deploy and purge (`--json`:
+  `load_orders`) and their web readouts say what they did to the list.
+  A NexusMods collection's archive order (`fbLoadOrders`) imports as the
+  profile's order, the plan listing it with each archive's mod where the
+  collection says; such a collection now imports on a game set up with
+  `adapter: cyberpunk2077` (`file_load_order:cyberpunk2077-archive` joins the
+  supported features, per game) and is still refused anywhere else. An lmm
+  collection carries the order and requires that feature. The order's
+  names are checked and never rewritten: a path separator, a control or
+  formatting character, or an over-long name refuses the document. See the
+  guide's [Archive load order](docs/guide/load-order.md). The REDmod order
+  stays unsupported.
+
+- **Bundled files in a collection (#623).** A `.lmmc` can now carry its
+  author's own files - a compatibility patch, a config pack - under
+  `files/<item>/`, named in the document by a `mods:` entry whose source is
+  `lmm-collection` (the `bundled` feature, which leaves the unsupported
+  set). `lmm profile export -o <file>.lmmc --bundle <mod>` (repeatable; in
+  the web UI, **Export with my files…** in the Profiles window) carries the
+  files of a mod imported from a file; a mod from NexusMods, CurseForge or
+  any other source is refused, and a mod a collection already bundled is
+  carried again by every container export. An import - from a file, an
+  upload or an https address - lists each bundled item in the plan, checks
+  its files against the version the document records (a digest of the
+  files) and installs it like any mod. The container is kept under the
+  game's cache, with an index of the items the import admitted, so a
+  profile switch or apply, another profile, and `lmm verify --fix` rebuild
+  an admitted item from it; nothing else does. A bundled item comes in only
+  with its container: any other profile document naming source
+  `lmm-collection` is refused, and so is an
+  `lmm import --source lmm-collection`. `lmm-collection`, `lmm-merged` and
+  `local` are reserved: a game cannot map them, and a custom source
+  definition with one of those ids is now refused (one would have collided
+  with lmm's own mods; rename it, and relink its mods with
+  `lmm mod edit --source`). The container is untrusted: links, devices,
+  absolute or `..` paths, backslashes, control characters, a path that is
+  both a file and a directory, and paths differing only in case are
+  refused, never rewritten, and items, files and their total size are
+  capped. An item holding code (a DLL or other executable, a
+  system script, a loader configuration) is skipped unless
+  `--allow-any-overrides` (the web UI's **Import these bundled items
+  too**). A plain YAML document cannot carry files, so a bundled item in
+  one is refused. Bundled items are skipped by update checks, like local
+  mods. New `--json` and `/api/v1` fields, all additive: the import plan's
+  `collection.bundled` and each item's `bundled`, the import result's
+  `bundled_skipped`, `GET /api/v1/profiles/{name}/bundle-candidates`, and an
+  optional `bundle` list in `POST /api/v1/profiles/{name}/collection`.
+  An older lmm still ignores a container's `files/` with its warning, and
+  refuses a document requiring `bundled`.
+
+- **A collection's FOMOD answers replay only against the curator's archive
+  (#609).** A collection records each file's md5; before replaying the
+  curator's installer answers, lmm compares it with the md5 of the archive
+  it downloaded (computed by the download itself, so a large archive is
+  never read twice). When they differ, the answers are not replayed: the
+  installer's questions are asked, with the curator's answers selected, and
+  the question says why - its new reason `archive_mismatch`, with the
+  `archive_mismatch` object's `expected_md5` and `actual_md5` in the
+  `--json` error details. The terminal walk prints both md5s and the web
+  UI's installer window shows them. A collection that records no md5
+  replays as before. Nothing new is saved on the profile: a mod installed
+  later (after `--no-install`) is checked against the recipe of the
+  NexusMods collection the profile came from, read once per command, until
+  its answers have been installed once; a recipe that cannot be read is a
+  warning, and the answers replay unchecked.
+- **A NexusMods collection's install phases reach its installers (#609).**
+  An installer's file checks (a patch that installs only when its target
+  is there) see the mods of the collection's earlier phases, though none is
+  installed yet, and never those of its own or a later phase, as Vortex
+  installs a collection. A collection's items now download in phase order.
+- **FOMOD installers see a plugin's real state (#618).** For a game whose
+  plugin list lmm manages (Skyrim, Fallout 4, Starfield, ...), an
+  installer's check that a plugin is active or inactive reads the profile's
+  plugin list: a plugin the profile turns off is Inactive, as is a plugin
+  of the game's own that its `Plugins.txt` leaves off; the game's masters
+  are always active. Before, every plugin that was there counted as active.
+  Recorded `file_states` now say `Inactive` for such a plugin.
+
+- **Install a collection's pending mods from your downloads (#608).** The
+  new `lmm profile fill <profile> [folder-or-archive...]` (your downloads
+  folder when none is named) installs the mods
+  a free NexusMods account's collection import left pending, from the files
+  you downloaded by hand: each file is recognised by the size and md5 the
+  collection's recipe records for it (re-fetched when its cache entry is
+  gone), and installed as if downloaded, with the recorded installer
+  choices (per file, for a mod with several installers, #634) and mod type, locked as the curator pinned it, and set to update
+  automatically when the curator asked for the newest file. The plan lists
+  what installs, what is still pending and why, and names each file of a
+  pending file's size it did not use; the rest of a folder is only counted,
+  by reason, so a folder chosen by mistake is never listed back;
+  `--dry-run` and `--json` show it without installing. Only a folder's top
+  level is read, links are never followed, a file is read only when its
+  size is a pending file's, and your files are copied, never moved or
+  deleted. In the web UI, on the collection import's entry in the activity
+  tray or **Fill from downloads…** for the profile in Manage profiles,
+  either choose the folder (the folder chooser opens at your downloads
+  folder, from the new `GET /api/v1/fs/downloads`; a link to a folder is
+  accepted as the folder itself; the server reads it as the command does,
+  nothing is uploaded) or
+  drop the files: only files of a pending size and at most 2 GiB are
+  uploaded, up to four at a time. `lmm profile list --json` (and the web UI's profile list) name a
+  profile's source collection under the new `collection` key.
+
+- **Import a collection from a link (#622).** `lmm profile import
+https://…` (in the web UI, the Profiles window's **From a URL** field)
+  downloads an lmm collection - a `.lmmc`, its YAML, or an older profile
+  export, told apart by the first bytes - and imports it as it would a file.
+  The address must be `https`; a redirect to plain `http` is refused, and
+  the download is capped as it arrives (64 MiB for a `.lmmc`, 4 MiB for a
+  YAML document). Hooks are never imported from a link, even with
+  `--with-hooks`: the plan lists them and the result counts them as held
+  back. The profile records the address as its collection origin
+  (`origin.import_url`), for a later collection update to fetch again; a
+  `user:password@` part is used for the download and never saved. Only the
+  profile file keeps the whole address: the plan, every `--json` document,
+  the web UI and every message show it without its query string, a
+  redirect never passes it on as a `Referer`, and no export carries it. An
+  older export from a link imports into `--game`, or the game its
+  `game_id` names, and takes `--as`.
+
+- **FOMOD choices per file (#634).** A mod whose files each carry their
+  own FOMOD installer - a NexusMods collection that pins a mod's main file
+  and a patch file, each a FOMOD, such as Scrambled Bugs - now installs:
+  each file's installer asks in the same round, headed with its file, and
+  its answers are recorded per file (the profile's new `fomod_files:` block,
+  keyed by file id; a mod with one installer keeps `fomod:`, written exactly
+  as before). Answer a file's installer under `source:id#file-id` in a
+  `--fomod-choices` file. An update hands each file's answers to the file
+  replacing it and asks only about one whose installer changed; a rollback
+  restores them; `lmm mod fomod <mod-id> --file <file-id>` (in the web UI,
+  **Reconfigure installer…**'s installer list) changes one file's answers.
+  The NexusMods collection import no longer refuses such a mod
+  (`fomod_multi_file`); with #611's plugin order, the Skyrim sample
+  collection `xk05aw` now converts with nothing refused. An lmm collection document (`.lmmc`, or
+  a version-1 YAML export) that records choices per file requires the
+  `fomod_multi_file` feature, so an older lmm refuses to import it rather
+  than install it wrong. A plain profile file or version-0 export carries no
+  such gate: an older lmm reads it as recording no choices for that mod, so
+  its installers ask again, and it drops the block if it rewrites the file,
+  as with `fomod:`. The rollback record keeps the per-file form in the
+  existing database column, so no database migration. A mod's files share
+  one install, so when two of its installers write the same file one of
+  them has to win: the files layer in one order whichever command installs
+  them - by file id, unless the profile's new `fomod_order:` list says
+  otherwise - and a NexusMods collection's before/after rules between the
+  mod's own files set that list, as Vortex would by installing each file as
+  its own mod. An update pairs each file with the file replacing it by the
+  source's own replacement, else by name or category, and asks again about
+  a file it cannot pair rather than replay another file's answers.
+- **More NexusMods collections import: Starfield, The Witcher 3, Baldur's
+  Gate 3 and Stardew Valley mod types (#635).** A collection's mods carry
+  Vortex's mod type, and a type the game's adapter does not know refuses
+  the import. Starfield's `starfield-data-folder` now deploys into `Data/`;
+  the new `witcher3` adapter deploys `witcher3tl` and `dinput` mods from the
+  game folder, and the new `baldurs-gate-3` adapter deploys `bg3-loose`
+  mods into `Data/`. `lmm game detect` sets the two new adapters for the
+  games from Steam, and Mission Control and `lmm verify` suggest them for a
+  game added before. Stardew Valley's SMAPI, which has its own installer, is
+  now listed in the plan (CLI and web UI) as a step for you, with its page
+  and how to install it, and the rest of the collection imports. Of the 72
+  surveyed collections, 17 now import, up from 9. Witcher 3's
+  `witcher3dlc` and `witcher3menumodroot` types are still refused.
+- **Import a NexusMods collection (#607).** The new
+  `lmm profile import --nexus-collection <slug|slug@revision|URL>` (in the
+  web UI, the Profiles window's **NexusMods collection** field) reads a
+  collection's list and its install recipe, converts them into an lmm
+  collection and imports it as a new profile. The import is all or nothing
+  while files are fetched: if any item cannot be downloaded, nothing is
+  written, the profile included; a failure after that, while the fetched
+  mods are installed, is reported as an incomplete import. Each mod is pinned to the exact file the curator
+  chose, old and archived files included; an `exact` pin is locked, and a
+  `latest` one installs the tested file and is set to update automatically.
+  The curator's install phases and before/after rules order the profile (a
+  rule naming a mod outside the collection is skipped, with a note), and
+  recorded FOMOD installer choices are replayed (#609 stays open for
+  checking each archive's md5 before replaying, and for install-phase-aware
+  installer conditions). Items NexusMods does not host are listed with where
+  to get them, and the curator's tool shortcuts are listed but never run.
+  Optional mods are left out unless you add `--with-optional` (in the web
+  UI, a tick box on each). On a free NexusMods account, which NexusMods
+  serves no downloads to, the plan marks every mod a manual download with
+  its file's page, and the import installs only what needs no download (a
+  mod another profile already has) and saves the profile with the rest
+  pending; if a Premium account lapses between the plan and the import, the
+  import says once to plan again. A collection that needs something lmm
+  cannot replay yet (an exact file list, bundled files,
+  patches, a file-based load order, a mod type the game's adapter does not
+  route) shows its plan, naming what is missing
+  and which mods need it, and is refused with nothing written. The recipe is
+  a `.7z`, so the import needs the `7z` command and says so when it is
+  missing.
+- **A NexusMods collection's plugin load order imports (#611).** The
+  curator's plugin list becomes the profile's `plugins:` order (each
+  plugin's active state kept; a name listed twice keeps its first place)
+  and their LOOT-style plugin rules its `plugins.rules`: groups and the
+  order between them, and each plugin's group, `after` and required
+  plugins. Both spellings of the rule keys are read (`req`/`inc` and
+  `requires`/`incompatible`). A collection whose curator marked the rules
+  not to be applied (`excludePluginRules`) imports its order without them,
+  with a note. lmm writes the order to `Plugins.txt` at every deploy, so a
+  collection with a plugin order imports only into a game whose plugin
+  list lmm manages (`adapter: bethesda`); elsewhere it is refused for
+  `plugin_order`, and a rule marking two plugins incompatible, which the
+  profile's rules cannot hold, is refused as `plugin_rules_incompatible`.
+  Every collection import plan, in the terminal and the web UI, now
+  summarises the plugin list it saves - how many plugins, which are
+  inactive, the rules and groups, and whether lmm writes it - and warns
+  when the rules form a cycle no load order satisfies (the import goes
+  ahead; every deploy then reports the cycle until a rule changes). The web
+  plan lists the whole order behind **Show the load order** (`--json`: the
+  plan's `collection.plugins`, new). Of the 71 collections surveyed for
+  #607, 25 now import (9 before).
+- **A mod can state where it deploys (`mod_type`, #607).** A profile entry
+  may carry `mod_type:` (a NexusMods collection's mod type: `dinput` for a
+  script extender); every deploy routes the whole mod by it through the
+  game's adapter, and a type the adapter does not know is refused with the
+  reason. Import plans show it beside the mod. An lmm collection relying on
+  one requires `mod_type:<type>`, which a game whose adapter routes the type
+  supports. The installed row keeps a copy (database schema version 27).
+- The NexusMods account tier is asked for afresh by every collection plan,
+  checked again after 15 minutes otherwise, and at once after NexusMods
+  refuses a download as Premium-only, so an upgrade or a lapse under a
+  long-running `lmm serve` is noticed (#607).
+- **`lmm plugins` and the web UI's Plugins tab (#617).** On a game with
+  the `bethesda` adapter, `lmm plugins list` shows the plugin load order
+  lmm writes to `Plugins.txt`: each plugin's state, its master/light/medium
+  flags, the masters it needs (a missing one marked), what placed it (the
+  game, the profile's order, new, a rule, a master, or external) and its
+  mod, then the findings. `lmm plugins enable|disable|move|sort` and
+  `lmm plugins rules list|add|remove` (with `lmm plugins rules group
+add|remove`) change the profile's `plugins:` block and, for the active
+  profile, write `Plugins.txt` at once; each takes `--dry-run`, and
+  `--json` emits the new `core.PluginOrderReport`,
+  `core.PluginEditPlan`/`core.PluginEditResult` and
+  `core.PluginRulesReport` documents. A move or a sort records the order as
+  you see it in the profile, so nothing else moves; a rule that would make
+  the order impossible is refused with the existing
+  `PluginOrderCycleError`; the game's own plugins and plugins lmm did not
+  deploy are refused as not the profile's to change (to switch, to move, or
+  as a rule's subject; they may still be a rule's `after`/`req`). In the web UI the
+  reorder modal gains a **Plugins** tab beside **Mods** for these games,
+  with the same order, badges and findings, and the same changes (sort
+  previews first), over the new `GET`/`POST /api/v1/profiles/{name}/plugins`.
+  See the new guide page, `docs/guide/plugins.md`.
+- **lmm writes a Bethesda game's plugin list (#616).** On a game with the
+  `bethesda` adapter, every flow that changes which plugins are deployed
+  (`lmm deploy`, `install`, `update` and rollbacks, `mod enable`/`disable`,
+  `uninstall`, `profile switch`/`apply`/`sync`, imports, `mod edit`/`copy`,
+  `verify --fix`, and their web UI actions) now writes the game's
+  `Plugins.txt` (and Skyrim 2011's `loadorder.txt`) in its Wine prefix, in a
+  deterministic order: masters first, each plugin after its own masters, the
+  game's own plugins never listed, then the profile's new `plugins:` block
+  (an `order` of `{name, enabled}` and LOOT-userlist-shaped `rules`), then
+  mod order, then name; a plugin the profile's order does not list yet loads
+  last, after its own masters, as in LOOT, MO2 and Vortex. The order lmm
+  computes is never written back to the profile. Plugins lmm did not deploy (installed by hand, or by the game's
+  Creations menu) keep their place and their active state; lmm never
+  deactivates one. An existing file keeps its name's spelling, its line
+  endings and its comment lines where they were (the game's header at the
+  top); a new one is `Plugins.txt` with LF endings, as the game writes its
+  own. The list is written before `install.after_all` and
+  `uninstall.after_all` hooks run, so a hook sees the final file and can
+  adjust it. A list the game saves while lmm works out the order is read
+  again rather than written over, and when lmm cannot read the game's
+  plugin folder (a drive that is not mounted) it leaves the list alone and
+  says so.
+  lmm re-checks the prefix's user folder just before writing and never
+  writes through a link. The deploy's result (`--json` and the web UI) gains
+  a `plugins` object - status, the file, counts, and findings: a cycle among
+  the rules (`plugin_order_cycle`, the list is left as it was), a missing
+  master and too many active plugins (errors), a name with no Windows-1252
+  spelling (a warning), and `prefix_unresolved` when lmm cannot find the
+  prefix (the mods are still deployed). The findings are also the result's
+  warnings. The file lmm first replaced is kept in its own
+  `originals-prefix.json`, which older lmm never reads, and `lmm purge`
+  puts it back (its result gains `plugins` too): lmm's own plugins come
+  out, and every change made outside lmm since - a plugin added, turned on
+  or off, or moved - stays. `lmm verify` reports the same findings and a new
+  `plugin_drift` warning for one of lmm's own plugins that was moved,
+  deactivated or dropped since; `--fix` writes the list again
+  (`fixed_plugin_drift`). The web UI's deploy and purge readouts show the
+  plugin list, and the Health card its rows. A collection document carries
+  the profile's `plugins:` and requires the new `plugin_order` feature, so
+  an older lmm refuses it rather than dropping the load order; a duplicate
+  and a snapshot carry it too. The `lmm plugins` commands and the web UI's
+  Plugins tab follow in #617.
+
+- **Mod files that belong in the game folder are deployed there (#629).**
+  On a game with the `bethesda` adapter, a script extender's loader and
+  DLLs (`skse64_loader.exe`, `skse64_*.dll`, and the F4SE/SFSE/SKSEVR
+  equivalents), an ENB's `d3d11.dll` and `enbseries/` folder, and the whole
+  of an ENB preset or a `dinput8.dll` mod now deploy into the game's
+  `install_path`, beside its executable, instead of into `Data/` where the
+  game never loads them; the rest of the same mod still goes into `Data/`.
+  Every flow handles them: `lmm deploy`, `lmm install`, `lmm update` and
+  rollbacks, `lmm uninstall`, `lmm mod disable`/`enable`, `lmm purge`,
+  `lmm profile switch`/`apply`, `lmm verify` (and `--fix`), `lmm
+conflicts`, `lmm mod files`, snapshots, and a profile override on such a
+  file (#630). When a mod's file replaces one the game ships (a stock
+  `d3d11.dll`, say), lmm keeps the game's copy first and puts it back when
+  the mod's file goes, exactly as it does in `Data/`. lmm writes and
+  removes only inside the game folder: a folder there that is a link to
+  somewhere else is refused, and the deploy says so. Wherever lmm lists a
+  deployed file, one in the game folder is shown with the root named in
+  front, `<game root>/d3d11.dll`, and the web UI's Health card marks such a
+  row with a **Game root** badge. In `--json` and the web API, a document
+  that reports a deployed file as an object (`lmm verify`'s findings,
+  `lmm conflicts`, `lmm mod files`, a purge's or uninstall's kept,
+  stranded and unshipped paths, a convergence's removed files, an install
+  conflict, a snapshot's `deployed_files`) gains a `root` field,
+  `"install_path"`, beside the path relative to it; a mod_path file has no
+  `root` field, so every existing document is unchanged. A plain list of
+  paths (a deploy plan's `link`, `remove` and `purge`, a purge plan's
+  `remove`, an uninstall plan's `files`, the `removed` lists) spells a
+  game-folder file `<game root>/...`.
+  The database moves to schema version 26 (`deployed_files` records each
+  file's root), so an older lmm refuses to open it, as for every schema
+  change. A mod deployed into `Data/` before its game used the `bethesda`
+  adapter has those files moved to the game folder by the next deploy (no
+  reinstall needed), and an uninstall or purge before then finds them
+  where they are; the warning `lmm game edit --adapter` and the web UI give
+  when switching adapters now says so.
+
+- **A profile override can change a mod's own file (#630).** A profile
+  (or a collection) that overrides a file a deployed mod ships, such as a
+  mod's `.ini`, now works under every link method: the deploy replaces
+  that one file with a regular copy holding the override. The mod's link
+  into lmm's shared cache is broken, never written through, so the cached
+  mod every profile uses stays untouched; under `copy` the deployed copy
+  holds the override. Every deploy-side flow treats the copy as the
+  profile's choice: `lmm deploy` leaves it without warnings, `lmm install`,
+  `lmm update`, a rollback and `lmm mod enable` place the copy rather than
+  the link, and `lmm uninstall`, `lmm purge` and `lmm mod disable` remove
+  it as they would the link. `lmm verify` reports it as the new status
+  `deployed_overridden` ("mod file, overridden by the profile"; neither an
+  issue nor a warning, and `--fix` leaves it), and the web UI's Health card
+  shows the same row with an **Overridden** badge, without marking the mod
+  unhealthy. Taking the override out of the profile and deploying again,
+  or switching to (or applying) a profile without it, puts the plain link
+  back; a switch or apply to a profile with it places the copy, even when
+  the switch has no mods to change. A copy left behind after the override
+  is taken out of the profile by hand is reported by `lmm verify` as
+  `override_stale` (a warning), which `--fix` (or the web UI's Repair)
+  resolves by putting the mod's own file back. When the file at the mod's
+  path is your own - you edited the overridden copy, or replaced the mod's
+  file before adding the override - the deploy sets it aside first, says
+  so, and removing the mod or `lmm purge` puts it back; a file another
+  game sharing the mod folder records is left alone, with a warning. An
+  overridden copy that cannot be written (its folder leads outside the mod
+  folder through a link) is deployed as the plain link, with a warning,
+  rather than failing the mod. #621's interim skip and its warning
+  ("this file belongs to a deployed mod; lmm cannot override a mod's own
+  files yet") are gone.
+
+- **Profile switch and apply converge every override, and preview it
+  (#631).** `lmm profile switch` and `lmm profile apply` (and the web UI's
+  Switch and Apply profile) now write the profile's overrides on files no
+  mod ships, such as a stock game INI, as `lmm deploy` does - the game's
+  own file is kept in lmm's originals store first. An override the new
+  profile doesn't set goes back: the game's original returns, or a file
+  the override created is removed. `lmm deploy` (and the web UI's Deploy)
+  now does the same for an override taken out of the profile, where it
+  used to leave the override in place. A file you changed after lmm wrote
+  the override is left as it is, with a warning, and its original stays
+  kept; the plans list it as `keep` (no change). An override written over
+  such a file, where the game's original is kept already, first keeps
+  your file in lmm's data folder
+  (`snapshots/<game>/_originals/set-aside/`) and names where (`replace_changed`
+  in the plans); see Fixed for `lmm deploy`. An override edited between a
+  switch or apply plan and its confirm makes the plan stale, and taking
+  away a file an override created also removes the folders it created,
+  when they are empty. The switch and apply plans list every file the overrides change,
+  mod files (#630) included, and the deploy plan lists the game files its
+  overrides change: under "Will change N file(s) for the profile's
+  overrides" in the terminal (write, rewrite or take the override away),
+  as the new `overrides` list in the `--dry-run --json` plan (`path`,
+  `root`, `action`: `place`, `update`, `replace_changed`, `restore` or `keep`, and the mod for a
+  mod's own file), and in the confirm dialog's **Profile overrides**
+  section. A switch or apply whose only changes are overrides is no longer
+  `no_changes: true`: **`lmm profile switch` to a profile that differs
+  only in its overrides now asks "Proceed?"** (pass `--yes` to skip it),
+  where it used to switch without asking, and `lmm profile apply` no
+  longer says "System already matches" when an override is out of date.
+  Under the `copy` link method, an override deleted from the profile by
+  hand is now taken away by the next apply too (#630's gap): lmm remembers
+  where it wrote overridden copies, so it finds them without hashing every
+  deployed file. And a switch to a profile that shares the mod now puts
+  the mod's own file back in place of the other profile's override copy.
+  The originals store's manifest gains three lists for this
+  (`override_writes`, `override_copies`, `override_copies_game_root`) and a
+  `set_aside` list; an older lmm ignores them.
+
+- **A manual-download mod is updated automatically again once its author
+  allows it (#627).** When CurseForge reports `allowModDistribution: true`
+  for a mod lmm had marked manual-only (#543), the next update check clears
+  the mark: from `lmm update`, or any check `lmm serve` makes. It costs no
+  extra request, since the check already fetches every installed mod, and
+  a mod with no pending update is cleared all the same. The mod takes part
+  in **Update all**, `lmm update --all` and automatic updates again. The
+  check says so once: `lmm update` (bulk or `lmm update <id>`) prints that
+  automatic downloads are available again for the mod, the web UI's
+  Updates card shows the same line until the next explicit **Check for
+  updates**, and a `manual_only_cleared` list is added to the update
+  check's `--json` document (and `GET /api/v1/updates`), to the batch
+  result `lmm update --all --json` emits, and to the single-mod update
+  plan. Only an
+  explicit "allowed" clears the mark; a source that says nothing leaves it,
+  and a later refusal records it again. `lmm mod show`, an update or
+  install from a hand-downloaded file, an archive import, an adoption and a
+  re-link clear it the same way when the source's metadata they read says
+  so. Any source that reports the classification gets the same treatment.
+
+- **lmm collections: a shareable, versioned profile export (#621).**
+  `lmm profile export` now writes version 1 of lmm's collection format
+  (spec: `docs/collection-format.md`): still YAML on stdout, so
+  `lmm profile export coop > coop.yaml` works as before, and with
+  `-o <file>` a compressed `.lmmc` container (`--plain` writes the YAML to
+  the file). The document adds a stable collection id (minted on a
+  profile's first export and recorded in the profile's new `collection:`
+  block), the author's metadata (`--title`, `--author`, `--description`,
+  `--instructions`, `--collection-version`; saved in that block too, so the
+  next export reuses them, and the version is never raised for you), the
+  game's portable identity
+  (Steam app id, per-source ids) beside the author's `game_id`, mod display
+  names, external items to get by hand, the curator's `origin` (kept
+  through re-export, with a note that republishing is your call) and the
+  `requires:` features it needs. `lmm profile import <file>` reads a
+  `.lmmc`, a version-1 document or an older export: a collection is matched
+  to your game by Steam app id, then source ids (`--game` when that is
+  ambiguous), may be named with `--as`, lists its hooks, overrides, external
+  items and missing sources before anything is written, imports its hooks
+  only with `--with-hooks`, and is refused with nothing written when it
+  needs a feature this lmm lacks (`CollectionUnsupportedError`). An older
+  export imports exactly as before. In the web UI, **Export** downloads a
+  `.lmmc`, and **Import** takes the same files, at the same sizes, as the
+  terminal (it uploads the file), with a profile-name field for `--as` and
+  a box each for `--with-hooks` and `--allow-any-overrides`.
+  `lmm profile duplicate` makes the copy a new collection: no id (its first
+  export mints one) and version reset, keeping the title, author,
+  description, instructions and the curator's credit.
+
+- **A `bethesda` game adapter for Skyrim SE/AE, Skyrim VR, Fallout 4,
+  Fallout 4 VR, Starfield and Skyrim (#606).** `lmm game detect` now sets
+  `adapter: bethesda` for those games from Steam, and finds Skyrim VR and
+  Fallout 4 VR, which it did not know before. The adapter lays out archives
+  packed relative to the game folder (a `Data/` folder, or SKSE's own
+  archive) into `Data/`, and carries each game's plugin-order rules (where
+  `Plugins.txt` lives, implicit plugins, master/light/medium header flags,
+  the 255/4096/256 active limits) for the plugin list to come (#616). A
+  game already in games.yaml is never switched: `lmm verify` prints an
+  `adapter_suggested` note and the web UI's game page offers a **Use the
+  bethesda adapter** button (`GameStatus` gains `suggested_adapter`, omitted
+  when empty). Core gains a standard-library reader for plugin headers
+  (`.esm`/`.esp`/`.esl` flags and masters). Script extender and ENB files
+  are recognised as game-folder content, but still deploy into `Data/`
+  until #629. The adapter answers #605's "uses a prefix" question for
+  every game it recognises, so an unresolved prefix is reported for them.
+  Switching an existing game to it warns, everywhere the switch is offered
+  or made (`lmm game edit --adapter` on stderr, the verify note, and a
+  confirmation on the game page), that mods already installed keep the
+  layout they were installed with until they are uninstalled and installed
+  again (`GameStatus` gains `suggested_adapter_warning`, omitted when empty).
+- **games.yaml `catalog:` says which known game an entry is (#606).** For
+  an install lmm cannot recognise by its Steam app id or a standard game
+  id, such as a GOG or Epic copy under an id of your own,
+  `catalog: skyrim-se` names its entry in lmm's game catalog (the games
+  `lmm game detect` knows). lmm then treats it as that game: the `bethesda` adapter
+  identifies it, and lmm suggests the catalog's adapter for it. Set it with
+  `lmm game edit --catalog <id>` (`""` clears it) or the new **Game catalog
+  entry** choice in the web UI's game editor; an unknown id is refused with
+  the list of known ones, and one written by hand is a `catalog_unknown`
+  note in `lmm verify`, never a load error. `lmm game show` prints it, the
+  game's `--json` documents gain `catalog` (omitted when empty), and
+  `GET /api/v1/games/known` lists the catalog.
+- **A landing page for the project site (#625).**
+  <https://donovanmods.github.io/linux-mod-manager/> now opens on a page that
+  says what lmm is and who it is for, with screenshots of the web UI and the
+  install options, and the user guide moves to
+  <https://donovanmods.github.io/linux-mod-manager/guide/>. Every old guide
+  address, such as `/linux-mod-manager/updates.html`, redirects to the same
+  page under `/guide/`, keeping any `#section`. The page is plain HTML and
+  CSS in `docs/site/`, with the web UI's colours and fonts and nothing
+  loaded from another site. The Pages workflow now also builds the site on
+  `develop`, without deploying it, so a change that breaks it shows up
+  before a release.
+
+- **A FOMOD installer engine, not yet wired into installs (#604).** The new
+  `internal/fomod` package reads `fomod/ModuleConfig.xml` in any encoding
+  real installers use and works out which files a set of installer choices
+  installs, following Vortex's rules so a NexusMods collection's recorded
+  choices reproduce the curator's install. It refuses C# scripted
+  installers and OMODs rather than running them. Installs start using it
+  in a later release (#354).
+- **A Wine/Proton prefix for each game (#605).** `games.yaml` takes
+  `prefix:` (the folder holding the game's `drive_c`) and `prefix_user:`
+  (the Windows user folder inside it), both overrides: without them lmm
+  finds a Steam game's own Proton prefix, `steamapps/compatdata/<appid>/pfx`,
+  in any of your Steam libraries (the most recently used one if several
+  have it), every time it needs it, and picks `steamuser`, or the only
+  user folder besides `Public`, refusing one that links outside the
+  prefix. `lmm game detect --json` shows the prefix it finds, without
+  writing it to `games.yaml`; `lmm game edit --prefix` / `--prefix-user`
+  set or clear them (`""`), as do two new
+  fields in the web game editor; `lmm game show` prints the prefix lmm
+  uses and where it came from, and its `--json` (and
+  `GET /api/v1/games/<id>`) gains `prefix_status`. Nothing writes into the
+  prefix yet: plugin order (#355) will, and for a game whose adapter needs
+  it, `lmm verify` reports a prefix it cannot find as a
+  `prefix_unresolved` warning.
+- **An all-or-nothing import mode in core (#602).**
+  `ProfileImportOptions.AllOrNothing` makes every acquire failure, not only
+  an answerable one, refuse the whole import with nothing written. No
+  frontend uses it yet; collection import will.
+- **FOMOD installers install, for every game (#614).** A mod whose archive
+  is a FOMOD installer (`fomod/ModuleConfig.xml`) is installed as the
+  installer's choices say, rather than as the raw archive: only the chosen
+  files, at the places the installer puts them, never the installer's own
+  `fomod/` folder. This runs in `lmm install`, `lmm profile import`,
+  `lmm import <archive>`, `lmm update` (and `--from-file`), profile switch
+  and apply, and `verify --fix`. Scripted installers (`fomod/script.cs`)
+  and OMODs are refused, never run.
+  - What was chosen is recorded on the profile as a `fomod:` block beside
+    `disabled:` and `category:`, with the hash of the installer it answers.
+    Reinstalls, export and import, duplicate, `lmm mod copy`, re-links,
+    switch and apply all reuse it, so they install the same files. Editing
+    it, or importing a document with other choices, makes the next
+    `lmm profile apply` reinstall the mod with them. A mod whose new archive
+    is not an installer has its choices cleared, and a rollback restores the
+    previous version's. An older lmm drops the block when it rewrites the
+    profile.
+  - A collection (#621) carries the choices in its `mods` entries and, when
+    any mod records some, declares `requires: fomod`; `fomod` joins the
+    features an import supports. An imported collection's choices are
+    matched against the installer exactly as written, so a step, group,
+    option or file name holding a control, escape or bidi/format character
+    refuses the document rather than being cleaned, as do a malformed
+    `config_sha256` or file state and more than 10,000 recorded entries or
+    file states.
+  - The installer's `fileDependency` conditions are answered from the
+    profile being installed into: a file is present when a mod of that
+    profile, or the game itself, provides it. The outcomes are recorded with
+    the choices (`file_states:`), since they shape which files install.
+  - An install with no recorded choices stops before anything is written,
+    keeps the download, and reports the installer's questions: the error's
+    `--json` details are the question document, and a multi-mod install or
+    an import carries it as `fomod_choices_required` beside the existing
+    `loader_required`, with the refusal code `fomod_choices_required`.
+    Recorded choices that no longer fit the installer are asked about the
+    same way, showing what no longer fits. (The prompts that answer them
+    ship with this change, #615.)
+  - Updates keep the choices. The update batch and automatic updates never
+    ask: a mod whose new installer no longer accepts them is skipped with
+    "installer choices need re-answering", and one that has just become an
+    installer with "installer choices needed" (`fomod_reanswer: true` in
+    `--json` for both); automatic updates list it with their failures.
+  - A FOMOD mod installed before this release keeps its installed files and
+    keeps working as before; `lmm mod show --json` marks it
+    `fomod_not_run`, and reconfiguring it runs its installer (#615).
+  - An archive member whose name is not a safe path is never installed and
+    is reported as a warning. An installer that would copy more than four
+    times its archive's size (plus 64 MiB) is refused.
+  - Each set of choices gets its own cache entry beside the version
+    (`<version>@<variant>`); the version shown everywhere is still the
+    source's. The database gains `installed_mods.variant`,
+    `previous_variant` and `previous_fomod` (schema versions 24 and 25), so
+    rollback restores the right files and choices. After the upgrade, an older lmm refuses this database, as with
+    every schema change.
+  - Each cache entry records which version and variant it belongs to (a
+    reserved `.lmm-key` file), so a source version that happens to spell
+    another entry's folder, such as `1.0@abcdef123456`, can never read,
+    replace or delete that entry; lmm refuses with an error naming both.
+- **Answering FOMOD installers, in the terminal and the web UI (#615).**
+  - At a terminal, `lmm install`, `lmm profile import`, `lmm import
+<archive>`, `lmm install --from-file`, `lmm update` and
+    `lmm update --from-file` walk the installer one step at a time, with
+    each option's description (and the path of its image), keep the group
+    rules (exactly one, at most one, at least one, all, any), and run the
+    same command again with the answers. A step whose answer changes what
+    comes next is checked against the installer first; nothing is
+    downloaded twice.
+  - Without a terminal, or under `--json`, `--fomod-defaults` takes the
+    installer's own preselection (the question's new `defaults`, also on a
+    reconfigure or when the recorded choices no longer fit) and `--fomod-choices <file.json>` takes the
+    answers from a file (the profile's `fomod:` shape, or a collection's
+    `choices` list; keyed by `source:id` when several mods ask). With
+    neither, the command exits non-zero with the question: the `--json`
+    error envelope's `details`, or a summary on stderr. A multi-mod install
+    or a profile import whose result carries the question also exits
+    non-zero now.
+  - `lmm mod fomod <mod-id>` re-runs an installed mod's installer with its
+    recorded choices preselected and installs and deploys the new selection
+    in place of the old one, at the same version, keeping the mod's
+    rollback history. When a changed answer brings up later steps again,
+    they start from what was recorded, not from the installer's defaults.
+    `lmm mod show` says whether a mod's installer was answered or never
+    run. It also runs the
+    installer of a FOMOD mod installed before lmm ran installers (which
+    went in as the raw archive), replacing that install.
+  - The web UI asks in a wizard, one step per page, with option
+    descriptions and images, and re-posts the job with the answers; "Use
+    the installer's defaults" answers a mod in one click, as
+    `--fomod-defaults` does; the
+    full mod page offers "Reconfigure installer…", and the activity tray
+    "Answer installer…" on a failed job. Option images are served read-only
+    from what the question kept (`GET /api/v1/fomod/images`): only images
+    the archive contains, at most 8 MiB each, PNG, JPEG, GIF, WebP or BMP.
+  - A collection import's plan, in the terminal and the web UI, names what
+    the collection requires (`fomod` among it) and each mod's recorded
+    installer choices (`installer_choices` on its items in `--json`), which
+    are replayed as written; a collection whose recorded choices no longer
+    fit asks, in the terminal and in the web UI's wizard.
+  - The install, profile import, archive import, update from file and
+    update batch jobs accept `fomod` answers; the new `mod_fomod` plan kind
+    is the reconfigure. `lmm mod show --json` (and the mod page's document)
+    carries the recorded choices as `installed.fomod`.
+  - An update batch's `fomod_reanswer` skip now carries its question as
+    `fomod_choices_required`, and the batch accepts answers, so the web UI
+    asks when you update one mod, and `lmm update`'s batch answers it with
+    the FOMOD flags (or at a terminal) and runs again over those mods. The
+    update batch's terminal summary lists
+    these mods with the `lmm update` command that asks, instead of under
+    Steam Workshop items, and an automatic update held back for it is
+    marked `fomod_reanswer` and says so on the Updates card.
+
+### Changed
+
+- **A mod's file list is reused across deploys, switches, applies and
+  installs while the mod is unchanged (#676).** Every flow that needed a
+  mod's files used to ask the source again, so a switch or apply of a
+  353-mod collection could send hundreds of NexusMods requests for mods
+  whose versions had not moved. lmm now keeps the last file list a source
+  gave for each mod. It answers from it while the source's change signal
+  (NexusMods' `updated.json`, #672) vouches the mod unchanged since, and
+  otherwise fetches and replaces it. One change-signal answer per game
+  serves a whole flow.
+  - A stale list never picks the wrong file:
+    - An install you ask for (`lmm install`, the web UI's Install) always
+      asks the source, so "the latest file" is the latest. Its dependencies
+      get their current files the same way (#676).
+    - A flow that knows which file IDs it needs (a deploy's or switch's
+      recorded files, a collection's pins, an install's `--file`) fetches
+      the list again when one is missing.
+    - A version that a stored list lacks is looked for once in the
+      source's own list. That covers a version pin, and a switch, apply or
+      deploy entry with a version and no file IDs.
+    - An update fetches its new version's files fresh, and so do the
+      archive-matching flows.
+    - A download that finds its file gone fetches the list again and
+      retries once in the same flow if the source still offers the file.
+    - A mod its source no longer has drops the stored list. A throttle, an
+      account refusal or a network error keeps it.
+  - `lmm verify --refresh` and the web UI's Re-verify ask every source
+    again.
+  - Sources without a change signal are asked every time, as before.
+  - The store is a database table (migration 30, `mod_file_lists`), kept
+    per source, game and mod. It is bounded: lists for mods no profile has
+    go after an hour, any list after 30 days, and the oldest past 5,000.
+
+- **An update check and a verify fetch a mod's file list only when the mod
+  has changed (#672).** Every check used to ask NexusMods for each mod's
+  details and its file list, two requests per mod, every time. lmm now
+  remembers what it found for each installed mod. When the source can say
+  which mods changed since then, the rest are answered from that record:
+  up to date, or the update it found last time.
+  - NexusMods says so with one `updated.json` listing per game, the
+    shortest of a day, a week or a month that reaches back to the
+    least recently checked mod, as Vortex does. A mod last checked more
+    than 28 days ago is checked in full, as Vortex does too: a mod's own
+    `updated_time` follows its file uploads but not every change, so it
+    cannot stand in.
+  - Verify's version check skips a mod whose recorded version it already
+    confirmed, unless the mod has changed. Its files are still checked
+    every time.
+  - Both frontends say how many: "340 mods unchanged since the last
+    check, not asked again". The CLI prints it after `lmm update` and
+    `lmm verify`. In the web UI it appears on the Updates card (or under
+    the cards) and in the Health card's coverage line. `--json` gains
+    `unchanged` and `version_unchanged` (additive).
+  - An explicit refresh asks about every mod: `lmm update --refresh`,
+    the new `lmm verify --refresh`, **Check for updates**, and
+    **Re-verify** (`GET /api/v1/health` gains `refresh=1`).
+  - The record lives in the database (migration 29, `mod_checks`), per
+    profile and per installed version and file set. It moves with a
+    renamed profile and goes away with the mod, or with a relink to
+    another mod. A missing or unusable record only costs the fetch. Sources without
+    a change signal are checked as before.
+
+- **A large collection import no longer slows down as it goes (#661).**
+  A profile import - a collection import or update included -
+  `lmm profile finish` and `lmm profile fill` (and their web UI jobs) used
+  to rewrite the whole profile file once per installed mod and re-read it
+  for every mod they deployed, so their bookkeeping grew with the square
+  of the collection's size. They now write the profile 25 mods at a time
+  (or every 2 seconds), and once more when the install ends - finished,
+  failed or cancelled - and read it once. A 600-mod import from a local
+  test source (no real downloads) took 6.5 s and now takes 0.5 s; the
+  profile file
+  each flow ends with is unchanged, and no installed mod ends a cancelled
+  run without its profile entry.
+
+- **`lmm profile apply`, `lmm profile switch` and `lmm profile sync` write
+  the profile in batches too (#663).** The three (and their web UI jobs)
+  rewrote the whole profile file once per mod, the same slowdown #661
+  removed from imports. They now write it 25 mods at a time (or every
+  2 seconds), and once more when the loop ends. On a local test source (no
+  real downloads), applying a 600-mod profile drops from 7.3 s and 600
+  profile writes to 0.75 s and 24, a switch into one from 8.3 s to 0.8 s,
+  and a sync of 600 entries from 2.9 s to 0.1 s; the profile file each one
+  ends with is unchanged. When a profile write fails, all three report it
+  once, naming the mods the profile does not record (an import used to
+  report a failed mid-batch write a second time).
+
+- **An install takes files from one version of a mod (#647).**
+  `lmm install` used to accept files of different versions together (through
+  the file picker or `--file a,b`), install them all, and record one
+  version, so the mod's files no longer matched its recorded version and a
+  later update or rollback worked from the wrong one. Now, when a mod's
+  files span more than one version, the picker asks for the version first
+  and then lists only that version's files, as the web UI's picker already
+  did; `--version` skips the version step, and `--yes` installs the same
+  default file as before. A `--file` list naming files of different
+  versions is refused with "these files belong to versions X and Y; pick
+  one version", nothing downloaded, and the `--json` error's details carry
+  the code `mixed_version_files` and each version's files. The web UI's
+  API refuses the same selection the same way. A file the source gives no
+  version goes with any version. **Behaviour change:** a mixed-version
+  `--file` list that used to install now fails.
+- **Only copies of one main file must share a version (#662).** #647's
+  rule is narrowed to what actually breaks. An optional, update or
+  miscellaneous file (by the source's own category) often carries its own
+  version, such as a 1.2 patch for a 4.3 main file, and may now go with any
+  version's main file. And two main files conflict only when they are
+  copies of one file: an author may version a mod's parts separately, such
+  as "Core 1.2" beside "Textures 1.0" or "Textures 2K" beside "Textures
+  4K", and those install together. Two files are copies only when their
+  names are the same once each name's own whole version (and a download's
+  upload timestamp) is taken out: `SkyUI_5_2_SE.7z` at 5.2 and
+  `SkyUI_5_1_SE.7z` at 5.1 are copies, as are two NexusMods downloads of
+  one file at different versions; `Core` and `Textures`, `2K` and `4K`,
+  `Part1` and `Part2`, or `Disc_1` at 1.0 and `Disc_2` at 2.0 are not. A file the source gives no
+  category, or one in an archived category (where a source keeps an old
+  file of any role), counts as a main file, so a source that does not
+  classify its files keeps #647's rule for copies. `lmm install` asks for
+  a version only when copies of one main file span more than one, and then
+  lists the chosen version's files followed by every other file that is
+  not a copy of one of them, each labelled with its version; the web UI's
+  picker does the same (its plan carries the new `file_copies` member). A
+  `--file` list of a main file and another version's optional patch, or of
+  two separate components at their own versions, which #647 refused, now
+  installs; two copies of one main file at different versions are still
+  refused. A mod's recorded version is now named by its main file
+  whichever file the source lists first.
+
+  A profile entry whose stored main files hold copies of one file at more
+  than one version (recorded before #647, or edited by hand) is no longer
+  replayed as it is or partly dropped without a word. `lmm profile apply`,
+  `lmm profile switch` and `lmm profile import` (and their web UI jobs)
+  heal it: of each file, the copy at the entry's recorded version stays
+  (the newest copy when none is at it) and the other copies are dropped;
+  separate components and every optional, update and miscellaneous file
+  stay. Each plan says so before you confirm ("1 mod(s) have stored main
+  files of more than one version: ~ Mod: keeps version 2.0, drops
+  main-1.0.zip (1.0)"), names a separate component it keeps at another
+  version, and says how to use a dropped copy instead (reinstall the mod at
+  its version); its `--json` carries the new `heals` member. The run
+  records the files it kept on the profile, so the next apply has nothing
+  to do. Switch and import plans ask the source about at most 25 mods for
+  this and say how many they left for the run (`heals_unchecked` on an
+  import plan). A deploy that has to download a mod again, and an update -
+  an automatic one included - heal the same way and warn, since neither has
+  a file-level plan; neither ever drops a separate component, and a deploy
+  whose heal would move the mod to another version skips it, saying so. A
+  stored entry keeps its recorded version while any of its files carries
+  it, so a mod recorded before this change rebuilds as it was.
+
+  A collection's own entry is never healed: it installs the curator's exact
+  files, and the plan notes copies at several versions (`curator_mixed` on
+  an apply plan; a switch warns as it installs it, and a NexusMods
+  collection's import notes it). One change for a collection entry pinned
+  at a version none of its files carries: it now installs exactly those
+  files and records their version, where it used to look for other files
+  at the pinned version.
+
+- **A failed collection item gets advice that fits it (#660).** "Reinstall
+  the mod or run 'lmm update' to adopt the current version" is an
+  installed mod's remedy; a collection item whose pinned file is gone was
+  never installed, so its text is the fact alone and its to-do carries the
+  action. An installed mod keeps the old sentence.
+- **A collection import with failed items is no longer refused (#660).** It
+  used to write nothing when one mod failed (C2's all-or-nothing rule);
+  the owner ruled that out. The CLI exits non-zero while anything is
+  left to finish (a gone pin nothing stands in for included), and
+  `--json` gains `todos` and `total`; a free account's import, whose mods
+  are pending downloads, still exits zero. A gone pin no longer refuses an
+  import or update, so `CollectionGonePinsError` (#657, never released) is
+  removed. `profile export --json` no longer carries a mod's
+  `substituted_for` (nor its new `todo`): both are this machine's records,
+  which the YAML export already left out. A snapshot keeps both, and a
+  restore puts them back. A NexusMods account that stops being served downloads
+  mid-import now leaves each mod a manual download rather than refusing.
+
+- **Every field and form in the web UI is drawn one way (#653).** The
+  control system that made every button one height and look (#518) now
+  covers every other control and every form: text fields, selects and
+  text areas share the button height, so a field and its button line up;
+  checkboxes and radios are one size in the accent colour, and Setup's
+  automatic-update setting is drawn as an on/off switch; every file picker
+  is a real button you can reach with Tab (Setup's **Choose archive…** and
+  the fill drop zone's **Choose files…** were labels dressed as buttons);
+  a refused field is outlined in red beside its reason. Every dialog,
+  Setup panel and the mod slide-over lays out its fields the same way:
+  heading, fields, buttons, hint. Visible changes: a checkbox sits beside
+  its text everywhere (several collection-import and collection-update
+  options stacked the box above the text); the add-game form's catalog
+  search field and **Search** button share a row; a plan's Advanced choice
+  (deploy's link method) puts its label over its select; Setup's fields
+  keep a reading width. The audit, by surface: Setup (games and the add
+  form, the game editor, authentication, custom-source editor, archive
+  import, adopt, search indexes, updates); the profiles window (create,
+  rename, duplicate, export with files, fill from downloads, the four
+  import sources) and **Import collection…**; the confirm windows' option
+  controls (install's version and files, re-link, copy, purge's
+  type-the-name, update-from-file's version prompt, every Advanced
+  option); the FOMOD wizard and installer picker; the plugins tab's rule
+  and group forms; the library toolbar and search page filters; the mod
+  slide-over's settings and category. [docs/control-system.md](docs/control-system.md)
+  says which class to use for what, and ratchet tests fail on a control or
+  form styled by hand, plus a browser test that opens all 40 dialogs and
+  forms in both themes (and again at a phone width). Whether a game maps the Steam Workshop, NexusMods or CurseForge
+  is now decided by one rule everywhere in the web UI (a non-empty
+  identifier, as core decides it), where the import window treated an
+  empty mapping as mapped.
+
+- **Removing the mod that wins a shared file hands it to the next mod in
+  load order (#633).** When two enabled mods ship the same file and the one
+  later in the load order goes - `lmm uninstall`, `lmm mod disable`, an
+  `lmm update` (or rollback, or update from a file) to a version without
+  the file, `lmm mod copy --replace` with a version without it, or a
+  `lmm profile switch` / `lmm profile apply` that turns it off - the next
+  enabled mod in load order that ships the file now has its copy deployed
+  there in the same command, instead of the game's original coming back
+  (or the path staying empty) until the next `lmm deploy`. The original
+  lmm set aside stays set aside, and goes back only when no enabled mod is
+  left to ship the file. This works under both deploy roots (the mod
+  folder and the game folder) and all three link methods; a file the
+  profile overrides stays overridden, and a file that is yours is still
+  left alone. Each command says which mod's file now holds the path, as a
+  warning naming the path's final owner once, however many of its steps
+  passed it on; the web UI's readout for an uninstall, a disable, an
+  install, an update, a rollback, a copy, an installer reconfigure, a
+  profile import, an apply or a switch now shows a job's warnings where the
+  job finished (only a switch's did before), an update batch's toast
+  carries its items' warnings, and `lmm conflicts` and the web UI's
+  conflicts view name the new owner.
+- **The `--fomod-choices` error for several questions names the per-file key
+  (#634).** An unkeyed choices file that meets more than one installer now
+  says "answers one installer, but N ask; key its answers by mod
+  (source:id), or by file (source:id#file-id) for a mod with several
+  installers". The exit status is unchanged.
+- **Profile overrides are written more carefully (#630).** Each override
+  now replaces its file atomically (a temporary file renamed into place),
+  and its directory is opened one step at a time from the game folder
+  without following a link, so a directory swapped for a link while the
+  deploy runs can no longer carry the write elsewhere. A directory, pipe
+  or device at an override's path is refused before anything opens it (a
+  pipe used to be able to hang the deploy). The warning for a link or a
+  hard link the override will not write through now says it is one lmm
+  did not deploy, rather than blaming a mod. In the web UI a profile
+  document (`.lmmc`, `.yaml`, `.yml`, `.json`) over 64 MiB is refused when
+  it is uploaded (413) rather than when the import is planned, and a plan
+  no longer reads, and removes, an upload another running import is
+  using.
+
+- **`lmm profile export` writes the collection document (#621).** Its
+  stdout output gains the version-1 keys (`lmm_collection`, `id`,
+  `version`, `game`, …), writes only the hooks a profile sets (no `null`
+  entries), and no longer includes the profile's `link_method` (or its
+  default flag, which no export ever carried): both are machine
+  preferences, so a backup restored by export and import no longer brings
+  back an explicit link method. An older lmm still imports the new
+  document by its `name` and `game_id`. `--json` is unchanged.
+- **The first export of a profile writes to it (#621).** It records the
+  collection id (and any metadata flags) in the profile, which takes lmm's
+  operation lock: while another operation runs (a `lmm serve` job, say)
+  that export fails and asks you to retry, after a shell `>` has already
+  emptied its target file. Later exports with nothing new to record do not
+  write. In the web UI, Export records the identity with a POST before the
+  download, whose GET never writes.
+- **`lmm profile import` now holds back hooks and some overrides from
+  every file, older exports included (#621).** This is a deliberate
+  incompatibility (owner ruling). Re-importing your own older export now
+  needs **`--with-hooks`** to keep its hooks, and
+  **`--allow-any-overrides`** to keep any of your own overrides that are not
+  a text config file - a `.lua`, `.sii` or `.dat` file, a file with no
+  extension, or a loader configuration (`doorstop_config.ini`,
+  `enblocal.ini`). Without those flags the import still succeeds, and
+  what it held back is skipped, so read its last lines. Every hook and
+  every override a file carries is listed before anything is written. An
+  override is imported by default when it is a text config file (`.ini`,
+  `.cfg`, `.conf`, `.txt`, `.json`, `.xml`, `.toml`, `.yaml`, `.yml`,
+  `.properties`, `.config`, `.ltx`, `.lsx`, `.cvars`, `.ron`) and not a
+  loader configuration, which can make the game load a DLL. The result
+  says what was held back and names the flag (`--json`: `hooks_withheld`,
+  `overrides_skipped`); the web UI's import has a box for each. A file
+  whose hook or override path holds control or formatting characters, or
+  whose override path is absolute or leaves the game folder - all
+  accepted before - is now refused, with nothing written. A profile you
+  already have, and overrides you set yourself, are unaffected.
+- **A profile override is never written through a link (#621).** Writing
+  an override used to follow links in the game folder: a linked directory
+  could take the file outside the game folder, and a mod file deployed as
+  a symlink (the default) or a hardlink had the override written into
+  lmm's shared mod cache. Now a directory link must stay inside the game
+  folder, and a file link that stays inside it is replaced by a regular
+  file. An override of a deployed mod's own file (a symlink out of the
+  game folder, or a file with more than one hard link) was skipped with a
+  warning until #630, which replaces the mod's file with an overridden
+  copy instead (see Added). Each override stands on its own: one that is
+  refused is named in a warning, and the rest are still written.
+- **A version-0 profile document's `collection:` and `external:` keys are
+  ignored on import (#621).** No version-0 export carried them; only a
+  checked version-1 collection sets them.
+- **Installing several mods, and importing a profile, now download
+  everything before writing anything (#602).** A profile import, an install
+  with dependencies and a multi-mod install acquire every mod first
+  (download, verify, extract), then write them. Most of the time this only
+  changes the order of the progress lines: the download lines for every mod
+  come first, then the **Installed** lines, and an import's
+  `✓ Imported profile` line now follows the downloads. An install's
+  `install.before_all` hook runs after the downloads, and
+  `install.before_each` runs right before each mod is written; their
+  environment is unchanged, and a failing `before_each` still skips just
+  that mod in a multi-mod install.
+- **A mod that needs a mod loader now stops the whole import or install
+  before anything is written (#602).** Previously, when one mod in a profile
+  import needed BepInEx and the game did not declare it, the profile and
+  the other mods were saved and only that mod failed, and running the import
+  again failed with a stale-plan error. Now nothing is written: not the
+  profile, not the other mods. lmm names every mod that needs the loader
+  (one requirement, one set of setup steps), marks the rest as held back,
+  and keeps the archives it downloaded, so running the same command again
+  after `lmm game edit --loader` does not download them again (a Steam
+  Workshop item fetched through steamcmd is not kept, and is fetched again;
+  a kept archive is only reused for the same version of the mod). A failing
+  `install.before_all` hook keeps the downloads the same way. The exit code and
+  `--json` documents are unchanged in shape: an import still fails with its
+  incomplete-import document and a multi-mod install still exits 0 with its
+  install result, each with new `refused` and `loader_required` keys, and
+  every listed mod carries a `refusal` code (`loader_required` or
+  `held_back`). The loader refusal document gains a `mods` list when it
+  covers more than one mod. The web UI shows the loader setup steps for
+  these too.
+
+- **The mod cache is addressed by one key (#603).** Internal groundwork
+  for FOMOD installer variants: every cache lookup now takes a single key
+  (game, source, mod, version, and a variant that is always empty for now)
+  instead of four loose strings. Nothing changes on disk: every cache entry
+  keeps exactly the path it has, and a future variant will live beside its
+  version as `<version>@<variant>`.
+
+### Fixed
+
+- **An adopt no longer leaves a profile entry without its installed mod
+  (#687).** Adopting a mod the scan matched on a site saved its record
+  under the site's own game id (CurseForge's number for World of
+  Warcraft), while its profile entry went to lmm's game. The profile then
+  listed the mod, and lmm had no record of it: the Profile card showed "2
+  mods in this profile are not installed: 1815567 and 26886", and
+  TradeSkillMaster looked as if it had not been adopted. The record now
+  always goes under lmm's game, beside its entry. Verify now reports
+  entries an earlier adopt left this way, and `lmm game prune` removes the
+  records it saved under the site's id (see Added).
+- **A shared first or last word is no longer an adopt match (#687).** The
+  scan's name matcher adopted `LoreForever` as CurseForge's
+  `ExploreForever`: they share the long word "Forever", and the rest
+  ("Lore" against "Explore") is only three letters apart. The words the
+  two names don't share must now be a spelling difference themselves:
+  `Immersive Armor` still matches `Immersive Armours`, `Grass FPS Boost`
+  matches `Grass FPS Booster`, and `Run For Your Life` matches
+  `Run For Your Lives`.
+
+- **A lone Mission Control card keeps the full width beside a quiet line
+  (#682).** After you skipped one of two updates, the Updates card holding
+  the other shrank to about a quarter of the width, cut the mod's name to
+  "A…" and wrapped its buttons onto three lines. Any of the quiet lines
+  under the cards did this: skipped updates, known conflicts, the
+  unchanged line and the collection note. They now sit under the cards
+  instead of inside the cards' grid, so a lone card spans the row again
+  and two to four cards share it as before.
+
+- **The web UI's server tests no longer flake on shutdown (#681,
+  test-only).** `TestAPIHealth_RefreshAsksEveryModsSourceAgain` failed
+  about one run in 25 under `-race` with "shutting down: context deadline
+  exceeded". Nothing lmm started was still running. The test sent two
+  GETs through Go's shared default HTTP client, which sometimes dialed a
+  spare connection and left it unused in its pool. A graceful shutdown
+  waits up to five seconds for a connection that has not sent its first
+  request, which is the whole of the test server's grace. Every test in
+  `internal/serve` now sends through a client of its own and closes its
+  idle connections before the server shuts down. A new ratchet,
+  `TestServeTestsUseAPrivateHTTPClient`, keeps the shared client out of
+  the package. The server itself is unaffected: it waits up to 10 seconds
+  by default, so a stray connection like this one is closed at the
+  five-second mark.
+
+- **A file many releases share a name with is identified by its content
+  (#680).** TradeSkillMaster names every release `TradeSkillMaster.zip`, so
+  installing it from a downloaded file asked for the version and then
+  warned that `TradeSkillMaster.zip` was "not the file lmm tried to download
+  (TradeSkillMaster.zip)". When several of the source's files share the
+  archive's name, install from a file and update from a file (`lmm install
+--from-file`, `lmm update --from-file`, and both in the web UI) now
+  compare the archive's exact size and checksums with what the source
+  declares for each of them. Exactly one match is that file: its version
+  and file ID are recorded and no version is asked. The expected file is
+  `advertised` as before; another release (an older one, or a Classic build
+  of the same name) is still a mismatch you confirm with "Install anyway" /
+  `--accept-mismatch`, and the warning names both by version. Identical
+  bytes listed under several file IDs count as the expected file when it
+  is one of them. Several matches, or nothing to compare, is a new
+  `ambiguous` match while the expected file is still among them (or
+  nothing is expected): the plan says lmm could not tell which file it is
+  (and that it may be the expected one), asks for the version, records no
+  file ID, says so once rather than in a second warning, and needs no
+  confirmation of a mismatch. When the content has ruled the expected
+  file out, the archive is one of the others: a mismatch again, worded as
+  such. Content that matches none of them is said to be a different
+  build. A checksum match is preferred; a size counts only when one file
+  alone has it. The archive is read only for checksums a listed file
+  declares, and a cancelled plan stops reading it. Source files carry two
+  more declared checksums, additive `md5` and `sha1` fields, which
+  CurseForge fills from its file hashes (NexusMods' file lists declare
+  sizes, not checksums). The plans gain additive `same_name`,
+  `matched_by`, `candidates` and `match_note` fields; the mismatch and
+  version-required errors' `--json` details gain `same_name` (and
+  `matched_by` and `candidates`, or `note`).
+
+- **A NexusMods file without a byte size no longer reports its size in KB
+  as bytes (#680).** NexusMods' file list gives `size_in_bytes`, and also
+  a legacy `size` that is in kilobytes (it always equals `size_kb`). When
+  `size_in_bytes` was missing, lmm took `size` as bytes, which is 1,024
+  times too small; the size is now unknown instead, so nothing compares a
+  download or an archive against a wrong number.
+
+- **A verify of a large profile is fast again, and says what it is doing
+  (#677).** Checking the files a profile deployed looked up each path's
+  records with a query the database could answer only by reading every
+  deployed-file row of the game, so the check grew with the square of the
+  profile's size: about 37 of the 45 seconds a verify took on a World of
+  Warcraft profile with 23,000 deployed files. A new index (schema
+  version 31, added automatically on first run) takes each lookup
+  straight to that path's rows, so its cost barely grows with the
+  profile; on a synthetic profile of 20,000 files that step went
+  from 35 seconds to under half a second. Deploys and purges use the
+  same lookup, so they speed up too. The steps after the version checks
+  now report progress as well: the Health card's loading line names
+  each step with its position ("Checking deployed files
+  (1,200/23,236)…") instead of holding the last version check
+  ("16/16"), the activity tray's row for a **Repair** (`verify --fix`)
+  job names the step too, and `lmm verify -v` prints a line as each
+  starts. A verify progress event, the web UI's `read_progress` frame and
+  its job progress frame (as `verify_<phase>`) gain an additive `phase`
+  field (`versions`, `files`, `deployed`, `blocked`,
+  `records`, `convergence`), and the later steps' events are throttled
+  to about one per percent.
+
+- **NexusMods rate limits are waited out, said, and read as rate limits
+  (#671).** A verify of a large collection hit Cloudflare's error 1015 on
+  `api.nexusmods.com`, and every throttled request became a "could not
+  check version" row carrying the raw JSON. NexusMods requests, REST and
+  GraphQL alike, are now retried on a 429 or a 5xx: the wait a
+  `Retry-After` header names is honoured, and so is the `retry_after` in
+  Cloudflare's JSON body, which sends no header; otherwise lmm backs off
+  exponentially with jitter. A request makes at most three attempts and
+  waits at most two minutes in all. A longer wait is not slept through:
+  lmm holds off NexusMods until then, and a short hold is waited out
+  instead of failing every remaining mod. When NexusMods' quota headers
+  (`X-RL-Hourly-Remaining`, `X-RL-Daily-Remaining`) say both budgets are
+  spent, lmm sends nothing more until the hourly reset, or until the key
+  changes: the quota is the key's, while a throttle's hold is the host's.
+  - The wait is said while it runs ("Rate limited by NexusMods; retrying
+    in 30s (attempt 2 of 3)."): on stderr in the terminal, on a job's
+    progress and in the tray in the web UI, and now on the Health card's
+    and the Updates card's loading line too, which are reads rather than
+    jobs (`read_progress` frames gain `notice`, additive).
+  - A throttle that outlasts the retries reads "NexusMods rate limit: try
+    again in 30s", and `lmm verify` prints "could not check version
+    (NexusMods rate limit: try again in 30s)", or "(lmm is not asking
+    NexusMods again until 14:05:00)" while lmm holds off, rather than
+    "source unreachable". The doubled "getting mod files: getting mod files:" is
+    gone.
+  - Verify no longer asks the source about a mod the profile's collection
+    locks, as the update check already doesn't (#667): the collection pins
+    its files, whose hashes verify still checks, and moves them itself.
+    `lmm verify` says how many it left to the collection, the Health card's
+    coverage line does too, and `--json` gains `collection_locked`
+    (additive).
+  - The retrying transport is now one shared piece
+    (`internal/source/httpclient`) under NexusMods, Thunderstore and Steam
+    Workshop. Steam Workshop honours a `Retry-After` as a floor rather than
+    halving it, holds off past 30 seconds rather than cutting the wait
+    short, and reports its waits like Thunderstore does.
+
+- **An import's switch keeps its progress step in a view opened late
+  (#669).** The web UI showed a collection import's switch to its profile
+  (#666) as its own step, with an indeterminate bar, only if a progress
+  view had been on screen when the switch began. A tray opened afterwards,
+  with the progress toast dismissed, or the page reconnecting mid-switch,
+  drew the switch's downloads as a determinate bar again, which could go
+  back from where the import left it (#664). The step is now told from
+  each progress frame alone.
+
+- **The web UI's Activity tray keeps one size while jobs run (#670).** The
+  tray grew to fit a running job's progress line, which changes with every
+  mod's name and download, so during a multi-mod job its width and
+  position jumped on every step, as the running toast did (#665). The tray
+  now has one width (26rem, or the screen less its margins on a phone,
+  allowing for a scrollbar). A running job's progress is two fixed lines:
+  what is happening and where ("Downloading · Better Lights · 12 of 40"),
+  then the download's bytes or the step's own message. The second line
+  stays reserved, and empty, when there is nothing to show. A line too
+  long for the tray ends in an ellipsis and shows its full text on hover,
+  and the counters use tabular figures. An expanded job's event list keeps
+  its own height limit and scrolls.
+
+- **The web UI's running-job toast keeps one size (#665).** During a
+  multi-mod install, such as a collection import, the progress toast in
+  the bottom right changed size with every step, because its text changes
+  with each mod's name and download. It flickered and was hard to read.
+  Toasts now have one width (24rem, or the screen less its margins on a
+  phone). A running toast's detail is two fixed lines: where the job is
+  ("12 of 40 · Better Lights"), then what it is doing ("downloading 42% of 118
+  MB"). The second line stays reserved, and empty, when there is no step
+  to show. A line too long for the card ends in an ellipsis and shows its
+  full text on hover. The counters use tabular figures.
+
+- **An update shows every step after its download (#664).** An update said
+  "Download done" for its mod and then nothing while it extracted the
+  archive, ran its hooks, replaced the deployed files and recorded the new
+  version, and its web bar sat where the download left it. The web UI's
+  update readout, its tray entry and the job's event list now name each
+  step for the mod - "Extracting · OpenMap", "Installing · OpenMap",
+  "Recording · OpenMap", "Updated · OpenMap", and "Running hook" for a
+  configured hook. An update's bar moves on at each step, within its mod's
+  share of the batch, instead of sitting at the download's percentage, and
+  never goes back: a mod with several files places each file's download
+  after the one before it, and a warning holds the bar where it is. The
+  batch's own lines read "Updating" and "Updated" rather than "Batch item",
+  and every flow's "Download done" now reads "Downloaded", since it follows
+  the extraction.
+  `lmm update` for one mod, and `lmm update --from-file`, print "Extracting
+  mod-2.0.zip..." and "Deploying to game directory..." under the header, as
+  `lmm install` does; `--verbose` adds the hooks and "Recording the
+  update...", and is where a batch (`lmm update --all`) prints them, beside
+  its download percentage. The extraction step is one new event phase for
+  every flow that extracts a download, so an install, a deploy's
+  re-download of a missing cache entry, a profile switch or apply, and an
+  import report it too, under each flow's own scope. New event phases
+  (additive): `archive_extracting`, `update_running_hook`,
+  `update_installing`, `update_recording`, `update_mod_updated`; an
+  update's download and extracting events also carry `file_index` and
+  `file_total`, as does the activity stream's progress frame.
+
+- **A cancelled `lmm profile apply` no longer leaves an installed mod's
+  profile entry behind (#663).** Cancelling an apply (Ctrl-C, or `lmm serve`
+  shutting down during its web UI job) just after a mod was installed could leave the profile
+  still naming the old version and files of that mod, so the next apply
+  reinstalled it. The entry is now written whatever the cancellation says,
+  as `lmm profile switch` already did.
+
+- **`lmm service` says which lmm binary the service runs (#649).**
+  `lmm service install` writes the path of the lmm that ran it into
+  `lmm-serve.service`, and that path can be one a later build no longer
+  goes to (a mise Go upgrade moves `make install` from `.../go/1.27.3/bin`
+  to `.../go/1.27.4/bin`). The service then kept running the old build
+  while `restart` and `status` said nothing. Now `lmm service status`
+  names the binary each unit runs and its version, and `status` and
+  `restart` warn when that is a different file from the lmm you are
+  running: "lmm-serve.service runs /…/1.27.3/bin/lmm (2.3.0-39); you are
+  running /…/1.27.4/bin/lmm (2.3.0-484)", with the fix. `restart` still
+  restarts the unit as it is; the new **`lmm service restart --switch`**
+  first points lmm's own units at the running binary, keeping their
+  address, `--config`, `--data`, environment, line endings and systemd's
+  `-`/`@`/`+`/`!` prefixes, then restarts, and fails rather than report
+  success when a drop-in still overrides `ExecStart`. A unit a
+  package installed is never rewritten: there is no warning when you run
+  the packaged binary, and for another lmm the warning says how to run
+  it instead. `lmm service install` over an existing unit says what it
+  changed ("Updated lmm-serve.service to run … (was …); restarted.") and
+  keeps "Already installed" for when nothing did. `--json` is additive:
+  units gain `binary` (`path`, `version`, "unknown" when it could not be
+  read), `binary_mismatch`, `change` and `previous_binary`, and status and
+  restart gain `running`; an unchanged install's document is as it was.
+  The web UI's **Setup** > **Updates** shows the service's binary and the
+  same warning, read from the new `GET /api/v1/service`.
+
+- **A running lmm stops when a newer lmm upgrades the database under it
+  (#648).** The database's version was checked only when lmm started, so a
+  `lmm serve` left running across an upgrade (or a command waiting for
+  another to finish) kept writing to a database a newer lmm had changed,
+  and failed part-way with an SQL error. Every change now checks first and
+  refuses with "another, newer lmm upgraded the database; restart this lmm
+  (for the web UI: `lmm service install` or restart lmm serve on the newer
+  binary)". The web UI refuses every request that reads or writes the
+  database the same way (HTTP 503) and shows a banner saying so, which
+  stays until it is restarted onto the newer binary; the activity stream,
+  job status and lmm's own release status keep answering. Under `--json`
+  and in the web UI's error envelope the refusal's details are
+  `{"code": "schema_too_new", "version", "supported"}` - and so are the
+  details of the refusal at start-up of a database that was already newer,
+  whose message is unchanged.
+
+- **A collection import in the web UI shows its progress and its failure
+  (#655).** A job whose own control is not on screen (a collection import
+  confirmed in a window that then closes, or an install you navigated
+  away from) now shows its progress in a card at the bottom right, for
+  example **Importing collection…** with "12 of 600" and the item it is
+  on, until it ends; a page reloaded mid-job shows it again, and more than
+  three running jobs share one "N jobs running…" card. Before, only the
+  bell's count said anything was happening. Toasts name the job in words
+  ("Collection import failed", "Deploy finished") instead of its internal
+  name (`profile_import`), and so does the activity tray. A failure that
+  names several mods says how many, then lists one line per mod, its name
+  and then why (the first five in a toast, ten in the import window, all
+  in the activity tray), instead of the engine's joined text, which stays
+  under **Details**; a refused import leads with the mod that refused and
+  counts the ones only held back behind it ("1 mod refused · 299 held
+  back"), in the terminal too. The tray keeps a refusal's next step
+  (**Answer installer…**, a loader's setup steps) beside the list. A
+  toast's two actions are two separate, spaced buttons. **Show in
+  activity** opens the tray on that job from any page but Setup (where it
+  would drop an unsaved draft), and a failed import offers **Back to
+  import**, which opens the import window with the failure shown and the
+  failed collection filled back in, in that import's game, instead of
+  **Open profiles** (which showed an empty form, as nothing was imported).
+  The web UI's job error and the CLI's `--json` error envelope gain an
+  `items` list (each mod's `source_id`, `mod_id`, `name`, `reason` and
+  `refusal`) when a refusal names mods; an incomplete profile import keeps
+  its list in `details.failures` only, and `error` and `details` are
+  unchanged. A job's status and the jobs index gain `game`, `profile` and
+  `collection` (the collection a profile import imports).
+- **A `.zip` compressed with BZIP2, LZMA, Deflate64, Zstandard or PPMd
+  installs (#656).** lmm reads `.zip` archives itself, but only those
+  compressed the usual way (Deflate, or stored); some mod authors use
+  another method, and such a mod failed with "zip: unsupported compression
+  algorithm". lmm now unpacks such a zip with the `7z` command, as it does
+  `.7z` and `.rar` archives, with the same checks its own reader makes: a
+  member that would land outside the mod, uses lmm's reserved `.lmm-`
+  names, or is a link is refused and nothing is written. Planning an import
+  of such a zip (`lmm import <archive>`, and the web UI's import) lists it
+  through `7z` too. Without `7z` installed, the error names the member,
+  its compression method, and that installing 7-Zip fixes it.
+
+- **Verify reports a link left in a mod's cache, and Repair removes it
+  (#659).** An archive unpacked by an lmm before #658 could leave a
+  symbolic link in a mod's cache. Until another file was added to that
+  mod, nothing said so. `lmm verify` now reports each symbolic link or
+  special file (a named pipe, socket or device) in an installed mod's cache
+  as **LINK IN CACHE**, naming the mod and the path, without ever following
+  it. `lmm verify --fix` deletes the link itself, never what it points to.
+  If the link stood in place of one of the mod's own files, the same run
+  reports that file as missing from the cache (`cache_incomplete`) and
+  downloads it again. A mod imported from an archive has to be imported
+  again. Deploy no longer places a named pipe, socket or device from a
+  mod's cache in the game folder: a copy deploy used to hang opening a
+  named pipe, and a symlink or hard-link deploy put it in the game folder.
+  Symbolic links were already skipped. Re-installing a mod and copying a
+  mod to another profile skip them too. A link standing in place of a mod's file
+  is no longer reported as a stale deployment, so `verify --fix` keeps the
+  file in the game folder. `--json` is additive: findings gain the statuses
+  `cache_link` (a warning; `file_id` is the path inside the mod's cache) and
+  `fixed_cache_link`. The web UI's **Health** card shows the row with
+  **Repair**, and the finished job lists the removal under what it
+  repaired.
+
+- **`.7z` and `.rar` archives are checked like `.zip` ones (#658).** lmm
+  now unpacks a `.7z` or `.rar` the way it unpacks a zip through `7z`: it
+  reads the archive's contents first and refuses, with nothing written, a
+  member that is a symbolic or hard link, lands outside the mod, or uses
+  lmm's reserved `.lmm-` names. Before, a link inside a `.7z` or `.rar`
+  could land in lmm's cache. Planning an import of one (`lmm import
+<archive>`, and the web UI's import) refuses a link member too. A mod
+  whose cache still holds a link from an earlier unpacking loses it the
+  next time a file is added to that cache entry, with a warning naming the
+  mod; before, a link pointing outside the mod made every later install of
+  that version fail. Every archive (`.zip`, `.7z`, `.rar`) is also checked
+  against the free disk space first: one that unpacks to more than the
+  disk has free is refused with both sizes named, instead of failing part
+  way through. There is no fixed size limit.
+
+- **A large `.7z` or `.rar` no longer fails after five minutes (#658).**
+  Every `7z` run (listing or unpacking a `.7z`, a `.rar`, a zip `7z`
+  unpacks for lmm, or a collection's recipe) used to be stopped after five
+  minutes, which a multi-gigabyte texture pack on a slow disk can need.
+  There is no time limit now: a run is stopped only when it is cancelled,
+  or when it has written nothing and printed nothing for two minutes, and
+  that error names the archive.
+
+- **The web UI's collection import is drawn one way (#652).** In the
+  **Import collection…** window and the Profiles window's import section,
+  every source (a file, a URL, a Steam Workshop collection, a NexusMods
+  collection) is laid out alike: its heading, its own full-width fields,
+  its button, then a one-line hint. The URL field is no longer a small
+  browser-default box: every text-entry field type the web UI uses is
+  drawn by the same field style, and a test fails on an `<input>` of a type
+  that style does not cover. **Choose file…** is a real button like the
+  others, the file and the URL each have their own **Profile name** field
+  (the file's name no longer silently applied to the URL import too), and
+  the Steam Workshop and NexusMods sections appear only for a game that
+  uses that site; a game that uses neither shows one line linking to
+  **Setup → Games**, where its sources are mapped.
+
+- **`lmm verify --fix` no longer removes the last copy of a mod lmm cannot
+  download again (#645).** A mod imported from an archive (with no source,
+  or from an archive its source does not list, #644), or one that records
+  no source file, has nothing to download it from. When a file was
+  deleted from such a mod's cache entry and the game deploys by copy or
+  hard link, `--fix` still removed the file in the game folder as no
+  longer provided - and that file was the only copy left. It is now kept,
+  and verify reports it as `cache_incomplete` (`CACHE INCOMPLETE` in the
+  terminal, naming the file in the game folder, a Health page row with no
+  **Repair**), not fixable, because "the deployed copy is the only one
+  left"; importing the mod's archive again rebuilds the entry. A file
+  that really is stale (an entry shrunk on purpose) looks the same to
+  verify: import the archive again, or delete the file from the game
+  folder by hand, after which its leftover record is an ordinary stale
+  deployment that `--fix` (or **Repair**) drops. A symlink
+  deploy is unchanged: a link to a deleted cache file is removed, which
+  loses nothing. Also fixed: after verify `--fix` moved an older
+  BepInEx mod's files under `BepInEx/` (#424), a cache entry with a single
+  completion marker from before lmm recorded each file's members now
+  records them, so another profile still listing the old paths no longer
+  reports the mod as `cache_incomplete` for good.
+
+- **`lmm verify --fix` no longer removes a deployed file whose cache copy
+  was deleted (#642).** When a file inside a mod's cache entry was deleted
+  outside lmm together with the completion marker that vouched for it,
+  `lmm verify` reported the mod OK and `--fix` then removed the deployed
+  copy as no longer provided, so the game lost the file and nothing put
+  it back. verify now checks each cache entry against the files the
+  installed mod records: a file whose cached content is gone is a new
+  `cache_incomplete` finding (an issue: `CACHE INCOMPLETE` in the
+  terminal, a row with **Repair** on the web Health page, its note naming
+  what is gone), and `--fix` re-downloads it into the mod's own entry - a
+  FOMOD mod's tree and a same-version file set's entry (#639) included.
+  Until the entry is whole again no deployed file of that mod is removed
+  as stale: a mod whose source cannot be reached, or one imported from
+  disk, keeps its deployed copy and stays reported.
+
+- **An update no longer swaps a mod's unchanged optional file for the
+  file it superseded (#643).** When an update replaced a mod's main file
+  with a new one at the same version and the source still listed the old
+  main as MAIN, `lmm update` (one mod or several) and the web UI's updates
+  could pick that old main as the "new" copy of an unchanged optional
+  file. The mod then recorded the new main and the old one, and since
+  #639 the record is what deploys: the optional disappeared from the game
+  directory and the superseded main came back. A file the update has
+  already replaced is now never chosen again, so each file is replaced at
+  most once and an unchanged optional keeps itself.
+
+- **A profile that swaps a mod's file at the same version now reinstalls
+  it (#639).** When a profile entry's `file_ids` changed but its `version`
+  did not (a collection update that swaps a file, a profile edited by
+  hand, an import of an edited profile), `lmm profile apply`,
+  `lmm profile switch`, `lmm profile import` and a collection update all
+  reported nothing to do, and the old file stayed installed. A different
+  set of files is now drift, as a different version is: each of them
+  reinstalls the mod with the new files, and its plan says so
+  (`reinstall: files changed` in the terminal and the web UI;
+  `"reason": "files_changed"` on an apply plan's entry and a
+  `reinstall_reasons` map on a switch or import plan in `--json`, both
+  new and omitted otherwise). File sets compare as sets, so the same files
+  in another order are no change. Each set of files at a version now has
+  a cache entry of its own (`<version>@<variant>` beside the version's
+  own), so one set's tree is never reused for, or layered onto by,
+  another: before, `lmm install --file` of another file at the same
+  version, a multi-select or dependency install, a same-version
+  `lmm update`, `lmm update --from-file` or `lmm import <archive>` with
+  `--source`/`--id` wrote into the entry another profile (or the update's
+  own previous files) was deploying from, so a later `lmm deploy` could
+  bring a superseded file back. A rollback whose previous version's entry
+  was cleared and refilled by another set of files now refuses, as a
+  rollback with no cached previous version does, rather than deploy that
+  other tree. A same-version update now retires the old
+  files whole, as a version change does, even from an entry made before
+  lmm recorded which file put which member there. An
+  entry keeps its key for
+  exactly the files it was built from, so installed mods keep theirs and
+  nothing is re-downloaded after the upgrade; an entry from before lmm
+  recorded its files is reused for the files an installed mod there
+  records. A deploy that heals a mod to another file (#139) now moves the
+  profile's entry to that file too, so the next apply does not reinstall
+  it. A collection update's plan note for a same-version file change now
+  says it reinstalls the mod.
+
+- **An archive import or update from a file no longer changes another
+  profile's cache entry (#644).** `lmm import <archive>` with
+  `--source`/`--id`, `lmm install --from-file` and `lmm update --from-file`
+  (and the web UI's archive import, **Install from file…** and **Update
+  from file…**) of an archive that is none of the files the source lists
+  recorded no file set, so the archive was cached as the plain version
+  entry - the one a download of the source's own file builds, which
+  another profile could be deploying from. That profile then deployed the
+  archive's files while its plan reported nothing to do. Such an archive
+  is now cached as an entry of its own, `<version>@archive-...`, named by
+  its sha256: importing the same archive again finds it, and no other
+  archive or download shares it. That includes an import whose source
+  could not be reached (offline, or the mod lookup failed): lmm cannot
+  tell which of the source's files the archive is, so it is kept as its
+  own build, and nothing re-links it to the source's file later on its
+  own; importing the archive again while the source answers does. The
+  build is that profile's own: another
+  profile that lists the same mod at that version installs the source's
+  file (`lmm profile apply`, `lmm profile switch`, `lmm profile import`
+  and the web UI alike) rather than borrowing it, and a profile entry that
+  names one of the source's files is a change from it, which
+  `lmm profile apply` installs. When the entry is gone, nothing downloads
+  a different file into its place: `lmm deploy` skips the mod (the deploy
+  plan's `skipped` reason), `lmm profile switch`, `lmm profile apply` and
+  `lmm profile import` report it as failed, all saying to import the
+  archive again, and `lmm verify` reports it as missing (not something
+  `--fix` can repair).
+  And an import or update from a file now holds the archive's files aside
+  until nothing refuses it: before, they were written into the cache
+  first, so a refusal - a file conflict you did not accept, a failing
+  `install.before_all`/`before_each` hook, a stale plan - left a new entry
+  behind, or had already rewritten an entry another profile used. A
+  refused import or update now leaves the cache as it was, and an import
+  whose deploy fails removes the entry it had just created. The held-aside
+  files live in `lmm-import-entry-*` folders under lmm's `downloads`
+  folder; one a killed lmm left behind is removed the next time lmm starts,
+  once it is a day old. One error
+  changes with it: an import whose entry's place is taken by something
+  that is not a cache entry now fails before deploying, with an
+  `import failed:` error naming that path, where it used to fail at the
+  deploy with `mod not in cache` after a `could not rename cache entry`
+  note.
+  `lmm mod show`, `lmm mod fomod` (**Reconfigure installer…**) and a
+  deploy's or `lmm verify --fix`'s rebuild also no longer mistake a plain
+  mod with a collection's file list or patches (#610) for a FOMOD install.
+
+- **A config override whose content starts with a tab now round-trips
+  (#640).** Such content was written as a YAML block the reader then
+  rejected ("found a tab character where an indentation space is
+  expected"): a `.lmmc` or YAML collection export carrying it could not be
+  imported again, and saving a profile holding it failed. Every writer of
+  override content (the profile file, the collection export and the
+  version-0 profile export) now writes content its usual form would not
+  read back unchanged as a double-quoted string instead; everything else is
+  written exactly as before, and files already on disk read unchanged.
+- **An override no longer overwrites your edit of a game file for good
+  (#631).** When you changed a file after lmm wrote a profile override
+  there (or the game rewrote its INI), `lmm deploy` wrote the profile's
+  override over it, and with the game's original already kept, your
+  content was lost. lmm now keeps your file first, under
+  `snapshots/<game>/_originals/set-aside/` in its data folder, and the
+  warning names the copy; the override is still written. Profile switch
+  and apply, which now write overrides too, follow the same rule.
+- The web UI's mod page no longer offers **Re-link…** for a moment on a locked mod opened directly, before its library listing has loaded: a lock-gated action now waits until the lock is known. Found by a timing-dependent E2E failure (CI on e1e3bbba).
+- **Two mods that ship the same file over one of the game's own no longer
+  leave the game's file in place (#632).** When a file was already there
+  (a stock `d3d11.dll`, say, or one you put there yourself) and two mods
+  in the profile both ship it, as an ENB and ReShade both ship
+  `d3d11.dll` and `dxgi.dll`, a deploy put the game's file back while
+  deploying the second mod, left it there, and warned that you had
+  replaced lmm's link with your own file, which you had not. The first mod
+  to deploy the path now sets the game's file aside, as a single mod
+  does, and the later mod in load order wins the path as an ordinary file
+  conflict (`lmm conflicts` and the web UI's conflicts view list it);
+  `lmm purge` puts the game's file back. Removing or updating the mod
+  that lost such a path no longer takes the winning mod's file with it:
+  `lmm uninstall`, `lmm mod disable` and `lmm update` leave the other
+  mod's file where it is, and an uninstall's preview no longer lists that
+  path. A file you really did put over one lmm deployed is still kept and
+  reported as yours.
+- **A crash while unpacking a download no longer leaves temporary folders
+  behind (#628).** If an install, import or repair crashed while it was
+  unpacking or laying out a mod (the web UI survives such a crash and
+  keeps running), the unpacking folders beside the mod cache, the download
+  folder and the same mod's earlier files were left on disk. They are now
+  removed on the way out. A download whose mod has no version, and whose
+  source gives neither the file's size nor its checksum, is no longer kept
+  for a retry after a refusal: nothing could tell it apart from an older
+  release under the same file id, so the retry downloads it again.
+
+- **The web UI's mod page no longer blanks its live details when a job
+  ends (#615).** After a job, the mod page reloads its documents. It used
+  to clear the live description, changelog, versions table and
+  **Reconfigure installer…** while it waited for the new answers. That
+  swapped the buttons for new ones, so focus fell to the page for a moment
+  after the FOMOD wizard closed. The mod page now keeps what it is showing
+  until the new answers arrive. The same mod opened in another profile
+  without reloading the page (Back, or a link) no longer shows the previous
+  profile's lock, versions and update check while it loads: it is a
+  different page, and shows its loading state instead.
+
+- **A free NexusMods account's download refusal now says so, and offers the
+  manual download (#601).** NexusMods serves downloads through its API to
+  Premium accounts only. A free account's install or update used to fail
+  with a raw `API error (status 403)`; it now says the account isn't
+  Premium, links the mod's page, and offers **Install from file…** /
+  **Update from file…** in the web UI (`--from-file` in the terminal), as
+  for a mod whose author turned API downloads off. `verify --fix` fills a
+  missing checksum from the cached files for such a mod too. Unlike an
+  author's opt-out, the refusal is not recorded against the mod: it is the
+  account's, so another account's updates still download it. In the
+  `--json` error details and the update batch's failures, this refusal now
+  sets `manual_download: true` (it was `false`), and a new
+  `account_restricted: true` says the account is why.
+  Internally, sources can now report the account's tier (`free`/`premium`)
+  for later plans to use.
+
+- **Saving a source's key while the web UI is busy can no longer race or
+  leak the old key (#626).** `lmm serve` re-keys a source live when a key is
+  saved in Setup. That re-key was a data race with any NexusMods,
+  CurseForge, Steam Workshop or custom-source request already in flight,
+  and a request could send one key and mask another in its own error, so
+  the key it actually sent could reach an error message unmasked. Each
+  request now reads the key once, and sends and masks that same key. No
+  visible change in the terminal or the web UI.
+
+- **Setup no longer says `make install` gives a self-updating lmm (#599).**
+  The Updates tab, `lmm self-update --help`, the README and the
+  configuration guide listed `make install` as self-managed. Only a
+  `make install` of a release tag is; any other is a development build,
+  which never updates itself.
+
+### Documentation
+
+- **Collections are no longer a non-goal (#612).** The README drops
+  NexusMods collections from "What lmm does not have" and "Non-goals for
+  2.0", and gains a Collections section (lmm's `.lmmc`, import from a file,
+  a link or NexusMods, `lmm profile fill`, `lmm profile sync --collection`,
+  and what a collection import still refuses) and an Archive load order
+  section, with their commands in the command and `--json` tables and the
+  shipped items on the roadmap. LOOT masterlist suggestions (#619) and
+  signed collections (#624) are the non-goals that remain. The guide's home
+  page links collection import and the free-account path, and the glossary
+  gains Collection, FOMOD and Plugin.
+
 ## [2.3.0] - 2026-11-10
 
 ### Added
@@ -6796,7 +9104,8 @@ lmm source list --all` when there is more to show. `lmm game edit --help`
 - Comprehensive test coverage for core components
 - MIT License
 
-[Unreleased]: https://github.com/DonovanMods/linux-mod-manager/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/DonovanMods/linux-mod-manager/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/DonovanMods/linux-mod-manager/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/DonovanMods/linux-mod-manager/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/DonovanMods/linux-mod-manager/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/DonovanMods/linux-mod-manager/compare/v2.0.1...v2.1.0

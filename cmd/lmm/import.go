@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -22,6 +23,12 @@ var (
 	importSkipMatch bool
 	importWorkshop  bool
 	importRefresh   bool
+	// importManaged and importManagedBy are scan mode's --managed and
+	// --managed-by (#684).
+	importManaged   []string
+	importManagedBy string
+	// importOnly is scan mode's --only (#685): the entries to adopt.
+	importOnly []string
 )
 
 var importCmd = &cobra.Command{
@@ -67,11 +74,27 @@ one, annotating anything short of an exact name match with its
 confidence. A name that nothing matches confidently enough stays local
 rather than being adopted as a similarly-named mod: a differing sequel
 number ("Sim Settlements 2" is never "Sim Settlements 3"), a
-single-letter difference in a short name, and a candidate carrying whole
-extra words ("SkyUI" is never "SkyUI Flashlite") are all refused. A
-catalogue name whose subtitle is set off by punctuation - "Ordinator -
-Perks of Skyrim", "HDT-SMP (Skinned Mesh Physics)" - still matches the
-short name the archive is called, as a probable match.
+single-letter difference in a short name, a candidate carrying whole
+extra words ("SkyUI" is never "SkyUI Flashlite"), and a name that shares
+only a first or last word with it ("LoreForever" is never
+"ExploreForever") are all refused. A catalogue name whose subtitle is
+set off by punctuation - "Ordinator - Perks of Skyrim", "HDT-SMP
+(Skinned Mesh Physics)" - still matches the short name the archive is
+called, as a probable match.
+
+Scan mode adopts every untracked entry unless you name entries: with
+--only (repeat it for several), it adopts exactly the named entries and
+leaves the rest alone. An entry lmm already tracks - one it deployed files
+under, in any profile of the game - is never offered, and naming one is
+refused with the mod it belongs to.
+
+Scan mode can adopt a mod another program installs and keeps up to date -
+an addon's own updater, a launcher - as managed by that program: name its
+scanned entry with --managed (repeat it for several) and the program with
+--managed-by. --managed names the entry too, so on its own it adopts only
+the managed entries; add --only for any others to adopt alongside them.
+lmm tracks such a mod where it sits and never deploys, updates or
+deep-verifies it ('lmm mod set-managed' hands an installed mod over).
 
 Either way, a mod that ends up unmatched to any remote source is
 imported as local - it deploys and installs normally, but 'lmm update'
@@ -83,6 +106,8 @@ Examples:
   lmm import --game hytale                    # Scan mod_path for untracked mods
   lmm import --game hytale --dry-run          # Preview what would be imported
   lmm import --game hytale --skip-match       # Scan without source lookup
+  lmm import --game wow --only Questie --only Auctionator   # Adopt just these two
+  lmm import --game wow --managed TradeSkillMaster --managed-by "TSM app"   # Adopt only TradeSkillMaster, as managed
   lmm import ./my-mod.zip --game skyrim-se    # Import specific archive
   lmm import ./mod-12345-1-0.7z --game skyrim-se --profile survival
   lmm import ./mod.zip --game skyrim-se --id 12345 --source curseforge`,
@@ -99,6 +124,10 @@ func init() {
 	importCmd.Flags().BoolVar(&importSkipMatch, "skip-match", false, "skip source lookup for untracked mods")
 	importCmd.Flags().BoolVar(&importWorkshop, "workshop", false, "track the Steam Workshop items you are subscribed to (lmm never moves their files)")
 	importCmd.Flags().BoolVar(&importRefresh, "refresh", false, "bypass cached source metadata (--workshop)")
+	importCmd.Flags().StringArrayVar(&importOnly, "only", nil, "scan mode: adopt only this scanned entry, leaving the others (repeatable)")
+	importCmd.Flags().StringArrayVar(&importManaged, "managed", nil, "scan mode: adopt this scanned entry, as managed by another program; like --only, it names the entries adopted (repeatable)")
+	importCmd.Flags().StringVar(&importManagedBy, "managed-by", "", "scan mode: the program that manages the --managed entries (free text)")
+	addFomodFlags(importCmd)
 
 	rootCmd.AddCommand(importCmd)
 }
@@ -131,12 +160,26 @@ func doImport(ctx context.Context, cmd *cobra.Command, service *core.Service, ga
 		if importSkipMatch {
 			return fmt.Errorf("--skip-match does not apply to --workshop: Workshop items are matched by their Steam published-file id, exactly")
 		}
+		if len(importManaged) > 0 || importManagedBy != "" {
+			return fmt.Errorf("--managed does not apply to --workshop: Steam already manages Workshop items")
+		}
+		if len(importOnly) > 0 {
+			return fmt.Errorf("--only applies to scan mode (no archive argument), not --workshop")
+		}
 		return runImportWorkshop(ctx, service, game, profileName)
 	}
 
 	// No args = scan mode
 	if len(args) == 0 {
 		return runImportScan(ctx, game, service, profileName)
+	}
+	// #684: the managed flags name scanned entries, which only scan mode
+	// has.
+	if len(importManaged) > 0 || importManagedBy != "" {
+		return fmt.Errorf("--managed and --managed-by apply to scan mode (no archive argument); for an installed mod use 'lmm mod set-managed'")
+	}
+	if len(importOnly) > 0 {
+		return fmt.Errorf("--only applies to scan mode (no archive argument): an archive import imports that one archive")
 	}
 
 	// Single arg = import specific archive
@@ -217,7 +260,15 @@ func doImport(ctx context.Context, cmd *cobra.Command, service *core.Service, ga
 	}
 	opts.AcceptConflicts = accept
 
-	result, err := service.ApplyImportArchive(ctx, game, profileName, plan, opts, sink)
+	// #615: a FOMOD installer's questions are answered and the import re-run.
+	fa, err := newFomodAnswerer(service)
+	if err != nil {
+		return err
+	}
+	result, err := applyAnsweringFomod(fa, func(answers map[string]domain.FomodChoices) (*core.ImportArchiveResult, error) {
+		opts.Fomod = answers
+		return service.ApplyImportArchive(ctx, game, profileName, plan, opts, sink)
+	}, nil)
 	if err != nil {
 		return err
 	}
@@ -356,7 +407,7 @@ func renderImportArchivePlan(plan *core.ImportArchivePlan, game *domain.Game, pr
 		fmt.Printf("  Would overwrite %d file(s) owned by other mods\n", len(plan.Conflicts))
 		if verbose {
 			for _, c := range plan.Conflicts {
-				fmt.Printf("    - %s (%s)\n", c.RelativePath, domain.ModKey(c.CurrentSourceID, c.CurrentModID))
+				fmt.Printf("    - %s (%s)\n", domain.DisplayDeployPath(c.Root, c.RelativePath), domain.ModKey(c.CurrentSourceID, c.CurrentModID))
 			}
 		}
 	}
@@ -417,16 +468,33 @@ func runImportScan(ctx context.Context, game *domain.Game, service *core.Service
 		fmt.Printf("Scanning %s for untracked mods...\n", game.ModPath)
 	}
 
+	if importManagedBy != "" && len(importManaged) == 0 {
+		return fmt.Errorf("--managed-by names the program for the --managed entries; name at least one with --managed")
+	}
 	plan, err := service.PlanAdopt(ctx, game, profileName, core.AdoptOptions{
-		SkipMatch: importSkipMatch,
-		DryRun:    importDryRun,
+		SkipMatch:        importSkipMatch,
+		DryRun:           importDryRun,
+		Only:             importOnly,
+		ManagedElsewhere: importManaged,
+		ManagedBy:        importManagedBy,
 	})
 	if err != nil {
 		return err
 	}
 
 	if !jsonOutput {
-		fmt.Printf("Found %d files, %d untracked\n\n", len(plan.Scan.Tracked)+len(plan.Scan.Untracked), len(plan.Scan.Untracked))
+		untracked := len(plan.Scan.Untracked) + len(plan.Unselected)
+		fmt.Printf("Found %d files, %d untracked\n\n", len(plan.Scan.Tracked)+untracked, untracked)
+		// #685 review: the scan's look for links into lmm's cache has a
+		// budget; what it could not finish is said, never hidden.
+		if n := len(plan.Scan.UncheckedForLinks); n > 0 {
+			what := "entries were"
+			if n == 1 {
+				what = "entry was"
+			}
+			fmt.Printf("Note: %d untracked %s not fully checked for files lmm deployed (the scan's limit ran out), so they may be lmm's: %s\n\n",
+				n, what, domain.SanitizeLine(strings.Join(plan.Scan.UncheckedForLinks, ", ")))
+		}
 	}
 
 	// progress renders both applies' events at their point of occurrence.
@@ -533,7 +601,12 @@ func runImportScan(ctx context.Context, game *domain.Game, service *core.Service
 	// Show summary and confirm
 	if !jsonOutput {
 		fmt.Printf("Ready to import %d mod(s):\n", len(plan.Scan.Untracked))
-		for _, r := range plan.Scan.Untracked {
+		for i, r := range plan.Scan.Untracked {
+			// #684: an entry adopted as managed by another program says so.
+			managed := ""
+			if i < len(plan.Matches) && plan.Matches[i].ManagedElsewhere {
+				managed = " — managed by " + domain.SanitizeLine(cmp.Or(plan.ManagedBy, "another program"))
+			}
 			if r.Mod != nil {
 				sourceTag := "local"
 				if r.MatchedSource != "" && r.MatchedSource != domain.SourceLocal {
@@ -552,10 +625,19 @@ func runImportScan(ctx context.Context, game *domain.Game, service *core.Service
 						sourceTag += "," + v
 					}
 				}
-				fmt.Printf("  - %s (%s)\n", r.Mod.Name, sourceTag)
+				fmt.Printf("  - %s (%s)%s%s\n", r.Mod.Name, sourceTag, managed, duplicateNote(plan, i))
 			} else {
-				fmt.Printf("  - %s (unknown)\n", r.FileName)
+				fmt.Printf("  - %s (unknown)%s%s\n", r.FileName, managed, duplicateNote(plan, i))
 			}
+		}
+		// #685: what a plan that names its entries leaves alone, so the
+		// list above reads as exactly what is adopted.
+		if n := len(plan.Unselected); n > 0 {
+			noun := "entries"
+			if n == 1 {
+				noun = "entry"
+			}
+			fmt.Printf("Not adopting %d other untracked %s (not named with --only or --managed)\n", n, noun)
 		}
 	}
 
@@ -750,4 +832,18 @@ func workshopEntryLine(e core.WorkshopAdoptEntry) string {
 		line += " - " + e.Note
 	}
 	return line
+}
+
+// duplicateNote is the plan readout's mark on an entry the adopt will skip
+// as a duplicate of an installed mod (#685), or "".
+func duplicateNote(plan *core.AdoptPlan, i int) string {
+	if i >= len(plan.Matches) || plan.Matches[i].DuplicateOf == "" {
+		return ""
+	}
+	m := plan.Matches[i]
+	if m.DuplicateOfEntry != "" {
+		// Two entries that resolve to the same mod: the first is adopted.
+		return fmt.Sprintf(" — skipped: same mod as %s (%q)", domain.SanitizeLine(m.DuplicateOfEntry), domain.SanitizeLine(m.DuplicateOf))
+	}
+	return fmt.Sprintf(" — skipped: duplicate of %q", domain.SanitizeLine(m.DuplicateOf))
 }

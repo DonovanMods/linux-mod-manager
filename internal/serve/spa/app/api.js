@@ -67,6 +67,34 @@ export class NoAnswerError extends Error {
  */
 export const jobStartDeadlineMillis = 60_000;
 
+/** SCHEMA_TOO_NEW_CODE is core.SchemaTooNewCode: the details code of the
+ * refusal every /api/v1 request gets once another, newer lmm has migrated
+ * the database under this server (issue 648). */
+export const SCHEMA_TOO_NEW_CODE = "schema_too_new";
+
+let schemaRefusal = null;
+const schemaRefusalListeners = new Set();
+
+/** noteSchemaRefusal records a failure's details when they are the
+ * schema refusal, and tells every listener once. The server never takes it
+ * back (a schema does not go back down), so neither does the page: the
+ * first refusal is the one kept. */
+export function noteSchemaRefusal(details) {
+  if (details?.code !== SCHEMA_TOO_NEW_CODE || schemaRefusal) return;
+  schemaRefusal = details;
+  for (const listener of schemaRefusalListeners) listener(details);
+}
+
+/** schemaRefusalNow is the refusal noted so far, or null. */
+export const schemaRefusalNow = () => schemaRefusal;
+
+/** onSchemaRefusal calls listener when the refusal is first noted, and
+ * returns its unsubscribe. */
+export function onSchemaRefusal(listener) {
+  schemaRefusalListeners.add(listener);
+  return () => schemaRefusalListeners.delete(listener);
+}
+
 async function request(method, path, body, { deadlineMillis } = {}) {
   const init = { method, headers: { "X-CSRF-Token": csrfToken } };
   if (body !== undefined) {
@@ -91,6 +119,7 @@ async function request(method, path, body, { deadlineMillis } = {}) {
   const payload = text ? JSON.parse(text) : null;
 
   if (!response.ok) {
+    noteSchemaRefusal(payload?.details);
     throw new ApiError(
       response.status,
       payload?.error || `${method} ${path} failed (${response.status})`,
@@ -190,6 +219,26 @@ export function search(query, opts, context) {
   return get(url.pathname + url.search);
 }
 
+/** Searches the game's collections (issue 651): GET
+ * /api/v1/search/collections, returning core.CollectionSearchReport
+ * verbatim - the document `lmm search --collections --json` emits. The query
+ * may be empty (it lists the game's collections); opts.page/pageSize page
+ * through them and opts.sort orders them, relevance (or none) sending
+ * nothing, as search() does. */
+export function searchCollections(query, opts, context) {
+  const url = new URL(
+    scoped("/api/v1/search/collections", context),
+    window.location.origin,
+  );
+  if (query) url.searchParams.set("q", query);
+  if (opts?.page != null) url.searchParams.set("page", String(opts.page));
+  if (opts?.pageSize != null)
+    url.searchParams.set("page_size", String(opts.pageSize));
+  if (opts?.sort && opts.sort !== RELEVANCE)
+    url.searchParams.set("sort", opts.sort);
+  return get(url.pathname + url.search);
+}
+
 /** Starts an enable/disable job directly - the one sanctioned plan-free
  * mutation path (kind_toggle.go); no plan step, so there is nothing to
  * confirm before it runs. Returns the same start document startJob does, or
@@ -217,6 +266,24 @@ export const setModLock = (sourceID, modID, version, context) =>
 /** Clears sourceID/modID's lock. Returns core.ModSettingResult directly. */
 export const clearModLock = (sourceID, modID, context) =>
   post(scoped(`${modPath(sourceID, modID)}/unlock`, context), {});
+
+/** Hands sourceID/modID to another program (issue 684): lmm keeps tracking
+ * it and leaves its files alone. `by` names the program (free text, may be
+ * empty). Returns core.ManagedElsewhereResult directly - a single-step
+ * write beside lock/unlock, not a job. */
+export const setModManagedElsewhere = (sourceID, modID, by, context) =>
+  post(
+    scoped(`${modPath(sourceID, modID)}/managed-elsewhere`, context),
+    by ? { by } : {},
+  );
+
+/** Makes sourceID/modID managed by lmm again (issue 684). Returns
+ * core.ManagedElsewhereResult directly. */
+export const clearModManagedElsewhere = (sourceID, modID, context) =>
+  post(
+    scoped(`${modPath(sourceID, modID)}/managed-elsewhere/clear`, context),
+    {},
+  );
 
 /** Sets sourceID/modID's update policy ("notify"/"auto"/"pinned"). Returns
  * core.ModSettingResult directly. */
@@ -263,6 +330,27 @@ export const skipModUpdate = (sourceID, modID, version, context) =>
  * offers it again. Returns core.ModSettingResult directly. */
 export const unskipModUpdate = (sourceID, modID, context) =>
   post(scoped(`${modPath(sourceID, modID)}/unskip-update`, context), {});
+
+/** Skips each of updates (issue 667: Skip all), a list of {source_id,
+ * mod_id, new_version} - the rows the Updates card shows, so a check that
+ * half failed still skips what the user saw. Returns
+ * core.UpdateSkipAllResult directly: applied, and not_applied for a row
+ * that no longer applies. */
+export const skipAllUpdates = (updates, context) =>
+  post(scoped("/api/v1/updates/skip-all", context), { updates });
+
+/** Clears every skipped update (issue 667: `lmm update --unskip-all`).
+ * Returns core.UpdateSkipAllResult directly. */
+export const unskipAllUpdates = (context) =>
+  post(scoped("/api/v1/updates/unskip-all", context), {});
+
+/** Dismisses the Updates card's informational notices (issue 679): one,
+ * named {kind, source_id, mod_id} - kind "manual_only_cleared" (issue 627)
+ * or "relinked" (issue 590, mod_id its from_mod_id) - or {all: true}. The
+ * server forgets its in-memory notice and writes nothing else. Returns
+ * {dismissed}. */
+export const dismissUpdateNotices = (notice, context) =>
+  post(scoped("/api/v1/updates/notices/dismiss", context), notice);
 
 // profilePath builds one profile's /api/v1/profiles/{name} base path -
 // shared by every named-profile route below (api_profiles.go's own doc
@@ -327,9 +415,42 @@ export const deleteSnapshot = (name, context) =>
 /** The profile export download's URL - a plain GET the browser downloads
  * via <a download>, never fetched through this module: the server sets
  * Content-Disposition itself (api_profiles.go), so there is no blob to
- * build and no filename to invent. */
-export const profileExportURL = (name, context) =>
-  scoped(`${profilePath(name)}/export`, context);
+ * build and no filename to invent. It asks for the `.lmmc` collection
+ * container (issue 621), what `lmm profile export -o` writes. */
+export const profileExportURL = (name, context, bundle = []) => {
+  const url = scoped(`${profilePath(name)}/export?format=lmmc`, context);
+  // Issue 623: each mod whose files the container carries as the author's
+  // own (`lmm profile export --bundle`), as "source:id".
+  const extra = bundle
+    .map((id) => `&bundle=${encodeURIComponent(id)}`)
+    .join("");
+  return url + extra;
+};
+
+/** Lists the mods a profile's export can bundle as the author's own files
+ * (issue 623): core.BundleCandidate rows - each mod imported from a file,
+ * and each a collection already bundled (`always`: carried regardless). */
+export const getBundleCandidates = (name, context) =>
+  get(scoped(`${profilePath(name)}/bundle-candidates`, context));
+
+/** Reads a collection profile's items left to finish (issue 660):
+ * core.CollectionTodoReport - {profile, collection, total, todos} - an
+ * empty list for a profile with none, or with no collection. */
+export const getProfileTodos = (name, context) =>
+  get(scoped(`${profilePath(name)}/todos`, { game: context?.game }));
+
+/** Records a profile's collection identity (issue 621) - minting its
+ * collection id on the first call - so the side-effect-free GET at
+ * profileExportURL can serve it. Returns domain.CollectionInfo. The GET
+ * answers 409 until this has run once. */
+export const recordProfileCollection = (name, context, bundle = []) =>
+  post(
+    scoped(`${profilePath(name)}/collection`, context),
+    // Issue 623: an export that bundles files is checked here too - the
+    // choice and the files' size, without building the container - so a
+    // refusal shows in place instead of as the downloaded page.
+    bundle.length > 0 ? { bundle } : {},
+  );
 
 /** Commits a new load order. Returns core.ProfileResult, re-read after the
  * write, so profile.mods IS the persisted order. ids are lowest-priority
@@ -337,6 +458,36 @@ export const profileExportURL = (name, context) =>
  * keeps its existing relative order after everything named. */
 export const reorderProfile = (name, ids, context) =>
   post(scoped(`${profilePath(name)}/reorder`, context), { ids });
+
+/** Reads a profile's effective plugin order (issue 617): core.
+ * PluginOrderReport, `lmm plugins list --json`'s document - or null for a
+ * game whose adapter manages no plugin list (the route's 204). */
+export const profilePlugins = (name, context) =>
+  get(scoped(`${profilePath(name)}/plugins`, context));
+
+/** Runs one plugin edit (core.PluginEdit: enable, disable, move, sort, a
+ * rule or a group) - core.PluginEditPlan when dryRun, else core.
+ * PluginEditResult, whose order is the effective order now. */
+export const editProfilePlugins = (name, edit, dryRun, context) =>
+  post(scoped(`${profilePath(name)}/plugins`, context), {
+    edit,
+    dry_run: !!dryRun,
+  });
+
+/** Reads a profile's file load orders (issue 620): core.
+ * FileLoadOrdersReport, `lmm load-order list --json`'s document - or null
+ * for a game without one (the route's 204). */
+export const profileLoadOrders = (name, context) =>
+  get(scoped(`${profilePath(name)}/load-orders`, context));
+
+/** Runs one load-order edit (core.FileLoadOrderEdit: move or reset) -
+ * core.FileLoadOrderEditPlan when dryRun, else core.
+ * FileLoadOrderEditResult, whose order is the order now. */
+export const editProfileLoadOrder = (name, edit, dryRun, context) =>
+  post(scoped(`${profilePath(name)}/load-orders`, context), {
+    edit,
+    dry_run: !!dryRun,
+  });
 
 /** Previews a proposed load order without committing it: GET
  * /api/v1/conflicts?order=... - the same core.ConflictReport shape the
@@ -351,6 +502,18 @@ export function conflictsForOrder(order, context) {
   if (order && order.length > 0) url.searchParams.set("order", order.join(","));
   return get(url.pathname + url.search);
 }
+
+/** Marks conflicts known - intended (issue 668: `lmm conflicts ack`): body
+ * is {pairs: [{winner, loser}]}, or {all_current: true} for every present
+ * conflict as it stands. Returns core.KnownConflictsResult. */
+export const markConflictsKnown = (body, context) =>
+  post(scoped("/api/v1/conflicts/mark", context), body);
+
+/** Unmarks known conflicts (issue 668: `lmm conflicts unack`): body is
+ * {pairs: [{winner, loser}]}, each pair named either way round. Returns
+ * core.KnownConflictsResult. */
+export const unmarkConflictsKnown = (body, context) =>
+  post(scoped("/api/v1/conflicts/unmark", context), body);
 
 // -- Setup surface (issue 333): games, auth, custom sources, uploads. None
 // of these routes is game-scoped (task-A's own wire note - "they are how a
@@ -417,6 +580,18 @@ export const updateGameSources = (gameID, sources) =>
  * exist yet - still a valid save. */
 export const updateGame = (gameID, body) =>
   put(`/api/v1/games/${encodeURIComponent(gameID)}`, body);
+
+/** Reads ONE game's status (core.GameStatus) - what Mission Control shows
+ * for it - fresh, for a control that must act on the state as it is now
+ * rather than as the page loaded it (issue 606's adapter-switch warning). */
+export const getGameStatus = (gameID) =>
+  get(scoped("/api/v1/status", { game: gameID }));
+
+/** Lists lmm's own game catalog (issue 606): core.KnownGame rows - slug,
+ * name, Steam app id, adapter - sorted by name. The game editor offers them
+ * as the choices for a game's `catalog:`. Not the same thing as
+ * /api/v1/games/catalog, which searches a mod source's games. */
+export const getKnownGames = () => get("/api/v1/games/known");
 
 /** Reads ONE game's full document: core.GameDetail - the same row
  * `lmm game list` prints, plus the mod-loader report (issue 359).
@@ -498,6 +673,7 @@ export const getSourceDefinition = async (id) => {
     } catch {
       // A non-JSON body (a plain 404) - the status text is all there is.
     }
+    noteSchemaRefusal(payload?.details);
     throw new ApiError(
       response.status,
       payload?.error || `couldn't load the definition (${response.status})`,
@@ -613,6 +789,7 @@ export function uploadArchive(file, { onProgress, signal } = {}) {
         resolve(payload);
         return;
       }
+      noteSchemaRefusal(payload?.details);
       reject(
         new ApiError(
           xhr.status,
@@ -628,6 +805,11 @@ export function uploadArchive(file, { onProgress, signal } = {}) {
   });
 }
 
+/** getDownloadsFolder reads GET /api/v1/fs/downloads: {path}, the user's
+ * downloads folder on the server's machine (issue 608), where the fill's
+ * folder chooser opens. */
+export const getDownloadsFolder = () => get("/api/v1/fs/downloads");
+
 /** Cancels a staged upload nobody imported: 204, no document. */
 export const deleteUpload = (uploadID) =>
   del(`/api/v1/uploads/${encodeURIComponent(uploadID)}`);
@@ -637,10 +819,33 @@ export const deleteUpload = (uploadID) =>
  * own, and never scoped to a game). */
 export const getLmmRelease = () => get("/api/v1/updates/lmm");
 
+/** getServiceStatus reads GET /api/v1/service (issue 649): core.ServiceReport,
+ * `lmm service status --json`'s document - the lmm binary lmm-serve.service
+ * runs, beside the one this server runs. null (204) from a server that does
+ * not report its service; 422 where there is no systemd user manager. */
+export const getServiceStatus = () => get("/api/v1/service");
+
 /** putAutoUpdate writes config.yaml's auto_update (issue 586) and answers
  * the same core.ReleaseStatus getLmmRelease reads, after the write. */
 export const putAutoUpdate = (enabled) =>
   put("/api/v1/settings/auto-update", { enabled });
+
+/** getCacheStatus reads GET /api/v1/cache (issue 678): core.CacheStatus
+ * for every game - the cache's size and what a prune frees. It reads every
+ * cached file's size. */
+export const getCacheStatus = () => get("/api/v1/cache");
+
+/** getUnknownGames reads GET /api/v1/unknown-games (issue 687):
+ * core.UnknownGame for every game id lmm holds records for that games.yaml
+ * does not list, and whether a prune removes them. */
+export const getUnknownGames = () => get("/api/v1/unknown-games");
+
+/** putCacheKeep writes config.yaml's cache.keep_previous_versions (issue
+ * 678; -1 is unlimited) and answers the core.CacheStatus it changes. */
+export const putCacheKeep = (keepPreviousVersions) =>
+  put("/api/v1/settings/cache", {
+    keep_previous_versions: keepPreviousVersions,
+  });
 
 /** postAutoUpdateNotice records that the web UI showed the automatic
  * update's notice (issue 586), so neither another browser nor the CLI shows

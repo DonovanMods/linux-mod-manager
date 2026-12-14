@@ -55,6 +55,7 @@ func doGameList(cmd *cobra.Command, service *core.Service) error {
 	if len(games) == 0 {
 		fmt.Println("No games configured.")
 		fmt.Println("Use 'lmm game add' to configure one interactively, or 'lmm game detect' to scan Steam libraries for known games.")
+		warnUnknownGames(cmd.Context(), service)
 		return nil
 	}
 
@@ -95,6 +96,7 @@ func doGameList(cmd *cobra.Command, service *core.Service) error {
 		return err
 	}
 	printModPathProblems(games)
+	warnUnknownGames(cmd.Context(), service)
 	return nil
 }
 

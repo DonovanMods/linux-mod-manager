@@ -22,11 +22,14 @@
 // chrome (modal.js), and what a running job looks like (jobprogress.js).
 
 import { html } from "../render.js";
+import { describe } from "../describe.js";
+import { CONFIRM_DESCRIPTIONS } from "../descriptions.js";
 import { Modal } from "./modal.js";
 import { ErrorDetails } from "./errordetails.js";
 import { planRendererFor } from "./planrenderers.js";
 import { VersionPrompt } from "./plan_update_from_archive.js";
 import { copyReplaces } from "./plan_mod_copy.js";
+import { restoreHasWork } from "./plan_mod_restore.js";
 import { codeSpans } from "../errortext.js";
 
 /**
@@ -92,6 +95,45 @@ export function ConfirmPlanModal({ modal, state, actions }) {
   // skipped) has nothing for Confirm to start.
   const emptyCopyPlan =
     kind === "mod_copy" && status === "ready" && Boolean(plan?.no_changes);
+  // Issue 613: a collection update that is up to date has nothing to
+  // start, and one whose new version needs features lmm lacks is refused
+  // by Apply - the plan says which.
+  const collectionUpdateBlocked =
+    kind === "collection_update" &&
+    status === "ready" &&
+    (Boolean(plan?.up_to_date) || (plan?.unsupported?.length ?? 0) > 0);
+  // Issue 683: a restore with no file left to overwrite (each was put
+  // back, or each is skipped) has nothing to start.
+  const emptyRestorePlan =
+    kind === "mod_restore" && status === "ready" && !restoreHasWork(plan);
+  // Issue 608: a fill none of whose files matched has nothing to install.
+  const emptyFillPlan =
+    kind === "profile_fill" &&
+    status === "ready" &&
+    (plan?.matched?.length ?? 0) === 0;
+
+  // Issue 685: an adopt whose every entry the user unticked adopts
+  // nothing; Confirm waits for one. The picks are the job's options
+  // (plan_adopt.js), so an empty `only` with nothing managed is "none".
+  const adoptPicks = modal?.applyOptions;
+  const emptyAdoptPlan =
+    kind === "adopt" &&
+    status === "ready" &&
+    (((plan?.matches?.length ?? 0) === 0 &&
+      (plan?.unselected?.length ?? 0) > 0) ||
+      (Array.isArray(adoptPicks?.only) &&
+        adoptPicks.only.length === 0 &&
+        (adoptPicks.managed_elsewhere?.length ?? 0) === 0));
+
+  // Issue 637: an install whose file picker has every file unchecked names
+  // nothing to install. plan_install.js keeps that as an empty file_ids
+  // rather than dropping it, so "none" can never fall through to the
+  // default file; Confirm waits for a file instead.
+  const noInstallFiles =
+    kind === "install" &&
+    status === "ready" &&
+    Array.isArray(modal.applyOptions?.file_ids) &&
+    modal.applyOptions.file_ids.length === 0;
 
   // The type-the-name gate (C-3): a kind listed in typedNameFor keeps
   // Confirm disabled until the user has typed back the thing they are about
@@ -132,6 +174,12 @@ export function ConfirmPlanModal({ modal, state, actions }) {
             ? "Replace"
             : confirmLabel;
 
+  // Issue 686: what Confirm does, and the command that does the same.
+  const confirmDescription =
+    kind === "switch" && plan?.flag_only
+      ? "Marks this profile as the active one; nothing is deployed or removed (lmm profile switch)."
+      : CONFIRM_DESCRIPTIONS[kind];
+
   const footer =
     status === "error"
       ? html`
@@ -158,7 +206,8 @@ export function ConfirmPlanModal({ modal, state, actions }) {
             type="button"
             class="button button--primary"
             data-action="confirm"
-            disabled=${status !== "ready" || emptyUpdatesPlan || relinkRefused || fromFileRefused || emptyCopyPlan || !nameTyped}
+            ...${describe(confirmDescription)}
+            disabled=${status !== "ready" || emptyUpdatesPlan || relinkRefused || fromFileRefused || emptyCopyPlan || collectionUpdateBlocked || emptyFillPlan || emptyRestorePlan || emptyAdoptPlan || noInstallFiles || !nameTyped}
             onClick=${actions.confirmPlan}
           >
             ${busy ? "Starting…" : (effectiveConfirmLabel ?? "Confirm")}

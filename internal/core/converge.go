@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/db"
 )
 
@@ -25,10 +26,13 @@ import (
 // an lmm cache root with no DB row at all (SourceID/ModID empty - a "sweep
 // find").
 type ConvergedFile struct {
-	Path     string `json:"path"`                // game-dir-relative
-	Reason   string `json:"reason"`              // "no longer provided by <source>/<mod>" | "dangling link into lmm cache"
-	SourceID string `json:"source_id,omitempty"` // owning mod when known ("" for sweep finds with no row)
-	ModID    string `json:"mod_id,omitempty"`
+	Path string `json:"path"` // relative to Root
+	// Root is absent for the mod_path, "install_path" for a file deployed
+	// under the game root (#629).
+	Root     domain.DeployRoot `json:"root,omitzero"`
+	Reason   string            `json:"reason"`              // "no longer provided by <source>/<mod>" | "dangling link into lmm cache"
+	SourceID string            `json:"source_id,omitempty"` // owning mod when known ("" for sweep finds with no row)
+	ModID    string            `json:"mod_id,omitempty"`
 }
 
 // ConvergeResult is convergeDeployedFiles' outcome. Removed's meaning
@@ -41,6 +45,20 @@ type ConvergedFile struct {
 // per-item failures are surfaced via the returned joined error instead.
 type ConvergeResult struct {
 	Removed []ConvergedFile `json:"removed"`
+
+	// lastCopies is every removal candidate the row pass kept because the
+	// deployed copy is the only one left (#645, lastCopyKept): verify
+	// reports each as a cache_incomplete finding. Not part of the wire
+	// document.
+	lastCopies []lastCopy
+}
+
+// lastCopy is a deployed path convergence kept because it is the last copy
+// of a lost cache member lmm cannot download again (#645): ModName is for
+// verify's finding, Reason the note.
+type lastCopy struct {
+	ConvergedFile
+	modName string
 }
 
 // convergeDeployedFiles reconciles gameDir/profileName's on-disk state
@@ -76,6 +94,22 @@ type ConvergeResult struct {
 //     deployment) is never a sweep candidate at all and simply survives,
 //     row intact.
 //
+//     A mod whose entry is there but lost files its row records (#642,
+//     lostCacheFiles) keeps every path it no longer provides: the cache is
+//     what is wrong, not the deployment, and verify reports the loss and
+//     re-downloads it. Those rows are claimed, so the sweep keeps a link
+//     the loss left dangling too.
+//
+//     A row no download can rebuild (#645, cannotRedownload: a local
+//     import, an archive variant, a row recording no source file) whose
+//     entry carries the identity marker keeps a removal candidate that is
+//     a regular file under copy or hardlink deploy (lastCopyKept): the
+//     entry lost that member - by whatever route lostCacheFiles cannot see
+//     - and the deployed copy is the only one left. It is kept, record and
+//     all, and returned in ConvergeResult.lastCopies for verify to report
+//     as cache_incomplete. A symlink into a lost member still goes:
+//     removing a dangling link loses nothing.
+//
 //  2. Sweep pass: walks gameDir for symlinks with no CLAIMED DB row - "no
 //     surviving row" (a row the row pass judged and kept, or deleted) OR
 //     "an unknown-provenance mod's row, deliberately left unclaimed" (the
@@ -103,6 +137,10 @@ type ConvergeResult struct {
 // wrapper that used to take it for them had no frontend callers left and was
 // ratcheted away in #293.
 func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, profileName string, dryRun bool) (*ConvergeResult, error) {
+	// #636: records in an unresolved prefix cannot be judged.
+	if err := refusePrefixRecords(ctx, s.db, game); err != nil {
+		return nil, err
+	}
 	mods, err := s.GetInstalledMods(ctx, game.ID, profileName)
 	if err != nil {
 		return nil, fmt.Errorf("getting installed mods: %w", err)
@@ -120,16 +158,20 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 	// enabled AND disabled: a disabled mod's rows may still linger (disable
 	// undeploys files but doesn't always clear every row), and its cache
 	// entry may still legitimately claim a path some OTHER mod's row names.
-	provided := make(map[string]bool)
+	provided := make(map[domain.DeployPath]bool)
 	// unknownProvenance holds every mod (by ModKey) whose cache entry is
 	// wholly absent - see the row-pass doc above (Finding 2): such a mod's
 	// rows must be skipped, not judged "no longer provided".
 	unknownProvenance := make(map[string]bool)
+	// own is each mod's own deployable set (#642): what its entry still
+	// provides, for lostCacheFiles' judgement of an entry that cannot vouch
+	// for its files by their markers.
+	own := make(map[string]map[domain.DeployPath]bool, len(mods))
 	for _, m := range mods {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		files, err := deployableFiles(gameCache, gameAdapter, game, m.SourceID, m.ID, m.Version)
+		files, err := deployableFiles(gameCache, gameAdapter, game, modCacheKey(game.ID, m.Mod), m.ModType)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				unknownProvenance[domain.ModKey(m.SourceID, m.ID)] = true
@@ -137,9 +179,12 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 			}
 			return nil, fmt.Errorf("listing deployable files for %s: %w", domain.ModKey(m.SourceID, m.ID), err)
 		}
+		mine := make(map[domain.DeployPath]bool, len(files))
 		for _, f := range files {
-			provided[f] = true
+			provided[f.path] = true
+			mine[f.path] = true
 		}
+		own[domain.ModKey(m.SourceID, m.ID)] = mine
 	}
 
 	method, err := s.GetEffectiveLinkMethod(ctx, game, profileName)
@@ -161,7 +206,7 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 	if err != nil {
 		return nil, err
 	}
-	var kept func(path string, m domain.InstalledMod, jd deployedJudge) (PurgeKeptPath, bool)
+	var kept func(path domain.DeployPath, m domain.InstalledMod, jd deployedJudge) (PurgeKeptPath, bool)
 	if recordedOnly {
 		records, err := s.db.DeployedPathRecords(ctx, game.ID)
 		if err != nil {
@@ -172,17 +217,17 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 			return nil, err
 		}
 		installer := s.getInstaller(game)
-		kept = func(path string, m domain.InstalledMod, jd deployedJudge) (PurgeKeptPath, bool) {
-			row := db.DeployedPath{RelativePath: filepath.ToSlash(path), SourceID: m.SourceID, ModID: m.ID}
+		kept = func(path domain.DeployPath, m domain.InstalledMod, jd deployedJudge) (PurgeKeptPath, bool) {
+			row := db.DeployedPath{Path: path, SourceID: m.SourceID, ModID: m.ID}
 			// #469 (b), as the recorded-only purge judges it: a regular
 			// file where this profile recorded a link is the user's - by the
 			// method the mod's row was deployed with, as recordedPaths
 			// reads it. The #466 judge cannot say so: a link's record
 			// carries no fingerprint.
-			if m.LinkMethod == domain.LinkSymlink && !installer.notLinkerOwned(game, row.RelativePath) && replacedLink(filepath.Join(game.ModPath, path)) {
-				return PurgeKeptPath{Path: row.RelativePath, Reason: PurgeKeptUserFile, Note: replacedLinkNote}, true
+			if m.LinkMethod == domain.LinkSymlink && !installer.notLinkerOwned(game, path.Rel) && replacedLink(deployTarget(game, path)) && !ownCopy(ctx, jd, path, deployTarget(game, path)) {
+				return keptPathOf(path, PurgeKeptPath{Reason: PurgeKeptUserFile, Note: replacedLinkNote}), true
 			}
-			return keptPath(ctx, row, profileName, live, recordsUnder(game, game, records[row.RelativePath]), listed, others, installer, jd)
+			return keptPath(ctx, row, profileName, live, recordsUnder(game, game, records[path]), listed, others, installer, jd)
 		}
 	}
 
@@ -195,7 +240,7 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 	}
 
 	result := &ConvergeResult{}
-	handled := make(map[string]bool) // every row path the row pass actually judged (kept or removed)
+	handled := make(map[domain.DeployPath]bool) // every row path the row pass actually judged (kept or removed)
 	var errs []error
 
 	cacheRoots := s.cacheRoots(game)
@@ -205,12 +250,28 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		rows, err := s.GetDeployedFilesForMod(ctx, game.ID, profileName, m.SourceID, m.ID)
+		rows, err := s.db.GetDeployedFilesForMod(ctx, game.ID, profileName, m.SourceID, m.ID)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("getting deployed files for %s: %w", domain.ModKey(m.SourceID, m.ID), err))
 			continue
 		}
 		unknown := unknownProvenance[domain.ModKey(m.SourceID, m.ID)]
+		// #642: a mod whose entry lost files keeps every path it no longer
+		// provides - its cache, not its deployment, is what is wrong, and
+		// verify reports it and re-downloads it. Kept, never removed, and
+		// claimed, so the sweep below does not take a now-dangling link
+		// either.
+		lostEntry := !unknown && s.entryLostFiles(gameCache, game, &m, rows, own, strandedPaths, provided, &errs)
+		// #645: a row lmm cannot download again keeps a copy the removal
+		// would otherwise take - see lastCopyKept. Asked lazily, once.
+		var irreplaceableAsked, irreplaceableRow bool
+		irreplaceable := func() bool {
+			if !irreplaceableAsked {
+				irreplaceableAsked = true
+				irreplaceableRow = cannotRedownload(&m) && stampedEntry(gameCache.ModPath(modCacheKey(game.ID, m.Mod)))
+			}
+			return irreplaceableRow
+		}
 		for _, path := range rows {
 			// A deployed_files row is bookkeeping, not truth: a corrupted or
 			// hand-edited relative_path (absolute, or escaping the game dir
@@ -220,7 +281,7 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 			// deleting records based on corrupt data is its own hazard; the
 			// error surfaces it to the user as a verify warning via the
 			// joined-error path instead.
-			if !filepath.IsLocal(path) {
+			if !filepath.IsLocal(filepath.FromSlash(path.Rel)) {
 				errs = append(errs, fmt.Errorf("skipping unsafe deployed-file record %q for %s/%s", path, m.SourceID, m.ID))
 				continue
 			}
@@ -235,17 +296,18 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 				continue
 			}
 			handled[path] = true
-			if provided[path] {
+			if provided[path] || lostEntry {
 				continue
 			}
 
 			cf := ConvergedFile{
-				Path:     path,
+				Path:     relOf(path),
+				Root:     rootOf(path),
 				Reason:   fmt.Sprintf("no longer provided by %s/%s", m.SourceID, m.ID),
 				SourceID: m.SourceID,
 				ModID:    m.ID,
 			}
-			dstPath := filepath.Join(game.ModPath, path)
+			dstPath := deployTarget(game, path)
 			// #466: the user's file is kept, reported, and no longer
 			// tracked, as a purge does it - asked first, so a changed file
 			// another game also records is reported as the user's (review
@@ -259,7 +321,7 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 					if err := s.db.DeleteDeployedFile(ctx, game.ID, profileName, path); err != nil {
 						errs = append(errs, fmt.Errorf("deleting deployed-file record for %s: %w", path, err))
 					} else if store := s.originalsStoreFor(game.ID); store != nil {
-						store.markKeptUser(filepath.ToSlash(path))
+						store.markKeptUser(path)
 					}
 				}
 				continue
@@ -287,18 +349,27 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 					continue
 				}
 			}
+			// #645: the removal would take the last copy of a member the
+			// entry lost and no download can put back. Kept, record and
+			// all, and reported by verify as cache_incomplete.
+			if irreplaceable() && lastCopyKept(m.LinkMethod, method, dstPath) {
+				kept := cf
+				kept.Reason = deployedGoneNote([]domain.DeployPath{path})
+				result.lastCopies = append(result.lastCopies, lastCopy{ConvergedFile: kept, modName: m.Name})
+				continue
+			}
 			if dryRun {
 				result.Removed = append(result.Removed, cf)
 				continue
 			}
 
-			if err := lnk.Undeploy(dstPath); err != nil {
+			if err := removeDeployed(linkerFor(lnk, game, path), dstPath, j.verdict == deployedOurs && j.regular); err != nil {
 				errs = append(errs, fmt.Errorf("undeploying %s: %w", path, err))
 				continue
 			}
 			if j.verdict == deployedUnverified {
 				if store := s.originalsStoreFor(game.ID); store != nil {
-					store.noteUnverified(filepath.ToSlash(path), j.legacy)
+					store.noteUnverified(path, j.legacy)
 				}
 			}
 			// Coordinator ruling on review note 13: a convergence removes
@@ -306,7 +377,9 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 			// back at the same moment - the same contract uninstall and
 			// purge follow.
 			if store := s.originalsStoreFor(game.ID); store != nil {
-				if _, err := store.release(OriginalRootModPath, filepath.ToSlash(path), dstPath); err != nil {
+				root, rel := originalRootOf(path)
+				if _, err := store.release(root, rel, dstPath); err != nil {
+
 					store.noteFailure(fmt.Sprintf(
 						"could not put back the file lmm replaced at %s; `lmm snapshot restore` can still do it: %v", dstPath, err))
 				}
@@ -364,7 +437,7 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 		if relErr != nil {
 			return nil
 		}
-		if handled[rel] {
+		if handled[domain.ModPathFile(rel)] {
 			return nil // row pass already decided this path's fate
 		}
 
@@ -398,7 +471,7 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 			return nil
 		}
 		result.Removed = append(result.Removed, cf)
-		_ = s.db.DeleteDeployedFile(ctx, game.ID, profileName, rel) // best-effort: no row typically exists here
+		_ = s.db.DeleteDeployedFile(ctx, game.ID, profileName, domain.ModPathFile(rel)) // best-effort: no row typically exists here
 
 		return nil
 	})
@@ -415,17 +488,66 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 	return result, nil
 }
 
+// entryLostFiles reports whether m's cache entry lost files the row pass
+// would otherwise judge by (#642): asked only when some of its recorded
+// rows is a removal candidate, so a mod whose entry provides everything it
+// deployed costs nothing. A check that fails is collected into errs and
+// reads as lost - never remove what cannot be judged.
+func (s *Service) entryLostFiles(gameCache *cache.Cache, game *domain.Game, m *domain.InstalledMod, rows []domain.DeployPath, own map[string]map[domain.DeployPath]bool, stranded, provided map[domain.DeployPath]bool, errs *[]error) bool {
+	candidate := false
+	for _, p := range rows {
+		if !provided[p] && !stranded[p] {
+			candidate = true
+			break
+		}
+	}
+	if !candidate {
+		return false
+	}
+	key := domain.ModKey(m.SourceID, m.ID)
+	lost, err := lostCacheFiles(gameCache, modCacheKey(game.ID, m.Mod), m.FileIDs, func() ([]domain.DeployPath, error) {
+		return unprovidedPaths(rows, own[key], stranded), nil
+	})
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("checking the cache entry of %s: %w", key, err))
+		return true
+	}
+	return len(lost) > 0
+}
+
+// cannotRedownload reports whether no download can rebuild m's cache entry
+// (#645): a local import has no source, an archive variant's tree is an
+// archive its source does not list (#644), and a row that records no
+// source file has nothing to name to a download.
+func cannotRedownload(m *domain.InstalledMod) bool {
+	return !redownloadRepairs(m) || len(m.FileIDs) == 0
+}
+
+// lastCopyKept reports whether the deployed file at dst, a removal
+// candidate of a row lmm cannot download again whose entry carries the
+// identity marker, is the last copy of the member its entry lost (#645):
+// the mod was deployed by copy or hard link - by its row's recorded method
+// or the profile's effective one - and dst is a regular file, not a link.
+// A symlink into a lost member is dangling, and removing it loses nothing.
+func lastCopyKept(rowMethod, method domain.LinkMethod, dst string) bool {
+	if rowMethod == domain.LinkSymlink && method == domain.LinkSymlink {
+		return false
+	}
+	info, err := os.Lstat(dst)
+	return err == nil && info.Mode().IsRegular()
+}
+
 // strandedRowPaths is the paths of profileName's deployed-file rows in game
 // that were recorded under a mod_path other than its current one (#451).
-func (s *Service) strandedRowPaths(ctx context.Context, game *domain.Game, profileName string) (map[string]bool, error) {
+func (s *Service) strandedRowPaths(ctx context.Context, game *domain.Game, profileName string) (map[domain.DeployPath]bool, error) {
 	rows, err := s.db.ListDeployedFiles(ctx, game.ID, profileName)
 	if err != nil {
 		return nil, fmt.Errorf("listing deployed files: %w", err)
 	}
-	paths := make(map[string]bool)
+	paths := make(map[domain.DeployPath]bool)
 	for _, row := range rows {
 		if !underCurrentRoot(game, row.ModPath) {
-			paths[row.RelativePath] = true
+			paths[row.Path] = true
 		}
 	}
 	return paths, nil

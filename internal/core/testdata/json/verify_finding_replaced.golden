@@ -1,0 +1,17 @@
+{
+  "mod_id": "26886",
+  "mod_name": "TradeSkillMaster",
+  "status": "deployed_modified",
+  "note": "TradeSkillMaster: 2 of its files were replaced outside lmm (by you or another program, such as an addon's own updater), so lmm leaves them in place: Interface/AddOns/TradeSkillMaster/App/API.lua, Interface/AddOns/TradeSkillMaster/TradeSkillMaster.toc",
+  "fixable_reason": "--fix never writes over files lmm did not put there - `lmm mod restore 26886 -s curseforge` puts lmm's back, after asking",
+  "source_id": "curseforge",
+  "paths": [
+    {
+      "path": "Interface/AddOns/TradeSkillMaster/App/API.lua"
+    },
+    {
+      "path": "Interface/AddOns/TradeSkillMaster/TradeSkillMaster.toc"
+    }
+  ],
+  "restorable": true
+}

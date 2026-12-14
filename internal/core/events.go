@@ -64,6 +64,22 @@ const (
 	// OpModCopy is `lmm mod copy` - ApplyCopyMod's copy of a mod one
 	// profile has into another, without re-installing it (#437).
 	OpModCopy Op = "mod_copy"
+	// OpProfileFill is `lmm profile fill` - installing a collection
+	// profile's pending pins from archives the user downloaded by hand
+	// (#608). It runs the import's per-mod engine, so it emits the Import*
+	// phase family; Scope.Op is what tells the two apart.
+	OpProfileFill Op = "profile_fill"
+	// OpCollectionFinish is `lmm profile finish` - resolving a collection
+	// profile's items left to do (#660). It runs the import's per-mod
+	// engine, so it emits the Import* phase family; Scope.Op tells it
+	// apart.
+	OpCollectionFinish Op = "collection_finish"
+	// OpCachePrune is `lmm cache prune` - removing old cached versions of
+	// mods (#678). A flow's own prune afterwards keeps the flow's Op.
+	OpCachePrune Op = "cache_prune"
+	// OpModRestore is `lmm mod restore` - ApplyRestoreReplaced putting a
+	// mod's own files back where they were replaced outside lmm (#683).
+	OpModRestore Op = "mod_restore"
 )
 
 // Scope is embedded in every event: which operation, which mod (if any),
@@ -105,6 +121,18 @@ type StepEvent struct {
 	Phase  DeployPhase              `json:"phase"`
 	Detail string                   `json:"detail,omitempty"`
 	File   *domain.DownloadableFile `json:"file,omitempty"`
+	FilePosition
+}
+
+// FilePosition says which of one mod's files an event is about, where a
+// flow acquires several for it one after another (#664: an update's
+// UpdateDownloading ticks and its ArchiveExtracting steps). FileIndex is
+// 1-based; both are zero where the event names no file position - a
+// renderer reads that as the mod's only file. It is separate from Scope's
+// Index/Total, which are the MOD's position in its batch.
+type FilePosition struct {
+	FileIndex int `json:"file_index,omitempty"`
+	FileTotal int `json:"file_total,omitempty"`
 }
 
 // DownloadEvent is a byte/percent tick during a download. Downloaded and
@@ -117,6 +145,7 @@ type DownloadEvent struct {
 	Downloaded int64                    `json:"downloaded"`
 	TotalBytes int64                    `json:"total_bytes"`
 	Percent    float64                  `json:"percent"`
+	FilePosition
 }
 
 // ModEvent is a line about one specific mod's lifecycle — a start notice, a

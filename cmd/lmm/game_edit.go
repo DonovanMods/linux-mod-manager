@@ -18,7 +18,7 @@ import (
 
 var gameEditCmd = &cobra.Command{
 	Use:   "edit <game-id>",
-	Short: "Edit a configured game's sources, install path, mod path, adapter or loader",
+	Short: "Edit a configured game's sources, install path, mod path, adapter, loader or prefix",
 	Long: `Change which mod sources a configured game maps, and what this game's
 identifier is with each of them - the games.yaml "sources:" map.
 
@@ -92,9 +92,28 @@ those types is reported as having no installable file for this game.
 'lmm game version-types <game-id>' lists the game's types; a value that
 names none fails with that list.
 
---source, --remove-source, --adapter, --mod-path, --install-path and
---curseforge-version-type are one edit: every change is checked before any is written, so a run applies
-all of them or none. That is also what lets --mod-path and --adapter move a game onto
+--prefix sets the Wine or Proton prefix the game runs in - the directory
+holding drive_c - for state lmm writes outside the install directory (a
+Bethesda game's Plugins.txt, under AppData). Without it lmm uses Steam's
+compatdata prefix for the game's app id, from whichever Steam library has
+it, so a Steam game rarely needs one; a Heroic, Lutris or plain Wine
+install does. --prefix-user names the Windows user directory under
+drive_c/users when lmm cannot pick one itself (it uses "steamuser" in a
+Proton prefix, else the one user besides Public). '--prefix ""' and
+'--prefix-user ""' clear them. 'lmm game show' prints the prefix lmm
+resolved and where it came from.
+
+--catalog says which game in lmm's game catalog (the games 'lmm game
+detect' knows) this entry is, by its id - for an install lmm cannot
+recognise by its Steam app id or a standard game id, such as a GOG or Epic
+copy added under an id of your own: '--catalog skyrim-se'. lmm then treats
+it as that game, for example suggesting the adapter the catalog sets it up
+with. An id the catalog does not have is refused with the list of ids it
+does; '--catalog ""' clears it.
+
+--source, --remove-source, --adapter, --mod-path, --install-path,
+--curseforge-version-type, --prefix, --prefix-user and --catalog are one edit: every
+change is checked before any is written, so a run applies all of them or none. That is also what lets --mod-path and --adapter move a game onto
 bepinex, or off it, in one run.
 
 The loader is a separate edit on the command line: pass --loader, or the
@@ -111,6 +130,8 @@ Examples:
   lmm game edit valheim --loader ""
   lmm game edit wow-classic --curseforge-version-type wow-classic
   lmm game edit wow-classic --curseforge-version-type 67408
+  lmm game edit skyrim-se --prefix "~/Games/Heroic/Prefixes/default/Skyrim Special Edition"
+  lmm game edit skyrim-se --prefix ""
   lmm game edit skyrim-se --source nexusmods=skyrimspecialedition --json`,
 	Args: cobra.ExactArgs(1),
 	RunE: runGameEdit,
@@ -138,6 +159,18 @@ var (
 	// so `--curseforge-version-type ""` reaches the edit as "clear".
 	gameEditCurseForgeTypes    []string
 	gameEditCurseForgeTypesSet bool
+
+	// gameEditPrefix/PrefixUser and their Set flags are --prefix and
+	// --prefix-user (#605), Set so `""` reaches the edit as "clear".
+	gameEditPrefix        string
+	gameEditPrefixSet     bool
+	gameEditPrefixUser    string
+	gameEditPrefixUserSet bool
+
+	// gameEditCatalog/Set are --catalog (#606), Set so `""` reaches the
+	// edit as "clear".
+	gameEditCatalog    string
+	gameEditCatalogSet bool
 )
 
 func init() {
@@ -163,7 +196,13 @@ func init() {
 		"how the loader is injected: native or proton (default: read from the install directory)")
 	gameEditCmd.Flags().StringArrayVar(&gameEditCurseForgeTypes, "curseforge-version-type", nil,
 		`accept only CurseForge files of this game version type, by slug or id, e.g. wow-classic or 67408 (repeatable; replaces the list; "" clears it; see 'lmm game version-types')`)
-	markDirectoryFlags(gameEditCmd, "install-path", "mod-path")
+	gameEditCmd.Flags().StringVar(&gameEditPrefix, "prefix", "",
+		`set the game's Wine/Proton prefix, the directory holding drive_c ("" clears it, so lmm uses Steam's compatdata prefix)`)
+	gameEditCmd.Flags().StringVar(&gameEditPrefixUser, "prefix-user", "",
+		`set the Windows user directory under the prefix's drive_c/users ("" clears it, so lmm picks one)`)
+	gameEditCmd.Flags().StringVar(&gameEditCatalog, "catalog", "",
+		`say which game in lmm's game catalog this is, by its id, e.g. skyrim-se ("" clears it)`)
+	markDirectoryFlags(gameEditCmd, "install-path", "mod-path", "prefix")
 }
 
 func runGameEdit(cmd *cobra.Command, args []string) error {
@@ -171,6 +210,9 @@ func runGameEdit(cmd *cobra.Command, args []string) error {
 	gameEditModPathSet = cmd.Flags().Changed("mod-path")
 	gameEditInstallPathSet = cmd.Flags().Changed("install-path")
 	gameEditCurseForgeTypesSet = cmd.Flags().Changed("curseforge-version-type")
+	gameEditPrefixSet = cmd.Flags().Changed("prefix")
+	gameEditPrefixUserSet = cmd.Flags().Changed("prefix-user")
+	gameEditCatalogSet = cmd.Flags().Changed("catalog")
 	return withGameWriteService(cmd, args[0], func(ctx context.Context, service *core.Service) error {
 		// Changed("loader") rather than a non-empty value, so `--loader ""`
 		// is an explicit "this game has no loader after all" and reaches
@@ -193,8 +235,9 @@ func runGameEdit(cmd *cobra.Command, args []string) error {
 // sources written, loader not - expressible. The command refuses a run that
 // asks for more than one rather than picking an order.
 func doGameEditLoader(ctx context.Context, service *core.Service, gameID string, adapterSet bool) error {
-	if len(gameEditSources) > 0 || len(gameEditRemove) > 0 || adapterSet || gameEditModPathSet || gameEditInstallPathSet || gameEditCurseForgeTypesSet {
-		return fmt.Errorf("edit the loader separately: pass --loader, or --source/--remove-source/--adapter/--mod-path/--install-path/--curseforge-version-type, not both")
+	if len(gameEditSources) > 0 || len(gameEditRemove) > 0 || adapterSet || gameEditModPathSet || gameEditInstallPathSet || gameEditCurseForgeTypesSet ||
+		gameEditPrefixSet || gameEditPrefixUserSet || gameEditCatalogSet {
+		return fmt.Errorf("edit the loader separately: pass --loader, or --source/--remove-source/--adapter/--mod-path/--install-path/--curseforge-version-type/--prefix/--prefix-user/--catalog, not both")
 	}
 
 	spec, err := loaderSpecFromFlags(gameEditLoader, gameEditLoaderVersion, gameEditLoaderRuntime, gameEditLoaderBootstrap)
@@ -239,8 +282,9 @@ func doGameEditLoader(ctx context.Context, service *core.Service, gameID string,
 // the two frontends' paths.
 func doGameEdit(ctx context.Context, service *core.Service, gameID string, adapterSet bool) error {
 	editsSources := len(gameEditSources) > 0 || len(gameEditRemove) > 0
-	if !editsSources && !adapterSet && !gameEditModPathSet && !gameEditInstallPathSet && !gameEditCurseForgeTypesSet {
-		return fmt.Errorf("nothing to edit: pass --source <id>=<identifier>, --remove-source <id>, --adapter <name>, --mod-path <path>, --install-path <dir>, or --curseforge-version-type <id>")
+	if !editsSources && !adapterSet && !gameEditModPathSet && !gameEditInstallPathSet && !gameEditCurseForgeTypesSet &&
+		!gameEditPrefixSet && !gameEditPrefixUserSet && !gameEditCatalogSet {
+		return fmt.Errorf("nothing to edit: pass --source <id>=<identifier>, --remove-source <id>, --adapter <name>, --mod-path <path>, --install-path <dir>, --curseforge-version-type <id>, --prefix <dir>, --prefix-user <name>, or --catalog <id>")
 	}
 
 	game, err := service.GetGame(gameID)
@@ -289,9 +333,36 @@ func doGameEdit(ctx context.Context, service *core.Service, gameID string, adapt
 		edit.CurseForgeVersionTypes = &ids
 	}
 
+	// #605: core expands "~/" and owns the checks; "" clears.
+	if gameEditPrefixSet {
+		edit.Prefix = &gameEditPrefix
+	}
+	if gameEditPrefixUserSet {
+		edit.PrefixUser = &gameEditPrefixUser
+	}
+	// #606: core checks the id against lmm's game catalog; "" clears.
+	if gameEditCatalogSet {
+		edit.Catalog = &gameEditCatalog
+	}
+
+	// #606 review fix 1: an adapter's layout applies when a mod is
+	// ingested, so mods already installed keep the one they were installed
+	// with. Worked out before the edit (the count does not change with it)
+	// and said after it succeeds, on stderr - a warning, which in --json mode
+	// must not sit beside the document.
+	var switchWarning string
+	if adapterSet {
+		if switchWarning, err = service.AdapterSwitchWarning(ctx, game, gameEditAdapter); err != nil {
+			return err
+		}
+	}
+
 	entry, err := service.EditGame(ctx, gameID, edit)
 	if err != nil {
 		return err
+	}
+	if switchWarning != "" {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", switchWarning)
 	}
 
 	// Ruling 15: the GameListEntry document - the same row `lmm game list
@@ -334,6 +405,30 @@ func doGameEdit(ctx context.Context, service *core.Service, gameID string, adapt
 			lines = append(lines, "accepts only CurseForge game version types "+joinInts(types))
 		} else {
 			lines = append(lines, "CurseForge game version types cleared; it accepts every CurseForge file")
+		}
+	}
+	if gameEditPrefixSet {
+		if entry.Prefix == "" {
+			lines = append(lines, "prefix cleared; lmm uses Steam's compatdata prefix when it finds one")
+		} else {
+			lines = append(lines, "prefix set to "+entry.Prefix)
+		}
+	}
+	if gameEditPrefixUserSet {
+		if entry.PrefixUser == "" {
+			lines = append(lines, "prefix user cleared; lmm picks the user directory itself")
+		} else {
+			lines = append(lines, "prefix user set to "+entry.PrefixUser)
+		}
+	}
+	if gameEditPrefixSet || gameEditPrefixUserSet {
+		lines = append(lines, "  "+colorDim("run `lmm game show "+entry.ID+"` to see the prefix lmm resolves"))
+	}
+	if gameEditCatalogSet {
+		if entry.Catalog == "" {
+			lines = append(lines, "catalog entry cleared")
+		} else {
+			lines = append(lines, "catalog entry set to "+catalogLabel(service, entry.Catalog))
 		}
 	}
 	for _, line := range lines {
@@ -399,4 +494,15 @@ func sourceMapFromFlags(game *domain.Game) (map[string]string, error) {
 		sources[strings.TrimSpace(id)] = strings.TrimSpace(identifier)
 	}
 	return sources, nil
+}
+
+// catalogLabel is a catalog entry as `lmm game edit` names it: its id, and
+// the game's name beside it when the catalog has the entry.
+func catalogLabel(service *core.Service, slug string) string {
+	for _, k := range service.KnownGames() {
+		if k.Slug == slug {
+			return slug + " (" + k.Name + ")"
+		}
+	}
+	return slug
 }

@@ -31,6 +31,13 @@ var detailsCoverage = map[string]string{
 	// envelope as data, not only as the sentence.
 	"core.AmbiguousModError": "TestReportError_JSON_AmbiguousModError",
 	"core.ConflictError":     "TestReportError_JSON_ConflictError",
+	// #621: a collection needing features this lmm cannot import - the
+	// missing features, the items raising each, and the supported set.
+	"core.CollectionUnsupportedError": "TestReportError_JSON_CollectionUnsupportedError",
+	// #613: an update refused for what its origin now serves - another
+	// collection, or an older version - with both identities as data.
+	"core.CollectionUpdateMismatchError":   "TestReportError_JSON_CollectionUpdateMismatchError",
+	"core.CollectionFinishIncompleteError": "TestReportError_JSON_CollectionFinishIncompleteError",
 	// #530: update-from-file's two refusals - the advertised and matched
 	// files, and the archive that needs a version - as data.
 	"core.ArchiveMismatchError":        "TestReportError_JSON_ArchiveMismatchError",
@@ -69,6 +76,13 @@ var detailsCoverage = map[string]string{
 	// envelope as DATA, so the web UI renders the same sentences the
 	// terminal prints instead of carrying its own copy in JavaScript.
 	"core.LoaderRequiredError": "TestReportError_JSON_LoaderRequiredError",
+	// #647: an install selection spanning several versions of a mod - the
+	// refusal's code and each version with its selected files.
+	"core.MixedVersionSelectionError": "TestReportError_JSON_MixedVersionSelectionError",
+	// #614: the FOMOD question document, and the refusal no answer fixes.
+	"core.FomodChoicesRequiredError": "TestReportError_JSON_FomodChoicesRequiredError",
+	"core.PluginOrderCycleError":     "TestReportError_JSON_PluginOrderCycleError",
+	"core.FomodInstallError":         "TestReportError_JSON_FomodInstallError",
 	// #317's cross-process mutation refusal: the holder's pid/started_at
 	// reach the envelope as data, not only as the sentence.
 	"core.OperationInProgressError": "TestReportError_JSON_OperationInProgressError",
@@ -78,12 +92,19 @@ var detailsCoverage = map[string]string{
 	// #485: a profile import that saved its profile but could not install
 	// every requested mod carries the full import result on the error path.
 	"core.ProfileImportIncompleteError": "TestDoProfileImport_JSON_AFailedModIsTheEnvelope",
+	// #608: a fill whose matched mod failed, or that was refused.
+	"core.ProfileFillIncompleteError": "TestDoProfileFill_JSON_AFailedModIsTheEnvelope",
 	// #470's twin: a switch that ran to the end with a failed mod.
 	"core.ProfileSwitchIncompleteError": "TestDoProfileSwitch_JSON_AFailedModIsTheEnvelope",
 	"core.ProfileWarningsError":         "TestDoProfileSwitch_JSON_FatalAfterWarning_EnvelopeCarriesWarnings",
-	"core.SnapshotRestorePartialError":  "TestReportError_JSON_SnapshotRestorePartialError",
-	"core.SourceInUseError":             "TestReportError_JSON_SourceInUseError",
-	"core.TokenKeyError":                "TestReportError_JSON_TokenKeyError",
+	// #648: a newer lmm migrated the database under a running one - the
+	// code and both schema versions, for the web UI's restart banner.
+	"core.SchemaUpgradedError": "TestReportError_JSON_SchemaUpgradedError",
+	// #648 review: and the open's refusal of a database already that new.
+	"core.SchemaTooNewError":           "TestReportError_JSON_SchemaTooNewError",
+	"core.SnapshotRestorePartialError": "TestReportError_JSON_SnapshotRestorePartialError",
+	"core.SourceInUseError":            "TestReportError_JSON_SourceInUseError",
+	"core.TokenKeyError":               "TestReportError_JSON_TokenKeyError",
 	// #505: an update refused because its advertised file is gone upstream.
 	"core.UpdateTargetUnavailableError": "TestReportError_JSON_UpdateTargetUnavailableError",
 	// #269 Tier 3's download failure: the anonymous refusal, the

@@ -41,18 +41,20 @@ func (c *Cache) SetLogger(l *slog.Logger) {
 	c.log = l
 }
 
-// ModPath returns the path where a mod version's files are stored
-func (c *Cache) ModPath(gameID, sourceID, modID, version string) string {
-	modKey := fmt.Sprintf("%s-%s", sourceID, modID)
+// ModPath returns the path where k's files are stored.
+func (c *Cache) ModPath(k Key) string {
 	if c.gameScoped {
-		return filepath.Join(c.basePath, modKey, version)
+		return filepath.Join(c.basePath, k.modDir(), k.versionDir())
 	}
-	return filepath.Join(c.basePath, gameID, modKey, version)
+	return filepath.Join(c.basePath, k.GameID, k.modDir(), k.versionDir())
 }
 
-// Exists checks if a mod version is cached
-func (c *Cache) Exists(gameID, sourceID, modID, version string) bool {
-	path := c.ModPath(gameID, sourceID, modID, version)
+// Exists checks if a mod version is cached: k's directory exists AND is
+// k's own entry (CheckKey). A directory a colliding key wrote - the plain
+// version "1.0@abc" where k is version "1.0", variant "abc", or the other
+// way round - is not k's entry, so it reads as absent (#614).
+func (c *Cache) Exists(k Key) bool {
+	path := c.ModPath(k)
 	info, err := os.Stat(path)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -60,7 +62,7 @@ func (c *Cache) Exists(gameID, sourceID, modID, version string) bool {
 		}
 		return false
 	}
-	return info.IsDir()
+	return info.IsDir() && c.owns(path, k)
 }
 
 // ReservedPrefix marks lmm's own bookkeeping entries inside a cache version
@@ -205,8 +207,8 @@ func FileManifestsAt(versionDir string) (map[string]FileManifest, error) {
 // carries an unrecognized header parses as Recorded=false - the safe,
 // union-fallback direction - so pre-manifest entries and any future format
 // revision both degrade silently rather than misreport provenance.
-func (c *Cache) FileManifests(gameID, sourceID, modID, version string) (map[string]FileManifest, error) {
-	return fileManifestsAt(c.ModPath(gameID, sourceID, modID, version))
+func (c *Cache) FileManifests(k Key) (map[string]FileManifest, error) {
+	return fileManifestsAt(c.ModPath(k))
 }
 
 // fileManifestsAt is FileManifests' shared implementation, taking a raw
@@ -255,7 +257,7 @@ func parseManifest(body []byte) FileManifest {
 }
 
 // HasFileIDs reports whether every named source file has been fully committed
-// to the given (gameID, sourceID, modID, version) cache entry - a stronger
+// to k's cache entry - a stronger
 // guard than Exists alone, which only checks the version directory's presence
 // and can return true for a PARTIALLY populated entry (e.g. a previous
 // download run that stored file 1 of 2 before failing - each file is
@@ -282,11 +284,11 @@ func parseManifest(body []byte) FileManifest {
 // An empty/nil fileIDs degrades to Exists - there is nothing left to verify
 // beyond the directory's presence. An unverifiable ID (blank, or carrying a
 // path separator) reports false rather than being skipped.
-func (c *Cache) HasFileIDs(gameID, sourceID, modID, version string, fileIDs []string) bool {
-	if !c.Exists(gameID, sourceID, modID, version) {
+func (c *Cache) HasFileIDs(k Key, fileIDs []string) bool {
+	if !c.Exists(k) {
 		return false
 	}
-	versionDir := c.ModPath(gameID, sourceID, modID, version)
+	versionDir := c.ModPath(k)
 	for _, id := range fileIDs {
 		if !VerifiableFileID(id) {
 			return false
@@ -561,10 +563,23 @@ func MergeFingerprintPath(versionDir string) string {
 	return filepath.Join(versionDir, mergeFingerprintMarkerName)
 }
 
-// Store saves a file to the cache
-func (c *Cache) Store(gameID, sourceID, modID, version, relativePath string, content []byte) error {
-	modPath := c.ModPath(gameID, sourceID, modID, version)
+// Store saves a file to the cache. It refuses another key's entry
+// (Claim), and stamps the identity marker into an entry it creates for a
+// variant key - a variant entry without one is not its key's (CheckKey).
+func (c *Cache) Store(k Key, relativePath string, content []byte) error {
+	if err := c.Claim(k); err != nil {
+		return err
+	}
+	modPath := c.ModPath(k)
 	fullPath := filepath.Join(modPath, relativePath)
+	if k.Variant != "" {
+		if err := os.MkdirAll(modPath, 0755); err != nil {
+			return fmt.Errorf("creating cache dir: %w", err)
+		}
+		if err := StampKey(modPath, k); err != nil {
+			return err
+		}
+	}
 
 	dir := filepath.Dir(fullPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -578,7 +593,8 @@ func (c *Cache) Store(gameID, sourceID, modID, version, relativePath string, con
 	return nil
 }
 
-// ListFiles returns all files in a cached mod version.
+// ListFiles returns all regular files in a cached mod version: a symlink
+// or special file in it is never listed (#659).
 //
 // This is the choke point every consumer of a cache entry's contents goes
 // through - Installer.Install/Replace/Undeploy, DetectConflicts, `lmm
@@ -588,8 +604,8 @@ func (c *Cache) Store(gameID, sourceID, modID, version, relativePath string, con
 // ONLY markers correctly reports zero files.
 //
 // CloneMod is the sole exception and walks with includeReserved - see there.
-func (c *Cache) ListFiles(gameID, sourceID, modID, version string) ([]string, error) {
-	return walkEntries(c.ModPath(gameID, sourceID, modID, version), false)
+func (c *Cache) ListFiles(k Key) ([]string, error) {
+	return walkEntries(c.ModPath(k), false)
 }
 
 // walkEntries lists modPath's files relative to modPath. When includeReserved
@@ -612,8 +628,13 @@ func walkEntries(modPath string, includeReserved bool) ([]string, error) {
 		if !includeReserved && isReserved(d.Name()) {
 			return nil
 		}
-		// Skip symlinks to avoid traversing outside cache root
-		if d.Type()&fs.ModeSymlink != 0 {
+		// Only regular files are content (#659). A symlink could lead
+		// outside the cache root, and a FIFO, socket or device would block
+		// or misbehave in whatever opens it - a copy deploy, CloneMod - so
+		// neither is ever listed, deployed or copied. Nothing lmm writes is
+		// one; an extraction from before #658 could leave one, which `lmm
+		// verify` reports as cache_link and --fix removes.
+		if !d.Type().IsRegular() {
 			return nil
 		}
 
@@ -639,9 +660,26 @@ func walkEntries(modPath string, includeReserved bool) ([]string, error) {
 // leaving it behind after every version is gone is just litter (#190 item
 // 4). A container that still holds another version, or that never existed,
 // is left alone either way - never an error.
-func (c *Cache) Delete(gameID, sourceID, modID, version string) error {
-	modPath := c.ModPath(gameID, sourceID, modID, version)
+//
+// A directory that is another key's entry (CheckKey: a colliding key wrote
+// it) is refused with *KeyCollisionError and left alone: deleting the plain
+// version "1.0@abc" must never take variant "abc" of version "1.0" with it
+// (#614), and an uninstall must not report a removal that did not happen.
+func (c *Cache) Delete(k Key) error {
+	modPath := c.ModPath(k)
+	if _, err := os.Lstat(modPath); err == nil {
+		if err := CheckKey(modPath, k); err != nil {
+			return err
+		}
+	}
 	if err := os.RemoveAll(modPath); err != nil {
+		return fmt.Errorf("deleting cached mod: %w", err)
+	}
+	// A PublishMod that crashed between its renames left k's entry under
+	// its set-aside name; the sweep below would put it back, inside the
+	// very Delete meant to remove it. It is k's entry, so it goes too.
+	aside := filepath.Join(filepath.Dir(modPath), copyReplacedPrefix+filepath.Base(modPath))
+	if err := os.RemoveAll(aside); err != nil {
 		return fmt.Errorf("deleting cached mod: %w", err)
 	}
 	c.sweepCopyLeftovers(filepath.Dir(modPath))
@@ -671,8 +709,8 @@ func removeIfEmpty(dir string) error {
 }
 
 // GetFilePath returns the full path to a cached file
-func (c *Cache) GetFilePath(gameID, sourceID, modID, version, relativePath string) string {
-	return filepath.Join(c.ModPath(gameID, sourceID, modID, version), relativePath)
+func (c *Cache) GetFilePath(k Key, relativePath string) string {
+	return filepath.Join(c.ModPath(k), relativePath)
 }
 
 // CloneMod copies a cached mod version into another cache.
@@ -684,8 +722,8 @@ func (c *Cache) GetFilePath(gameID, sourceID, modID, version, relativePath strin
 // cache and back. Dropping the completion markers on that round trip would
 // silently downgrade a complete entry to a pre-marker one and cost a
 // redundant redownload on the next cache-first check.
-func (c *Cache) CloneMod(ctx context.Context, dest *Cache, gameID, sourceID, modID, version string) error {
-	files, err := walkEntries(c.ModPath(gameID, sourceID, modID, version), true)
+func (c *Cache) CloneMod(ctx context.Context, dest *Cache, k Key) error {
+	files, err := walkEntries(c.ModPath(k), true)
 	if err != nil {
 		return err
 	}
@@ -693,8 +731,8 @@ func (c *Cache) CloneMod(ctx context.Context, dest *Cache, gameID, sourceID, mod
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		srcPath := c.GetFilePath(gameID, sourceID, modID, version, file)
-		dstPath := dest.GetFilePath(gameID, sourceID, modID, version, file)
+		srcPath := c.GetFilePath(k, file)
+		dstPath := dest.GetFilePath(k, file)
 		if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
 			return fmt.Errorf("creating destination dir: %w", err)
 		}
@@ -705,8 +743,8 @@ func (c *Cache) CloneMod(ctx context.Context, dest *Cache, gameID, sourceID, mod
 	return nil
 }
 
-// CopyModAs copies the cache entry of sourceID/modID at version to
-// destSourceID/destModID at the same version (#590: a re-link moves a mod to
+// CopyModAs copies k's cache entry to destSourceID/destModID at the same
+// game, version and variant (#590: a re-link moves a mod to
 // a new identity, and the files it was installed from go with it). Like
 // CloneMod it carries lmm's .lmm-* markers, so the copy is as complete as
 // the original, and the original stays - another profile may still have the
@@ -715,12 +753,14 @@ func (c *Cache) CloneMod(ctx context.Context, dest *Cache, gameID, sourceID, mod
 // entry. The copy is built beside the destination and renamed into place,
 // so a failed one leaves no partial entry; an existing destination is never
 // overwritten (os.ErrExist).
-func (c *Cache) CopyModAs(ctx context.Context, gameID, sourceID, modID, destSourceID, destModID, version string) (err error) {
-	dst := c.ModPath(gameID, destSourceID, destModID, version)
+func (c *Cache) CopyModAs(ctx context.Context, k Key, destSourceID, destModID string) (err error) {
+	destKey := k
+	destKey.SourceID, destKey.ModID = destSourceID, destModID
+	dst := c.ModPath(destKey)
 	if _, statErr := os.Lstat(dst); statErr == nil {
 		return fmt.Errorf("cache entry %s: %w", dst, os.ErrExist)
 	}
-	files, err := walkEntries(c.ModPath(gameID, sourceID, modID, version), true)
+	files, err := walkEntries(c.ModPath(k), true)
 	if err != nil {
 		return err
 	}
@@ -746,9 +786,12 @@ func (c *Cache) CopyModAs(ctx context.Context, gameID, sourceID, modID, destSour
 		if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
 			return fmt.Errorf("creating destination dir: %w", err)
 		}
-		if err := copyFile(c.GetFilePath(gameID, sourceID, modID, version, file), dstPath); err != nil {
+		if err := copyFile(c.GetFilePath(k, file), dstPath); err != nil {
 			return err
 		}
+	}
+	if err := CarryCommittedFrom(tmp, c.ModPath(k)); err != nil {
+		return err
 	}
 	if err := os.Chmod(tmp, 0755); err != nil {
 		return fmt.Errorf("opening cache copy: %w", err)
@@ -759,14 +802,106 @@ func (c *Cache) CopyModAs(ctx context.Context, gameID, sourceID, modID, destSour
 	return nil
 }
 
+// PublishMod copies k's entry from c into dest, replacing dest's entry of
+// k if it has one (#614: a reinstall whose installer resolved to another
+// tree publishes the staged tree into the live cache). Like CopyModAs the
+// copy - lmm's .lmm-* markers included, as CloneMod carries them, and k's
+// identity marker stamped - is built beside the destination and renamed
+// into place, and the entry it replaces is moved aside first and back on a
+// failed rename: a failure at any point leaves dest's entry exactly as it
+// was, never deleted or half-written. A dest directory that is another
+// key's entry is refused (Claim) before anything is written.
+func (c *Cache) PublishMod(ctx context.Context, dest *Cache, k Key) (err error) {
+	if err := dest.Claim(k); err != nil {
+		return err
+	}
+	files, err := walkEntries(c.ModPath(k), true)
+	if err != nil {
+		return err
+	}
+	dst := dest.ModPath(k)
+	parent := filepath.Dir(dst)
+	if err := os.MkdirAll(parent, 0755); err != nil {
+		return fmt.Errorf("creating cache dir: %w", err)
+	}
+	dest.sweepCopyLeftovers(parent)
+	tmp, err := os.MkdirTemp(parent, copyTempPrefix+"*")
+	if err != nil {
+		return fmt.Errorf("creating cache copy: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(tmp)
+		}
+	}()
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		dstPath := filepath.Join(tmp, file)
+		if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
+			return fmt.Errorf("creating destination dir: %w", err)
+		}
+		if err := copyFile(c.GetFilePath(k, file), dstPath); err != nil {
+			return err
+		}
+	}
+	if err := os.Chmod(tmp, 0755); err != nil {
+		return fmt.Errorf("opening cache copy: %w", err)
+	}
+	if err := StampKey(tmp, k); err != nil {
+		return err
+	}
+	if err := CarryCommittedFrom(tmp, c.ModPath(k)); err != nil {
+		return err
+	}
+	// The replaced entry waits under a reserved name that says which entry
+	// it is, so a crash between the two renames leaves it for the next
+	// sweep to put back (sweepCopyLeftovers), never a missing entry.
+	old := filepath.Join(parent, copyReplacedPrefix+filepath.Base(dst))
+	if err := os.RemoveAll(old); err != nil {
+		return fmt.Errorf("clearing a replaced cache entry: %w", err)
+	}
+	hadOld := false
+	if _, statErr := os.Lstat(dst); statErr == nil {
+		if err := os.Rename(dst, old); err != nil {
+			return fmt.Errorf("moving the replaced cache entry aside: %w", err)
+		}
+		hadOld = true
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return fmt.Errorf("checking cache entry %s: %w", dst, statErr)
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		if hadOld {
+			if rerr := os.Rename(old, dst); rerr != nil {
+				c.log.Warn("restoring the replaced cache entry failed", "path", dst, "err", rerr)
+			}
+		}
+		return fmt.Errorf("publishing cache copy: %w", err)
+	}
+	if hadOld {
+		if err := os.RemoveAll(old); err != nil {
+			c.log.Debug("removing the replaced cache entry failed", "path", old, "err", err)
+		}
+	}
+	return nil
+}
+
 // copyTempPrefix names the directory CopyModAs builds a copy in, beside
 // the mod's version directories. Reserved (.lmm-*), so no walker takes it
 // for content; a version is only ever reached by its own name, never by
 // listing the container, so it is never taken for a version either.
 const copyTempPrefix = ReservedPrefix + "copy-"
 
+// copyReplacedPrefix names where PublishMod moves the entry it replaces
+// while the new one is renamed in: the prefix and the entry's own
+// directory name. Under copyTempPrefix, so the sweep finds it; never a name
+// MkdirTemp's random suffix can produce.
+const copyReplacedPrefix = copyTempPrefix + "replaced-"
+
 // sweepCopyLeftovers removes the .lmm-copy-* directories a CopyModAs that
-// crashed mid-copy left in a mod's container (#590). No copy can be in
+// crashed mid-copy left in a mod's container (#590), and puts back an
+// entry a crashed PublishMod moved aside and never replaced (#614). No copy can be in
 // flight: cache mutations run one at a time, under the Service's
 // mutation slot. Best-effort: a sweep that fails leaves litter, never an
 // error.
@@ -779,16 +914,29 @@ func (c *Cache) sweepCopyLeftovers(container string) {
 		if !e.IsDir() || !strings.HasPrefix(e.Name(), copyTempPrefix) {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(container, e.Name())); err != nil {
-			c.log.Debug("sweeping a leftover cache copy failed", "path", filepath.Join(container, e.Name()), "err", err)
+		path := filepath.Join(container, e.Name())
+		// A PublishMod that crashed after moving the replaced entry aside,
+		// before the new one took its place, left the entry missing: put
+		// it back. Only an entry whose place is taken is deleted.
+		if entry, ok := strings.CutPrefix(e.Name(), copyReplacedPrefix); ok && entry != "" && entry == filepath.Base(entry) && filepath.IsLocal(entry) {
+			target := filepath.Join(container, entry)
+			if _, err := os.Lstat(target); errors.Is(err, os.ErrNotExist) {
+				if err := os.Rename(path, target); err != nil {
+					c.log.Warn("restoring a replaced cache entry failed", "path", target, "err", err)
+				}
+				continue
+			}
+		}
+		if err := os.RemoveAll(path); err != nil {
+			c.log.Debug("sweeping a leftover cache copy failed", "path", path, "err", err)
 		}
 	}
 }
 
 // Size returns the total size of cached files for a mod version. lmm's own
 // .lmm-* bookkeeping entries are excluded, same as in ListFiles.
-func (c *Cache) Size(gameID, sourceID, modID, version string) (int64, error) {
-	modPath := c.ModPath(gameID, sourceID, modID, version)
+func (c *Cache) Size(k Key) (int64, error) {
+	modPath := c.ModPath(k)
 
 	var totalSize int64
 	err := filepath.WalkDir(modPath, func(path string, d fs.DirEntry, err error) error {

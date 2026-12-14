@@ -57,8 +57,8 @@ func newCopyOnceFixture(t *testing.T, versions map[string]string) copyOnceFixtur
 	t.Helper()
 	c := cache.New(t.TempDir())
 	for version, defaults := range versions {
-		require.NoError(t, c.Store("g", "src", "m", version, "bin/plugin.dll", []byte("assembly "+version)))
-		require.NoError(t, c.Store("g", "src", "m", version, "cfg/plugin.cfg", []byte(defaults)))
+		require.NoError(t, c.Store(cache.Key{GameID: "g", SourceID: "src", ModID: "m", Version: version}, "bin/plugin.dll", []byte("assembly "+version)))
+		require.NoError(t, c.Store(cache.Key{GameID: "g", SourceID: "src", ModID: "m", Version: version}, "cfg/plugin.cfg", []byte(defaults)))
 	}
 	root := t.TempDir()
 	game := &domain.Game{ID: "g", InstallPath: root, ModPath: root, LinkMethod: domain.LinkSymlink}
@@ -166,7 +166,7 @@ func TestInstallerFailsTheWholeInstallWhenASeedCannotBeWritten(t *testing.T) {
 // sweep. That standing is what makes "it is the user's file now" true.
 func TestCopyOnceFilesAreNeverDeployables(t *testing.T) {
 	f := newCopyOnceFixture(t, map[string]string{"1.0": "volume=5\n"})
-	files, err := deployableFiles(f.cache, copyOnceRouter{}, f.game, "src", "m", "1.0")
+	files, err := membersErr(deployableFiles(f.cache, copyOnceRouter{}, f.game, cache.Key{GameID: f.game.ID, SourceID: "src", ModID: "m", Version: "1.0"}, ""))
 	require.NoError(t, err)
 	assert.Equal(t, []string{filepath.Join("bin", "plugin.dll")}, files)
 	assert.Equal(t, []string{filepath.Join("cfg", "plugin.cfg")},

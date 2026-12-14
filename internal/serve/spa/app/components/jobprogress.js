@@ -20,14 +20,19 @@ import {
   progressFraction,
   jobStateLabel,
   mutationLabel,
-  resultTallyLabel,
+  outcomeLabel,
   resultTallyTone,
 } from "../progress.js";
 import {
+  useJobResultCollection,
   useJobResultFailures,
+  useJobResultLoader,
+  useJobResultPlugins,
+  useJobResultLoadOrders,
   useJobResultPurge,
   useJobResultVerify,
   useJobResultWarnings,
+  RESULT_WARNING_KINDS,
 } from "../jobresult.js";
 import { codeSpans } from "../errortext.js";
 import { OverwriteButton } from "./tray.js";
@@ -44,6 +49,8 @@ import {
 } from "./errordetails.js";
 import { BatchFailures } from "./batchfailures.js";
 import { PurgeResultDetails } from "./purgeresult.js";
+import { PluginListResult } from "./pluginlistresult.js";
+import { LoadOrderResults, shownLoadOrders } from "./loadorderresult.js";
 import { VerifyFixResult } from "./verifyfixresult.js";
 
 /**
@@ -65,14 +72,16 @@ export function InlineJob({
   useEffect(() => registerOrigin(origin), [origin]);
 
   const jobID = state.origins?.[origin];
-  if (!jobID) return children;
+  // A readout-only InlineJob (issue 660's Finish collection panel) has no
+  // children: nothing shows until its origin starts a job.
+  if (!jobID) return children ?? null;
 
   const summary = (state.jobsIndex ?? []).find((row) => row.id === jobID);
   // readoutElsewhere (issue 535): the surface renders the FINISHED readout
   // on a line of its own (FinishedJobReadout), so the control comes back
   // here once the job is over. While it runs the control still morphs.
   if (readoutElsewhere && summary && summary.state !== "running") {
-    return children;
+    return children ?? null;
   }
   const frame = state.jobProgress?.[jobID];
 
@@ -80,6 +89,7 @@ export function InlineJob({
     jobID=${jobID}
     summary=${summary}
     frame=${frame}
+    position=${state.jobPositions?.[jobID]}
     origin=${origin}
     actions=${actions}
     onDismiss=${() => actions.clearOrigin(origin)}
@@ -138,6 +148,7 @@ export function JobProgress({
   jobID,
   summary,
   frame,
+  position,
   origin,
   actions,
   onDismiss,
@@ -153,13 +164,25 @@ export function JobProgress({
   const resultWarnings = useJobResultWarnings(jobID, state);
   const purgeResult = useJobResultPurge(jobID, state);
   const repairResult = useJobResultVerify(jobID, state);
+  // Issue 616: what a deploy or a purge did to the game's Plugins.txt.
+  const pluginList = useJobResultPlugins(jobID, state);
+  // Issue 620: what it did to the game's file load-order lists.
+  const loadOrders = useJobResultLoadOrders(jobID, state);
   // Issues 530 and 533: every failed update item, named, with its download
   // way out (its page, and "Update from file…" when the source refused the
   // download).
   const batchFailures = useJobResultFailures(jobID, state);
+  // Issue 602: a refused install batch's loader refusal, from its result.
+  const resultLoader = useJobResultLoader(jobID, state);
+  // Issue 660: a collection job counts its collection from its result -
+  // "Recorded" for one into a profile that is not the active one, which
+  // its tally cannot say (and a clean recorded import has no tally).
+  const collection = useJobResultCollection(jobID, state);
 
   if (state === "running") {
-    const fraction = progressFraction(frame);
+    // Issue 664: an update's step is placed within its batch position
+    // (activity.js's jobPositions), so the bar moves on every step.
+    const fraction = progressFraction(frame, position);
     const label = progressText(frame) || startingLabel(summary);
     return html`
       <div
@@ -194,7 +217,9 @@ export function JobProgress({
   // Issue 423: a loader refusal's setup steps render where the failure is
   // shown, for the same reason - "Failed: needs BepInEx" alone leaves the
   // user with the one sentence that says nothing about what to do.
-  const loader = failed ? loaderSetupFor(summary?.error?.details) : null;
+  const loader = failed
+    ? loaderSetupFor(summary?.error?.details)
+    : loaderSetupFor(resultLoader);
   // Issue 513: a failed download carries the mod's page; it renders where
   // the failure is shown, like the explainers above.
   const download = failed ? downloadFailureFor(summary?.error?.details) : null;
@@ -213,11 +238,29 @@ export function JobProgress({
   // the game directory that profile's. A bare "Done" would hide the one
   // thing the user still has to do, so a switch's result warnings render
   // where it finished.
+  //
+  // Issue 633: so do a removal's - the shared paths it handed to the next
+  // mod in load order, and anything else it says the CLI prints too
+  // (jobresult.js#RESULT_WARNING_KINDS).
   const notices =
-    !failed && summary?.kind === "switch" ? resultWarnings : NO_NOTICES;
+    !failed && RESULT_WARNING_KINDS.has(summary?.kind)
+      ? resultWarnings
+      : NO_NOTICES;
+  const pluginShown =
+    !failed &&
+    Boolean(pluginList) &&
+    (pluginList.status !== "unchanged" ||
+      (pluginList.findings?.length ?? 0) > 0);
+  const loadOrdersShown = !failed && shownLoadOrders(loadOrders).length > 0;
+  // Issue 685: an adopt says which entries it skipped or could not adopt,
+  // and why, where it finished - the count alone named none of them.
+  const adoptOutcomes =
+    !failed && tally?.kind === "adopt"
+      ? [...(tally.skipped_notes ?? []), ...(tally.notes ?? [])]
+      : NO_NOTICES;
   return html`
     <div
-      class="job-progress job-progress--${tone} ${explainer || loader || downloadShown || batchFailures.length > 0 || notices.length > 0 || purgeResult || repairResult ? "job-progress--explained" : ""}"
+      class="job-progress job-progress--${tone} ${explainer || loader || downloadShown || batchFailures.length > 0 || notices.length > 0 || adoptOutcomes.length > 0 || purgeResult || repairResult || pluginShown || loadOrdersShown ? "job-progress--explained" : ""}"
       data-job=${jobID}
       data-kind=${summary?.kind}
       data-state=${state}
@@ -235,9 +278,7 @@ export function JobProgress({
               />`
             : failed
               ? `Failed: ${summary?.error?.error ?? "unknown error"}`
-              : tally
-                ? resultTallyLabel(tally)
-                : "Done"
+              : outcomeLabel(tally, collection) || "Done"
         }
       </span>
       ${
@@ -264,7 +305,19 @@ export function JobProgress({
             ${codeSpans(n)}
           </p>`,
       )}
+      ${adoptOutcomes.map(
+        (n, i) =>
+          html`<p
+            key=${i}
+            class="job-progress__explainer"
+            data-testid="adopt-outcome"
+          >
+            ${n}
+          </p>`,
+      )}
       <${PurgeResultDetails} result=${purgeResult} />
+      <${PluginListResult} result=${failed ? null : pluginList} />
+      <${LoadOrderResults} results=${failed ? null : loadOrders} />
       <${VerifyFixResult} outcome=${repairResult} />
       <${BatchFailures} failures=${batchFailures} actions=${actions} />
       ${

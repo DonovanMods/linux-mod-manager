@@ -330,7 +330,7 @@ func TestAPIEvents_DrainingServerClosesTheStream(t *testing.T) {
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
 		fmt.Sprintf("http://%s/api/v1/events", addr.String()), nil)
 	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := privateHTTPClient(t).Do(req)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = resp.Body.Close() })
 	reader := bufio.NewReader(resp.Body)

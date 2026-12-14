@@ -101,5 +101,8 @@ func TestVerify_AnEmptyProfileIsEmpty(t *testing.T) {
 	assert.Zero(t, report.Result.Mods)
 	assert.Zero(t, report.Result.External)
 	assert.Zero(t, report.Result.Unverified)
-	assert.Empty(t, report.Result.Findings)
+	// #687: the one row is the entry itself - listed, never installed,
+	// and with nothing that says it waits for an install.
+	require.Len(t, report.Result.Findings, 1)
+	assert.Equal(t, core.VerifyStatusListedNotInstalled, report.Result.Findings[0].Status)
 }

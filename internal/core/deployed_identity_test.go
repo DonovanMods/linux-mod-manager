@@ -19,6 +19,7 @@ import (
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -105,7 +106,7 @@ func removalPaths() []removalPath {
 		{"rollback", func(t *testing.T, f *legacyFixture) []string {
 			// The previous version ships only Data/k2.esp, so rolling back
 			// removes Data/k.esp.
-			require.NoError(t, f.svc.GetGameCache(f.game).Store(f.game.ID, "local", "k", "old", "Data/k2.esp", []byte("mod k2")))
+			require.NoError(t, f.svc.GetGameCache(f.game).Store(cache.Key{GameID: f.game.ID, SourceID: "local", ModID: "k", Version: "old"}, "Data/k2.esp", []byte("mod k2")))
 			require.NoError(t, f.svc.ExecForTest(ctx, `UPDATE installed_mods SET previous_version = 'old' WHERE mod_id = 'k'`))
 			plan, err := f.svc.PlanRollback(ctx, f.game, "default", "local", "k")
 			require.NoError(t, err)
@@ -132,7 +133,7 @@ func removalPaths() []removalPath {
 		}},
 		{"verify --fix convergence", func(t *testing.T, f *legacyFixture) []string {
 			// The mod no longer ships Data/k.esp, so its row is stale.
-			entry := f.svc.GetGameCache(f.game).ModPath(f.game.ID, "local", "k", "unknown")
+			entry := f.svc.GetGameCache(f.game).ModPath(cache.Key{GameID: f.game.ID, SourceID: "local", ModID: "k", Version: "unknown"})
 			require.NoError(t, os.Remove(filepath.Join(entry, "Data", "k.esp")))
 			report, err := f.svc.VerifyReport(ctx, f.game, "default", core.VerifyOptions{Fix: true, Force: true}, nil)
 			require.NoError(t, err)
@@ -166,7 +167,7 @@ func TestDeployedIdentity_EveryRemovalKeepsAFileTheUserReplaced(t *testing.T) {
 					messages := path.run(t, f)
 
 					assert.Equal(t, want, readLive(t, f.kPath()), "the user's file survives")
-					assert.True(t, containsLine(messages, "Data/k.esp", "changed after lmm deployed it"),
+					assert.True(t, containsLine(messages, "Data/k.esp", "changed"),
 						"the flow says it kept the file, and why: %q", messages)
 				})
 			}
@@ -201,7 +202,7 @@ func TestDeployedIdentity_AnUnfingerprintedRowIsRemovedAndReportedUnverified(t *
 	f.deployed(t, "default", "k", domain.LinkCopy, map[string]string{"Data/k.esp": "mod k"}, map[string]string{"Data/k.esp": "edited before v18"})
 	// With the cache entry gone the removal walks the recorded paths, and
 	// there is no cached copy to compare with.
-	require.NoError(t, os.RemoveAll(f.svc.GetGameCache(f.game).ModPath(f.game.ID, "local", "k", "unknown")))
+	require.NoError(t, os.RemoveAll(f.svc.GetGameCache(f.game).ModPath(cache.Key{GameID: f.game.ID, SourceID: "local", ModID: "k", Version: "unknown"})))
 
 	result, err := f.svc.UninstallMod(ctx, f.game, "default", "local", "k", core.UninstallOptions{})
 	require.NoError(t, err)
@@ -234,7 +235,7 @@ func TestDeployedIdentity_AnUnfingerprintedRowIsJudgedByTheCachedCopy(t *testing
 
 			if tc.kept {
 				assert.Equal(t, "edited before v18", readLive(t, f.kPath()))
-				assert.Equal(t, []string{"Data/k.esp was left in place: it differs from the mod's cached copy, and lmm recorded no checksum when it deployed it, so lmm treats it as yours"}, result.Warnings)
+				assert.Equal(t, []string{"Mod k: 1 of its files was replaced or changed outside lmm (by you or another program, such as an addon's own updater), so lmm left it in place: Data/k.esp"}, result.Warnings)
 				return
 			}
 			assert.NoFileExists(t, f.kPath())
@@ -254,7 +255,7 @@ func TestDeployedIdentity_ARowWrittenWithoutAChecksumSaysSo(t *testing.T) {
 	require.NoError(t, f.svc.ExecForTest(ctx, `UPDATE deployed_files SET mod_path = ?`, f.game.ModPath))
 	// With the cache entry gone the removal walks the recorded paths, and
 	// there is no cached copy to compare with.
-	require.NoError(t, os.RemoveAll(f.svc.GetGameCache(f.game).ModPath(f.game.ID, "local", "k", "unknown")))
+	require.NoError(t, os.RemoveAll(f.svc.GetGameCache(f.game).ModPath(cache.Key{GameID: f.game.ID, SourceID: "local", ModID: "k", Version: "unknown"})))
 
 	result, err := f.svc.UninstallMod(ctx, f.game, "default", "local", "k", core.UninstallOptions{})
 	require.NoError(t, err)
@@ -280,7 +281,7 @@ func TestDeployedIdentity_ADeployDoesNotOverwriteAFileTheUserReplaced(t *testing
 				require.NoError(t, err)
 				assert.Equal(t, "USER FILE", readLive(t, f.kPath()))
 				assert.Equal(t, "mod k2", readLive(t, filepath.Join(f.game.ModPath, "Data", "k2.esp")))
-				assert.True(t, containsLine(result.Warnings, "Data/k.esp was not replaced", "delete it, then deploy again"), "%q", result.Warnings)
+				assert.True(t, containsLine(result.Warnings, "Data/k.esp", "kept it", "lmm mod restore k -s local"), "%q", result.Warnings)
 				assert.ElementsMatch(t, []string{"Data/k.esp", "Data/k2.esp"}, f.recorded(t, "default", "k"))
 			}
 
@@ -306,13 +307,13 @@ func TestDeployedIdentity_ADeployWithPurgeDoesNotOverwriteAFileTheUserReplaced(t
 	require.NoError(t, err)
 	assert.Equal(t, "USER FILE", readLive(t, f.kPath()))
 	assert.Equal(t, "mod k2", readLive(t, filepath.Join(f.game.ModPath, "Data", "k2.esp")))
-	assert.True(t, containsLine(result.Warnings, "Data/k.esp was not replaced"), "%q", result.Warnings)
+	assert.True(t, containsLine(result.Warnings, "Data/k.esp", "kept it"), "%q", result.Warnings)
 
 	// And the next deploy still knows it is the user's.
 	result, err = f.svc.DeployProfile(ctx, f.game, "default", core.DeployOptions{}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "USER FILE", readLive(t, f.kPath()))
-	assert.True(t, containsLine(result.Warnings, "Data/k.esp was not replaced"), "%q", result.Warnings)
+	assert.True(t, containsLine(result.Warnings, "Data/k.esp", "kept it"), "%q", result.Warnings)
 }
 
 // TestDeployedIdentity_VerifyReportsAChangedFileAndFixLeavesIt: verify
@@ -331,7 +332,8 @@ func TestDeployedIdentity_VerifyReportsAChangedFileAndFixLeavesIt(t *testing.T) 
 		}
 	}
 	require.NotNil(t, found, "%+v", report.Result.Findings)
-	assert.Equal(t, "Data/k.esp", found.FileID)
+	require.Len(t, found.Paths, 1)
+	assert.Equal(t, "Data/k.esp", found.Paths[0].Path, "#683: grouped per mod, every path listed")
 	assert.Equal(t, "k", found.ModID)
 	assert.False(t, found.Fixable)
 	assert.NotEmpty(t, found.FixableReason)
@@ -365,7 +367,7 @@ func TestDeployedIdentity_ACopiedTimestampDoesNotPassForLmmsFile(t *testing.T) {
 	result, err := f.svc.UninstallMod(ctx, f.game, "default", "local", "k", core.UninstallOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, "USER!", readLive(t, f.kPath()))
-	assert.True(t, containsLine(result.Warnings, "Data/k.esp was left in place"), "%q", result.Warnings)
+	assert.True(t, containsLine(result.Warnings, "Data/k.esp", "left it in place"), "%q", result.Warnings)
 	assert.NoFileExists(t, filepath.Join(f.game.ModPath, "Data", "k2.esp"), "an untouched file still goes")
 }
 
@@ -416,7 +418,7 @@ func TestDeployedIdentity_ADeployKeepsAnUntrackedFileItCannotPreserve(t *testing
 	require.NoError(t, os.MkdirAll(filepath.Dir(f.kPath()), 0o755))
 	require.NoError(t, os.WriteFile(f.kPath(), []byte("STOCK"), 0o644))
 	f.deployed(t, "default", "k", domain.LinkCopy, map[string]string{"Data/k2.esp": "mod k2"}, nil)
-	require.NoError(t, f.svc.GetGameCache(f.game).Store(f.game.ID, "local", "k", "unknown", "Data/k.esp", []byte("mod k")))
+	require.NoError(t, f.svc.GetGameCache(f.game).Store(cache.Key{GameID: f.game.ID, SourceID: "local", ModID: "k", Version: "unknown"}, "Data/k.esp", []byte("mod k")))
 	_, err := f.svc.DeployProfile(ctx, f.game, "default", core.DeployOptions{}, nil)
 	require.NoError(t, err)
 	require.Equal(t, "mod k", readLive(t, f.kPath()))
@@ -432,7 +434,7 @@ func TestDeployedIdentity_ADeployKeepsAnUntrackedFileItCannotPreserve(t *testing
 	// user's file, so it does not replace it.
 	f.profile(t, "default", true, "k")
 	f.deployed(t, "default", "k", domain.LinkCopy, map[string]string{"Data/k2.esp": "mod k2"}, nil)
-	require.NoError(t, f.svc.GetGameCache(f.game).Store(f.game.ID, "local", "k", "unknown", "Data/k.esp", []byte("mod k")))
+	require.NoError(t, f.svc.GetGameCache(f.game).Store(cache.Key{GameID: f.game.ID, SourceID: "local", ModID: "k", Version: "unknown"}, "Data/k.esp", []byte("mod k")))
 	result, err := f.svc.DeployProfile(ctx, f.game, "default", core.DeployOptions{}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "USER FILE", readLive(t, f.kPath()))

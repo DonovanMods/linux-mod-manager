@@ -21,6 +21,7 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/stretchr/testify/require"
 )
 
@@ -61,6 +62,22 @@ type updatesSource struct {
 	hold     <-chan struct{}
 	held     chan struct{}
 	heldOnce sync.Once
+	// archives, when it holds modID-version, is that file's whole zip,
+	// served as is (#615's FOMOD installers).
+	archives map[string][]byte
+	// notice, when set, is raised once on the call's context by the first
+	// file listing or update check - a source waiting out a throttle, as
+	// its transport would say it (#671).
+	notice     *source.Notice
+	noticeOnce sync.Once
+}
+
+// raiseNotice raises s.notice on ctx, the first time it is called.
+func (s *updatesSource) raiseNotice(ctx context.Context) {
+	if s.notice == nil {
+		return
+	}
+	s.noticeOnce.Do(func() { source.Notify(ctx, *s.notice) })
 }
 
 // newUpdatesSource starts the download server.
@@ -80,6 +97,10 @@ func newUpdatesSource(t *testing.T) *updatesSource {
 		}
 		version := strings.TrimPrefix(fileID, modID+"-")
 		w.Header().Set("Content-Type", "application/zip")
+		if archive, ok := s.archives[modID+"-"+version]; ok {
+			_, _ = w.Write(archive)
+			return
+		}
 		_, _ = w.Write(zipWith(updatableModFile(modID), updatableContent(modID, version)))
 	}))
 	t.Cleanup(s.server.Close)
@@ -122,7 +143,8 @@ func (*updatesSource) GetDependencies(context.Context, *domain.Mod) ([]domain.Mo
 // selectUpdateDeployFiles is written for: the installed row's stored ID is
 // still listed under the version being moved away from, and the new
 // version's file is the unselected replacement that takes its place.
-func (*updatesSource) GetModFiles(_ context.Context, mod *domain.Mod) ([]domain.DownloadableFile, error) {
+func (s *updatesSource) GetModFiles(ctx context.Context, mod *domain.Mod) ([]domain.DownloadableFile, error) {
+	s.raiseNotice(ctx)
 	if !knownUpdatableMod(mod.ID) {
 		return nil, domain.ErrModNotFound
 	}
@@ -203,7 +225,7 @@ func newUpdatesFixtureServerWith(t *testing.T, src *updatesSource) (*Server, *co
 
 	for _, modID := range updatableModIDs {
 		fileID := updatableFileID(modID, updateFromVersion)
-		require.NoError(t, svc.GetGameCache(game).Store(game.ID, fixtureSourceID, modID, updateFromVersion,
+		require.NoError(t, svc.GetGameCache(game).Store(cache.Key{GameID: game.ID, SourceID: fixtureSourceID, ModID: modID, Version: updateFromVersion},
 			updatableModFile(modID), []byte(updatableContent(modID, updateFromVersion))))
 		require.NoError(t, svc.SaveInstalledMod(ctx, &domain.InstalledMod{
 			Mod: domain.Mod{

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
@@ -12,6 +13,9 @@ import (
 // Updater checks for and applies mod updates
 type Updater struct {
 	registry *source.Registry
+	// checks keeps the per-mod check record (#672, mod_checks.go); nil
+	// keeps none, and every mod is checked in full.
+	checks modCheckStore
 }
 
 // NewUpdater creates a new updater
@@ -35,13 +39,15 @@ func NewUpdater(registry *source.Registry) *Updater {
 // it is left out of both, and the rest of that source's check stands.
 // checkUpdates is the variant that also names those mods.
 func (u *Updater) CheckUpdates(ctx context.Context, game *domain.Game, installed []domain.InstalledMod, sink EventSink, opts UpdateCheckOptions) ([]domain.Update, error) {
-	updates, _, err := u.checkUpdates(ctx, game, installed, sink, opts)
+	updates, _, _, err := u.checkUpdates(ctx, game, installed, sink, opts)
 	return updates, err
 }
 
 // checkUpdates is CheckUpdates, also returning the installed mods their
-// source's catalog no longer has, in installed order.
-func (u *Updater) checkUpdates(ctx context.Context, game *domain.Game, installed []domain.InstalledMod, sink EventSink, opts UpdateCheckOptions) ([]domain.Update, []CatalogModRef, error) {
+// source's catalog no longer has, in installed order, and how many mods
+// were answered from their check record because their source said they
+// had not changed (#672).
+func (u *Updater) checkUpdates(ctx context.Context, game *domain.Game, installed []domain.InstalledMod, sink EventSink, opts UpdateCheckOptions) ([]domain.Update, []CatalogModRef, int, error) {
 	var checkable []domain.InstalledMod
 	for _, mod := range installed {
 		if UpdateCheckable(mod) {
@@ -50,8 +56,16 @@ func (u *Updater) checkUpdates(ctx context.Context, game *domain.Game, installed
 	}
 
 	if len(checkable) == 0 {
-		return nil, nil, nil
+		return nil, nil, 0, nil
 	}
+	// #672: a mod its source says has not changed since lmm last checked
+	// it is answered from that check's record, unless the caller asked to
+	// refresh.
+	var checks *modChecks
+	if u.checks != nil && game != nil && !opts.Refresh {
+		checks = &modChecks{store: u.checks, gameID: game.ID}
+	}
+	unchangedTotal := 0
 
 	// Group mods by source
 	bySource := make(map[string][]domain.InstalledMod)
@@ -92,7 +106,7 @@ func (u *Updater) checkUpdates(ctx context.Context, game *domain.Game, installed
 	for sourceID, mods := range bySource {
 		select {
 		case <-ctx.Done():
-			return allUpdates, nil, ctx.Err()
+			return allUpdates, nil, unchangedTotal, ctx.Err()
 		default:
 		}
 
@@ -119,14 +133,35 @@ func (u *Updater) checkUpdates(ctx context.Context, game *domain.Game, installed
 		}
 
 		var progress source.UpdateProgressFunc
+		batchTotal := len(mods)
 		if sink != nil {
-			progress = func(n, total int, name string) {
+			progress = func(n, _ int, name string) {
 				sink(UpdateCheckEvent{
-					Scope: Scope{Op: OpUpdateCheck, ModName: name, Index: n, Total: total}, SourceID: sourceID,
+					Scope: Scope{Op: OpUpdateCheck, ModName: name, Index: n, Total: batchTotal}, SourceID: sourceID,
 					GlobalIndex: batchOffset + n, GlobalTotal: globalTotal,
 				})
 			}
 		}
+
+		// #672: the mods the record answers come first, each still ticked,
+		// and the source sees only the rest - its ticks after them.
+		started := time.Now()
+		answered, unchanged, rest := checks.answerUpdates(ctx, src, sourceID, mods)
+		unchangedTotal += len(unchanged)
+		allUpdates = append(allUpdates, answered...)
+		if progress != nil && len(unchanged) > 0 {
+			for i, mod := range unchanged {
+				progress(i+1, batchTotal, mod.Name)
+			}
+			base, skip := progress, len(unchanged)
+			progress = func(n, total int, name string) { base(skip+n, total, name) }
+		}
+		if len(rest) == 0 {
+			continue
+		}
+		mods = rest
+		var checked checkedMods
+		checkCtx := checked.watch(ctx)
 
 		var updates []domain.Update
 		// #269: a source that caches remote metadata gets told whether the
@@ -134,13 +169,15 @@ func (u *Updater) checkUpdates(ctx context.Context, game *domain.Game, installed
 		// way, so this branch replaces (rather than sits beside) the
 		// progress-reporter one for such a source.
 		if refresher, ok := src.(source.RefreshingUpdateChecker); ok {
-			updates, err = refresher.CheckUpdatesRefreshing(ctx, mods, opts.Refresh, progress)
+			updates, err = refresher.CheckUpdatesRefreshing(checkCtx, mods, opts.Refresh, progress)
 		} else if rep, ok := src.(source.UpdateProgressReporter); ok && progress != nil {
-			updates, err = rep.CheckUpdatesWithProgress(ctx, mods, progress)
+			updates, err = rep.CheckUpdatesWithProgress(checkCtx, mods, progress)
 		} else {
-			updates, err = src.CheckUpdates(ctx, mods)
+			updates, err = src.CheckUpdates(checkCtx, mods)
 		}
-		allUpdates = append(allUpdates, sanitizeSourceUpdates(updates)...) // #594
+		updates = sanitizeSourceUpdates(updates) // #594
+		allUpdates = append(allUpdates, updates...)
+		checks.recordUpdates(ctx, sourceID, mods, &checked, updates, started)
 		missing, err := splitCatalogMissing(mods, err)
 		for id := range missing {
 			catalogMissing[domain.ModKey(sourceID, id)] = true
@@ -158,9 +195,9 @@ func (u *Updater) checkUpdates(ctx context.Context, game *domain.Game, installed
 	}
 
 	if len(checkErrs) > 0 {
-		return allUpdates, missingRefs, fmt.Errorf("update check had %d source error(s): %w", len(checkErrs), errors.Join(checkErrs...))
+		return allUpdates, missingRefs, unchangedTotal, fmt.Errorf("update check had %d source error(s): %w", len(checkErrs), errors.Join(checkErrs...))
 	}
-	return allUpdates, missingRefs, nil
+	return allUpdates, missingRefs, unchangedTotal, nil
 }
 
 // wrapSourceCheckError attributes a source's check failure to that source.
@@ -183,6 +220,12 @@ type UpdateCheckOptions struct {
 	// but Steam Workshop today) never see it; see
 	// source.RefreshingUpdateChecker.
 	Refresh bool
+	// NoCollectionRevision leaves CheckGameUpdateReport's collection
+	// revision check out (#673): a caller re-running a check it already
+	// reported - `lmm update` after re-linking moved mods (#590) - carries
+	// the first answer over rather than asking the collection's origin
+	// again.
+	NoCollectionRevision bool
 }
 
 // CountExternalUpdates reports how many of updates belong to EXTERNAL mods
@@ -200,33 +243,107 @@ func CountExternalUpdates(updates []domain.Update) int {
 
 // UpdateCheckable reports whether CheckUpdates will query a source for mod.
 // Two reasons it will not: the mod is pinned (a user choice, reversible with
-// `lmm mod set-update`), or it is a local import with no remote to ask.
+// `lmm mod set-update`), or it has no remote to ask: a local import, or a
+// collection's bundled item (#623), which changes only when its collection
+// is imported again.
 //
 // Exported because both interfaces need to explain the gap between "mods
 // installed" and "mods checked" - without it, a filtered mod silently vanishes
 // from update output and the user is told everything is up to date. Callers
 // must use this rather than re-testing the fields, so the reported counts can
 // never drift from what CheckUpdates actually skipped.
+//
+// A third: the mod is managed by another program (#684). That program
+// moves the files, so the version lmm recorded is not what is on disk and
+// an offer would read "update available" forever; lmm would not apply it
+// anyway. Its check is skipped, and counted (UpdateSkips.ManagedElsewhere).
 func UpdateCheckable(mod domain.InstalledMod) bool {
-	return mod.UpdatePolicy != domain.UpdatePinned && mod.SourceID != domain.SourceLocal
+	return mod.UpdatePolicy != domain.UpdatePinned && !noRemote(mod.SourceID) && !mod.ManagedElsewhere
 }
 
-// UpdateSkips counts the mods CheckUpdates will filter out, by reason. The two
+// noRemote reports whether sourceID has no remote to check for updates:
+// a local import, or a collection's bundled item (#623).
+func noRemote(sourceID string) bool {
+	return sourceID == domain.SourceLocal || sourceID == domain.SourceCollection
+}
+
+// collectionLocked reports whether prof locks mod on its collection's behalf
+// (#667): the ref is locked and from_collection. Such a mod is the
+// collection's to move, so a bulk update check never asks its source about
+// it. A nil profile (missing or unreadable) locks nothing.
+func collectionLocked(prof *domain.Profile, mod domain.InstalledMod) bool {
+	if prof == nil {
+		return false
+	}
+	ref := prof.FindRef(mod.SourceID, mod.ID)
+	return ref != nil && ref.Locked && ref.FromCollection
+}
+
+// collectionLockSkips splits installed into the mods a bulk update check
+// asks about and the count of those prof's collection locks (#667), naming
+// the collection when it locks any. A pinned or local mod is left for
+// CountUpdateSkips to count, so no mod is counted twice.
+func collectionLockSkips(prof *domain.Profile, installed []domain.InstalledMod) ([]domain.InstalledMod, UpdateSkips) {
+	var skips UpdateSkips
+	kept := make([]domain.InstalledMod, 0, len(installed))
+	for _, mod := range installed {
+		if UpdateCheckable(mod) && collectionLocked(prof, mod) {
+			skips.Locked++
+			continue
+		}
+		kept = append(kept, mod)
+	}
+	if skips.Locked > 0 {
+		skips.Collection = prof.Name
+		if prof.Collection != nil {
+			skips.Collection = firstNonEmpty(prof.Collection.Title, prof.Name)
+			_, err := updateOrigin(prof)
+			skips.CollectionSync = err == nil
+		}
+	}
+	return kept, skips
+}
+
+// UpdateSkips counts the mods CheckUpdates will filter out, by reason. They
 // are reported separately because the remedies differ: a pin can be lifted, a
-// local mod can never be checked.
+// local mod can never be checked, and a collection's lock moves with the
+// collection. Local counts a collection's bundled items (#623) too: like a
+// local import, they have no remote.
 type UpdateSkips struct {
 	Pinned int `json:"pinned"`
 	Local  int `json:"local"`
+	// Locked counts the mods the profile's collection locks (#667): a ref
+	// both locked and from_collection is never sent to its source's update
+	// check, because the collection is the update unit - `lmm profile sync
+	// --collection` moves it. A lock the user set by hand (no
+	// from_collection) is checked as before, and reported with the update's
+	// Locked flag instead. A mod already counted as pinned or local is not
+	// counted again. Set by CheckGameUpdateReport, which reads the profile;
+	// CountUpdateSkips sees only the installed rows. omitzero.
+	Locked int `json:"locked,omitzero"`
+	// Collection is the collection's name when Locked counts any mod (the
+	// collection's title, else the profile's name), so a frontend can say
+	// whose lock it is. omitempty.
+	Collection string `json:"collection,omitempty"`
+	// CollectionSync reports that the collection records an origin to
+	// update from, so `lmm profile sync --collection` (the web UI's "Update
+	// collection") is the remedy to name. False for a collection imported
+	// from a file, whose newer version is imported again. omitzero.
+	CollectionSync bool `json:"collection_sync,omitzero"`
 	// Updates counts the updates the check found but left out because the
 	// user skipped that version (#542) - UpdateCheckReport.SkippedUpdates'
 	// length. Those mods WERE checked, so Total does not include them; it is
 	// set by CheckGameUpdateReport, never by CountUpdateSkips, which sees
 	// only the installed rows. omitzero.
 	Updates int `json:"updates,omitzero"`
+	// ManagedElsewhere counts the mods managed by another program (#684),
+	// never checked: that program keeps them up to date. A mod also pinned
+	// or local counts here only. omitzero.
+	ManagedElsewhere int `json:"managed_elsewhere,omitzero"`
 }
 
 // Total is the number of mods that will not be checked at all.
-func (s UpdateSkips) Total() int { return s.Pinned + s.Local }
+func (s UpdateSkips) Total() int { return s.Pinned + s.Local + s.Locked + s.ManagedElsewhere }
 
 // updateSkippedByUser reports whether upd offers a version the user chose to
 // skip (#542): the installed row's SkippedVersion is set and upd's
@@ -308,6 +425,29 @@ type UpdateCheckReport struct {
 	// being, or already, re-linked to their one successor. Set by the
 	// frontend that ran it; omitempty.
 	AutoRelink *CatalogAutoRelink `json:"auto_relink,omitempty"`
+	// CollectionRevision is the profile's collection, checked as the
+	// update unit (#673): its latest published revision against the one
+	// installed, from one request to its origin - or why it could not be
+	// asked. The mods it locks are not checked one by one (Skipped.Locked).
+	// nil for a profile that is not a collection's. omitempty.
+	CollectionRevision *CollectionRevisionStatus `json:"collection_revision,omitempty"`
+
+	// ManualOnlyCleared names the manual-only mods (#543) this check
+	// cleared because their source now says it serves them through its API
+	// (#627): automatic downloads are available for them again, so they
+	// take part in update batches and automatic updates once more. Each is
+	// reported by the one check that cleared it; `lmm serve` keeps showing
+	// it until the user's explicit check. omitempty.
+	ManualOnlyCleared []ManualOnlyCleared `json:"manual_only_cleared,omitempty"`
+
+	// Unchanged counts the checked mods answered from what lmm recorded
+	// the last time it checked them, because their source said they had
+	// not changed since (#672): their file lists were not fetched again.
+	// An update found then is in Updates as before. A frontend says
+	// "N unchanged since the last check"; an explicit refresh (`lmm update
+	// --refresh`, the web UI's Check for updates) asks about every mod and
+	// leaves this 0. omitzero.
+	Unchanged int `json:"unchanged,omitzero"`
 }
 
 // CountUpdateSkips tallies why CheckUpdates will skip mods in installed. A mod
@@ -317,13 +457,36 @@ func CountUpdateSkips(installed []domain.InstalledMod) UpdateSkips {
 	var s UpdateSkips
 	for _, mod := range installed {
 		switch {
+		case mod.ManagedElsewhere:
+			s.ManagedElsewhere++
 		case mod.UpdatePolicy == domain.UpdatePinned:
 			s.Pinned++
-		case mod.SourceID == domain.SourceLocal:
+		case noRemote(mod.SourceID):
 			s.Local++
 		}
 	}
 	return s
+}
+
+// CountGameUpdateSkips is the skip counts a bulk update check of gameID/
+// profileName will report for installed (#667), computed without checking:
+// CountUpdateSkips' pinned and local, plus the mods the profile's
+// collection locks. A frontend saying "Checking N mods" before the check
+// runs subtracts its Total, so the number is the mods actually asked. A
+// missing or unreadable profile locks nothing, as in the check itself;
+// only a cancellation is an error.
+func (s *Service) CountGameUpdateSkips(ctx context.Context, gameID, profileName string, installed []domain.InstalledMod) (UpdateSkips, error) {
+	prof, err := s.NewProfileManager().Get(ctx, gameID, profileName)
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return UpdateSkips{}, cerr
+		}
+		prof = nil
+	}
+	_, locks := collectionLockSkips(prof, installed)
+	skips := CountUpdateSkips(installed)
+	skips.Locked, skips.Collection, skips.CollectionSync = locks.Locked, locks.Collection, locks.CollectionSync
+	return skips, nil
 }
 
 // GetAutoUpdateMods filters installed mods to those with auto-update enabled
@@ -415,7 +578,7 @@ func (s *Service) lockState(ctx context.Context, gameID, profileName, sourceID, 
 // (CheckGameUpdateReport names it in SkippedUpdates); a version newer than
 // the skipped one is reported as normal.
 func (s *Service) CheckGameUpdates(ctx context.Context, game *domain.Game, profileName string, installed []domain.InstalledMod, sink EventSink, opts UpdateCheckOptions) ([]domain.Update, error) {
-	res, err := s.checkGameUpdates(ctx, game, profileName, installed, sink, opts)
+	res, err := s.checkGameUpdates(ctx, game, profileName, installed, sink, opts, false)
 	return res.updates, err
 }
 
@@ -428,19 +591,29 @@ func (s *Service) CheckGameUpdates(ctx context.Context, game *domain.Game, profi
 // nil; the error is the check's own, returned as well so a caller can
 // branch on it (an auth failure, the exit code).
 func (s *Service) CheckGameUpdateReport(ctx context.Context, game *domain.Game, profileName string, installed []domain.InstalledMod, sink EventSink, opts UpdateCheckOptions) (*UpdateCheckReport, error) {
-	res, checkErr := s.checkGameUpdates(ctx, game, profileName, installed, sink, opts)
+	res, checkErr := s.checkGameUpdates(ctx, game, profileName, installed, sink, opts, false)
+	skipped := CountUpdateSkips(installed)
+	skipped.Locked, skipped.Collection, skipped.CollectionSync = res.locks.Locked, res.locks.Collection, res.locks.CollectionSync
 	report := &UpdateCheckReport{
-		GameID:          game.ID,
-		Profile:         profileName,
-		Updates:         res.updates,
-		Skipped:         CountUpdateSkips(installed),
-		External:        CountExternalUpdates(res.updates),
-		ExternalMissing: res.drift.missingRefs(),
-		Warnings:        res.drift.warnings,
-		CatalogMissing:  res.catalogMissing,
-		SkippedUpdates:  res.skipped,
+		GameID:            game.ID,
+		Profile:           profileName,
+		Updates:           res.updates,
+		Skipped:           skipped,
+		External:          CountExternalUpdates(res.updates),
+		ExternalMissing:   res.drift.missingRefs(),
+		Warnings:          res.drift.warnings,
+		CatalogMissing:    res.catalogMissing,
+		SkippedUpdates:    res.skipped,
+		ManualOnlyCleared: res.cleared,
+		Unchanged:         res.unchanged,
 	}
 	report.Skipped.Updates = len(res.skipped)
+	// #673: the collection is checked here, in the report a frontend shows,
+	// and not in checkGameUpdates: a plan or a single-mod check has no use
+	// for it, so it costs them no request.
+	if !opts.NoCollectionRevision {
+		report.CollectionRevision = s.collectionRevision(ctx, game, profileName, opts.Refresh)
+	}
 	if checkErr != nil {
 		report.ErrorMessage = checkErr.Error()
 		report.AuthRequired = AuthRequiredSources(checkErr)
@@ -459,23 +632,58 @@ type gameUpdateCheck struct {
 	// skipped is the updates left out of updates because the user skipped
 	// the version they offer (#542).
 	skipped []domain.Update
+	// cleared is the manual-only mods the check cleared (#627).
+	cleared []ManualOnlyCleared
+	// locks counts the mods the profile's collection locks, which were not
+	// checked (#667): Locked, Collection and CollectionSync only.
+	locks UpdateSkips
+	// unchanged counts the mods answered from their check record (#672).
+	unchanged int
 }
 
 // checkGameUpdates is CheckGameUpdates' body, also returning what
 // CheckGameUpdateReport reports beside the updates.
-func (s *Service) checkGameUpdates(ctx context.Context, game *domain.Game, profileName string, installed []domain.InstalledMod, sink EventSink, opts UpdateCheckOptions) (gameUpdateCheck, error) {
+//
+// explicit is a check of mods the user named (`lmm update <id>`, `lmm mod
+// skip-update <id>`): it asks about a collection-locked mod too, since the
+// answer - the lock's refusal naming the update - is what was asked for.
+// Every bulk check leaves such mods out before any source is asked (#667).
+func (s *Service) checkGameUpdates(ctx context.Context, game *domain.Game, profileName string, installed []domain.InstalledMod, sink EventSink, opts UpdateCheckOptions, explicit bool) (gameUpdateCheck, error) {
+	// The profile is read ONCE, before the network (#667): it says which
+	// mods the collection locks, and stamps every update's lock state below
+	// (#289 review, Minor 2). A missing/unreadable profile locks nothing,
+	// matching every other "profile load failure means unlocked" precedent
+	// (ApplyUpdate's own lock gate).
+	prof, profErr := s.NewProfileManager().Get(ctx, game.ID, profileName)
+	if profErr != nil {
+		// Ruling 16 (C): a cancelled read would leave every entry reported
+		// unlocked, which is a lie the caller acts on.
+		if cerr := ctx.Err(); cerr != nil {
+			return gameUpdateCheck{}, cerr
+		}
+		prof = nil
+	}
+	var locks UpdateSkips
+	if !explicit {
+		installed, locks = collectionLockSkips(prof, installed)
+	}
+
 	drift, err := s.readExternalDrift(ctx, game, installed)
 	if err != nil {
-		return gameUpdateCheck{drift: drift}, err
+		return gameUpdateCheck{drift: drift, locks: locks}, err
 	}
 	// #592: the sources report every mod they fetch, and the names they
 	// report are recorded on the rows - the backfill costs no request.
-	checkCtx, fetched := withFetchedCategories(ctx)
-	updates, catalogMissing, checkErr := s.NewUpdater().checkUpdates(checkCtx, game, drift.overlay(installed), sink, opts)
+	checkCtx, fetched := withFetchedMods(ctx)
+	updates, catalogMissing, unchanged, checkErr := s.NewUpdater().checkUpdates(checkCtx, game, drift.overlay(installed), sink, opts)
 	s.backfillCategoryNames(ctx, game.ID, installed, fetched)
 	// #590: each gone mod's likely new identity, one search apiece.
 	s.fillCatalogSuccessors(ctx, game.ID, installed, catalogMissing)
 	carryManualOnly(updates, installed) // #543
+	// #627: and a manual-only mod its source now says it serves is cleared
+	// - from the same fetched metadata, so with no request of its own.
+	cleared := s.clearDistributableManualOnly(ctx, game.ID, installed, updates, fetched)
+	unflagCleared(updates, cleared)
 
 	staleUpd, staleErr := s.CheckMergedPakStaleness(ctx, game, profileName)
 	if staleErr != nil && checkErr == nil {
@@ -497,20 +705,8 @@ func (s *Service) checkGameUpdates(ctx context.Context, game *domain.Game, profi
 
 	// #289: stamp each entry's lock state via lockStateFromProfile - the
 	// single seam that lets every caller (cmd/lmm's bulk table/JSON,
-	// PlanUpdate/PlanUpdateFrom) drop its own profile scan. The profile is
-	// loaded ONCE here (#289 review, Minor 2), not once per entry - a
-	// missing/unreadable profile leaves every entry unlocked, matching every
-	// other "profile load failure means unlocked" precedent (ApplyUpdate's
-	// own lock gate, applySingleUpdate before this task).
-	prof, profErr := s.NewProfileManager().Get(ctx, game.ID, profileName)
-	if profErr != nil {
-		// Ruling 16 (C): a cancelled read would leave every entry reported
-		// unlocked, which is a lie the caller acts on; the cancellation
-		// outranks checkErr, which under a cancelled ctx is derived from it.
-		if cerr := ctx.Err(); cerr != nil {
-			return gameUpdateCheck{updates: updates, drift: drift, catalogMissing: catalogMissing}, cerr
-		}
-	}
+	// PlanUpdate/PlanUpdateFrom) drop its own profile scan, from the
+	// profile read once above.
 	for i := range updates {
 		locked, lockedVersion := lockStateFromProfile(prof, updates[i].InstalledMod.SourceID, updates[i].InstalledMod.ID)
 		if locked {
@@ -520,7 +716,7 @@ func (s *Service) checkGameUpdates(ctx context.Context, game *domain.Game, profi
 	}
 
 	offered, skipped := splitSkippedUpdates(installed, updates)
-	return gameUpdateCheck{updates: offered, drift: drift, catalogMissing: catalogMissing, skipped: skipped}, checkErr
+	return gameUpdateCheck{updates: offered, drift: drift, catalogMissing: catalogMissing, skipped: skipped, cleared: cleared, locks: locks, unchanged: unchanged}, checkErr
 }
 
 // splitSkippedUpdates separates the updates offering a version the user

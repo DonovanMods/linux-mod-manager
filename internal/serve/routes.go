@@ -18,21 +18,42 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/v1/mods/{source}/{id}", s.wrap(s.handleAPIModDetail))
 	s.mux.Handle("GET /api/v1/mods/{source}/{id}/files", s.wrap(s.handleAPIModFiles))
 	s.mux.Handle("GET /api/v1/mods/{source}/{id}/versions", s.wrap(s.handleAPIModVersions))
+	// A FOMOD question's option images, for the installer wizard (#615,
+	// api_fomod_images.go): read-only, and only what core kept.
+	s.mux.Handle("GET /api/v1/fomod/images", s.wrap(s.handleAPIFomodImage))
 	// The mod panel's category picker suggestions (#592, api_mod_category.go).
 	s.mux.Handle("GET /api/v1/categories", s.wrap(s.handleAPICategories))
 	s.mux.Handle("GET /api/v1/search", s.wrap(s.handleAPISearch))
+	s.mux.Handle("GET /api/v1/search/collections", s.wrap(s.handleAPISearchCollections))
 	s.mux.Handle("GET /api/v1/updates", s.wrap(s.handleAPIUpdates))
 	// lmm's own release, not a mod's (#568, api_release.go).
-	s.mux.Handle("GET /api/v1/updates/lmm", s.wrap(s.handleAPIReleaseStatus))
+	s.mux.Handle("GET /api/v1/updates/lmm", s.wrapNoDB(s.handleAPIReleaseStatus))
+	// lmm-serve.service and the lmm binary it runs (#649, api_service.go):
+	// no database, so it answers past #648's schema gate, where it says
+	// which binary the service should be restarted onto.
+	s.mux.Handle("GET /api/v1/service", s.wrapNoDB(s.handleAPIServiceStatus))
 	// Setup > Updates' "Update automatically" switch (#586): a
 	// single-step config.yaml write, answered with the status above.
 	s.mux.Handle("PUT /api/v1/settings/auto-update", s.wrap(s.handleAPIAutoUpdateSetting))
+	// Setup > Storage (#678, api_cache.go): the cache's size and what a
+	// prune frees, and cache.keep_previous_versions - a single-step
+	// config.yaml write answered with that status.
+	s.mux.Handle("GET /api/v1/cache", s.wrap(s.handleAPICacheStatus))
+	s.mux.Handle("PUT /api/v1/settings/cache", s.wrap(s.handleAPICacheSetting))
+	// Setup > Games' "Unknown games" (#687, kind_game_prune.go): lmm's
+	// records of a game id games.yaml does not list. Not under
+	// /api/v1/games/, where it would shadow a game with that id.
+	s.mux.Handle("GET /api/v1/unknown-games", s.wrap(s.handleAPIUnknownGames))
 	// The web UI showed the automatic update's notice (#586): told once,
 	// for every frontend.
-	s.mux.Handle("POST /api/v1/updates/lmm/notice", s.wrap(s.handleAPIAutoUpdateNotice))
+	s.mux.Handle("POST /api/v1/updates/lmm/notice", s.wrapNoDB(s.handleAPIAutoUpdateNotice))
 	s.mux.Handle("GET /api/v1/profiles", s.wrap(s.handleAPIProfiles))
 	s.mux.Handle("GET /api/v1/health", s.wrap(s.handleAPIHealth))
 	s.mux.Handle("GET /api/v1/conflicts", s.wrap(s.handleAPIConflicts))
+	// The Conflicts card's "Mark as intended" and "Unmark" (#668,
+	// api_known_conflicts.go): single-step profile writes, no job.
+	s.mux.Handle("POST /api/v1/conflicts/mark", s.wrap(s.handleAPIConflictsMark))
+	s.mux.Handle("POST /api/v1/conflicts/unmark", s.wrap(s.handleAPIConflictsUnmark))
 	// The two plan-free toggles (kind_toggle.go). They are registered as
 	// two literal routes rather than one {action} wildcard so the table
 	// stays closed: an unknown action reaches the /api/v1/ fallback's JSON
@@ -53,6 +74,16 @@ func (s *Server) routes() {
 	// same single-step settings shape as the four above.
 	s.mux.Handle("POST /api/v1/mods/{source}/{id}/skip-update", s.wrap(s.handleAPIModSkipUpdate))
 	s.mux.Handle("POST /api/v1/mods/{source}/{id}/unskip-update", s.wrap(s.handleAPIModUnskipUpdate))
+	// #684: hand a mod to another program, and take it back - the same
+	// single-step settings shape (api_managed_elsewhere.go).
+	s.mux.Handle("POST /api/v1/mods/{source}/{id}/managed-elsewhere", s.wrap(s.handleAPIModManagedElsewhere))
+	s.mux.Handle("POST /api/v1/mods/{source}/{id}/managed-elsewhere/clear", s.wrap(s.handleAPIModManagedElsewhereClear))
+	// #667: the same skip for every offered update at once, and its undo.
+	s.mux.Handle("POST /api/v1/updates/skip-all", s.wrap(s.handleAPIUpdatesSkipAll))
+	s.mux.Handle("POST /api/v1/updates/unskip-all", s.wrap(s.handleAPIUpdatesUnskipAll))
+	// #679: Dismiss on the Updates card's informational notices - forgets
+	// the server's in-memory notice, no DB write (api_notices.go).
+	s.mux.Handle("POST /api/v1/updates/notices/dismiss", s.wrap(s.handleAPIUpdatesNoticesDismiss))
 	// The profiles modal's write half (api_profiles.go). Each is a
 	// sanctioned single-step mutation answering with the same
 	// core.ProfileResult document its `lmm profile ...` twin emits; the
@@ -61,16 +92,29 @@ func (s *Server) routes() {
 	s.mux.Handle("POST /api/v1/profiles", s.wrap(s.handleAPIProfileCreate))
 	s.mux.Handle("DELETE /api/v1/profiles/{name}", s.wrap(s.handleAPIProfileDelete))
 	s.mux.Handle("GET /api/v1/profiles/{name}/export", s.wrap(s.handleAPIProfileExport))
+	s.mux.Handle("GET /api/v1/profiles/{name}/bundle-candidates", s.wrap(s.handleAPIProfileBundleCandidates))
+	s.mux.Handle("POST /api/v1/profiles/{name}/collection", s.wrap(s.handleAPIProfileCollection))
 	s.mux.Handle("POST /api/v1/profiles/{name}/rename", s.wrap(s.handleAPIProfileRename))
 	s.mux.Handle("POST /api/v1/profiles/{name}/duplicate", s.wrap(s.handleAPIProfileDuplicate))
 	s.mux.Handle("POST /api/v1/profiles/{name}/set-default", s.wrap(s.handleAPIProfileSetDefault))
 	s.mux.Handle("POST /api/v1/profiles/{name}/reorder", s.wrap(s.handleAPIProfileReorder))
+	// The reorder modal's Plugins tab (api_plugins.go, #617): a Bethesda
+	// game's effective plugin order, and `lmm plugins`'s edits to it.
+	s.mux.Handle("GET /api/v1/profiles/{name}/plugins", s.wrap(s.handleAPIProfilePlugins))
+	s.mux.Handle("POST /api/v1/profiles/{name}/plugins", s.wrap(s.handleAPIProfilePluginEdit))
+	// The reorder modal's load-order tabs (api_loadorders.go, #620): a
+	// game's file load orders (Cyberpunk 2077's archives), and `lmm
+	// load-order`'s edits to them.
+	s.mux.Handle("GET /api/v1/profiles/{name}/todos", s.wrap(s.handleAPIProfileTodos))
+	s.mux.Handle("GET /api/v1/profiles/{name}/load-orders", s.wrap(s.handleAPIProfileLoadOrders))
+	s.mux.Handle("POST /api/v1/profiles/{name}/load-orders", s.wrap(s.handleAPIProfileLoadOrderEdit))
 	// The Setup surface's game half (api_games.go): the chooser's listing,
 	// the add form's catalog search and its write, and the Steam detect
 	// scan in its two halves. None is game-scoped - they are how a game
 	// comes to exist - so none resolves a ?game= selection.
 	// The folder chooser's read-only listing (#529, api_fs_dirs.go).
 	s.mux.Handle("GET /api/v1/fs/dirs", s.wrap(s.handleAPIFsDirs))
+	s.mux.Handle("GET /api/v1/fs/downloads", s.wrap(s.handleAPIFsDownloads))
 	s.mux.Handle("GET /api/v1/games", s.wrap(s.handleAPIGames))
 	s.mux.Handle("POST /api/v1/games", s.wrap(s.handleAPIGameAdd))
 	// The source<->game mapping (#326, epic live review C-4): the one part
@@ -80,6 +124,7 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/v1/games/{id}", s.wrap(s.handleAPIGameDetail))
 	s.mux.Handle("PUT /api/v1/games/{id}", s.wrap(s.handleAPIGameSources))
 	s.mux.Handle("GET /api/v1/games/catalog", s.wrap(s.handleAPIGamesCatalog))
+	s.mux.Handle("GET /api/v1/games/known", s.wrap(s.handleAPIKnownGames))
 	s.mux.Handle("GET /api/v1/games/detect", s.wrap(s.handleAPIGamesDetect))
 	s.mux.Handle("POST /api/v1/games/detect", s.wrap(s.handleAPIGameDetectApply))
 	// The Setup page's default-game set/clear (#333, added on top of task
@@ -142,14 +187,14 @@ func (s *Server) routes() {
 	// The activity tray's index (api_activity.go). GET and POST on the same
 	// path are two routes to net/http's method-aware mux, so the index sits
 	// beside the mutation entry point rather than needing a path of its own.
-	s.mux.Handle("GET /api/v1/jobs", s.wrap(s.handleAPIJobs))
-	s.mux.Handle("GET /api/v1/jobs/{id}", s.wrap(s.handleAPIJobStatus))
-	s.mux.Handle("GET /api/v1/jobs/{id}/events", s.wrap(s.handleAPIJobEvents))
+	s.mux.Handle("GET /api/v1/jobs", s.wrapNoDB(s.handleAPIJobs))
+	s.mux.Handle("GET /api/v1/jobs/{id}", s.wrapNoDB(s.handleAPIJobStatus))
+	s.mux.Handle("GET /api/v1/jobs/{id}/events", s.wrapNoDB(s.handleAPIJobEvents))
 	// The multiplexed session stream (api_activity.go). It sits beside the
 	// per-job stream above rather than replacing it: this one summarises
 	// every job's lifecycle for the tray, that one carries one job's full
 	// typed events for whoever opened it.
-	s.mux.Handle("GET /api/v1/events", s.wrap(s.handleAPIEvents))
+	s.mux.Handle("GET /api/v1/events", s.wrapNoDB(s.handleAPIEvents))
 	// The /api/v1/ subtree fallback must be registered LAST in spirit
 	// (net/http's most-specific-pattern-wins makes the order irrelevant in
 	// fact): it claims every /api/v1 path no route above took, so no API

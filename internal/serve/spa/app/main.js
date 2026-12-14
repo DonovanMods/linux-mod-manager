@@ -12,7 +12,9 @@ import {
   parseLocation,
   onRouteChange,
   navigate,
+  contextPath,
   documentTitle,
+  modPageKey,
 } from "./router.js";
 import { currentTheme, setTheme } from "./theme.js";
 import { installTooltips } from "./tooltip.js";
@@ -25,26 +27,40 @@ import {
   startToggle as startToggleJob,
   setModLock as apiSetModLock,
   skipModUpdate as apiSkipModUpdate,
+  markConflictsKnown as apiMarkConflictsKnown,
+  unmarkConflictsKnown as apiUnmarkConflictsKnown,
   unskipModUpdate as apiUnskipModUpdate,
+  skipAllUpdates as apiSkipAllUpdates,
+  unskipAllUpdates as apiUnskipAllUpdates,
+  dismissUpdateNotices as apiDismissUpdateNotices,
   clearModLock as apiClearModLock,
   setModUpdatePolicy as apiSetModUpdatePolicy,
   setModConvert as apiSetModConvert,
+  setModManagedElsewhere as apiSetModManagedElsewhere,
+  clearModManagedElsewhere as apiClearModManagedElsewhere,
   setModCategory as apiSetModCategory,
   getModDetail,
   getModFiles,
   getModVersions,
   search as apiSearch,
+  searchCollections as apiSearchCollections,
   uploadArchive,
   deleteUpload,
   maxUploadBytes,
   ApiError,
   NoAnswerError,
   launchGame as apiLaunchGame,
+  jobStatus,
 } from "./api.js";
+import { fomodQuestionFor, mergeQuestions } from "./fomod.js";
+import { failuresOf } from "./itemfailures.js";
+import { conflictPairs } from "./conflicts.js";
 import { DEPLOY_ORIGIN } from "./components/topbar.js";
 import { PLAY_NOT_ACTIVE_REASON } from "./components/playbutton.js";
 import { updateFromFileInputID } from "./components/updatefromfile.js";
 import { copyReplaces } from "./components/plan_mod_copy.js";
+import { openRestoreReplaced } from "./components/plan_mod_restore.js";
+import { importSwitches } from "./components/plan_profile_import.js";
 import {
   fetchJobResult,
   readoutHasNextStep,
@@ -52,18 +68,28 @@ import {
 } from "./jobresult.js";
 import {
   deferredHealthRetryMillis,
+  detachedProgressDelayMillis,
   succeededOriginReleaseMillis,
   holdSucceededReadouts,
   toastDismissMillis,
   unreadRereadDelayMillis,
 } from "./timers.js";
-import { resultTallyLabel, resultTallyTone } from "./progress.js";
+import {
+  collectionTallyLabel,
+  isCollectionTally,
+  jobTitle,
+  outcomeLabel,
+  resultTallyTone,
+} from "./progress.js";
 import { resolveGamePath } from "./navigation.js";
+import { hydratedTodos, liveTodosKey } from "./livetodos.js";
 import { RELEVANCE, effectiveSort, knownSort } from "./searchsort.js";
+import { COLLECTIONS, MODS, knownSearchType } from "./searchtype.js";
 import {
   connectActivity,
   isOriginMounted,
   mountedOriginsSnapshot,
+  onOriginLeft,
   registerOrigin,
 } from "./activity.js";
 import {
@@ -331,6 +357,7 @@ async function hydrate(route, { rehydrate = false } = {}) {
     "health",
     "conflicts",
     "snapshots",
+    "todos",
   ]);
   const load = (key, path, opts) =>
     loadSlice(seq, homeClaim, key, path, context, {
@@ -349,7 +376,23 @@ async function hydrate(route, { rehydrate = false } = {}) {
     // is - one hydrate, one set of fetchErrors, and a card that can
     // tell "no snapshots" from "couldn't list them".
     load("snapshots", "/api/v1/snapshots"),
+    // issue 660: the route profile's collection items left to finish, for
+    // the Profile card's "Finish collection" - not one of the loads the
+    // page names while it waits (TRACKED_LOADS): the card shows it when
+    // it has something to say.
+    route.profile &&
+      load(
+        "todos",
+        `/api/v1/profiles/${encodeURIComponent(route.profile)}/todos`,
+      ),
   ]);
+  // Only while this hydrate is the page's newest, and the page is still on
+  // its game and profile: a newer one of another game, with a profile of
+  // the same name, may have replaced the list meanwhile.
+  const todos = isCurrentHydration(seq)
+    ? hydratedTodos(route, store.get().route, store.get().todos)
+    : null;
+  if (todos) noteTodos(route.game, todos);
 }
 
 // homeContext is the "game:profile" whose documents the home slices hold
@@ -394,6 +437,7 @@ function dropStaleHomeSlices(context) {
     health: null,
     conflicts: null,
     snapshots: null,
+    todos: null,
     fetchErrors: {
       ...store.get().fetchErrors,
       mods: null,
@@ -401,6 +445,7 @@ function dropStaleHomeSlices(context) {
       health: null,
       conflicts: null,
       snapshots: null,
+      todos: null,
     },
   });
 }
@@ -541,9 +586,12 @@ function cancelDeferredHealthRetry() {
  * this page's EXTRAS, never blanks the identity/files a real install
  * record already answered for.
  *
- * modPage.key ("source/id") fences a stale write the same way modalSeq
- * does: a slow fetch for a mod the user has already arrowed away from must
- * not land on the page after the faster one for the mod now on screen.
+ * modPage.key (router.js#modPageKey: game, profile, source and id) fences a
+ * stale write the same way modalSeq does: a slow fetch for a mod the user
+ * has already arrowed away from must not land on the page after the faster
+ * one for the mod now on screen. The context is part of it because every
+ * document here is profile-scoped: the same mod reached in another profile
+ * (Back, or a link) is a navigation, not a re-hydrate.
  *
  * A RE-hydrate (onJobDone runs this on every job completion, not just a
  * route change) for the mod ALREADY on screen must not blank it - the same
@@ -554,7 +602,7 @@ function cancelDeferredHealthRetry() {
  * on screen through the re-hydrate a job's own completion triggers.
  */
 async function hydrateModPage(route, context, seq = hydrateSeq) {
-  const key = `${route.sourceID}/${route.modID}`;
+  const key = modPageKey(route);
   // The per-key fence (slices) covers what modPage.key cannot: two loads of
   // the SAME mod page - the pair refreshAfterModSetting and onJobDone
   // create - are equally capable of landing out of order, and this function
@@ -618,6 +666,18 @@ async function hydrateModPage(route, context, seq = hydrateSeq) {
   // and updates to null. The newer hydration has already written its
   // extras by then, so they stay blank until something hydrates again.
   // Narrow, but it is the class C-1 closed everywhere else.
+  //
+  // A RE-hydrate keeps the extras already on screen until its own answers
+  // replace them below (issue 615 follow-up). Blanking them here took down
+  // everything the live detail gates - the Reconfigure installer… button
+  // among them - for the one render between this write and the next, so
+  // the button a just-closed modal had returned focus to was unmounted and
+  // a new one mounted in its place: focus fell to <body>. The extras are
+  // this same mod's, in this same game and profile (key is checked just
+  // above, and modPageKey carries the context), and the extras commit
+  // below overwrites each field this load is current for, so nothing stale
+  // outlives the re-read.
+  const prior = reHydrating ? store.get().modPage : null;
   if (
     !commitSlices(
       seq,
@@ -629,11 +689,11 @@ async function hydrateModPage(route, context, seq = hydrateSeq) {
           // When this files report was asked for (issue 454 N1).
           filesStamp: pageClaim.get("modPage").stamp,
           error: null,
-          detail: null,
-          detailError: null,
-          versions: null,
-          versionsError: null,
-          updates: null,
+          detail: prior?.detail ?? null,
+          detailError: prior?.detailError ?? null,
+          versions: prior?.versions ?? null,
+          versionsError: prior?.versionsError ?? null,
+          updates: prior?.updates ?? null,
         },
       },
       {},
@@ -904,6 +964,11 @@ function facetsFromReport(report) {
  * already narrowed to "Armor" carries no "Weapons" hits at all, so
  * recomputing from it would make every OTHER category vanish from its own
  * picker the moment one was chosen. Reset only on a genuinely new query.
+ *
+ * type (issue 651) is what is searched: MODS, or COLLECTIONS - the game's
+ * collections (GET /api/v1/search/collections), whose query may be empty
+ * (it lists them) and which takes no category, source or tags; those stay
+ * on the slice for a switch back to mods.
  */
 async function runSearchPage({
   query,
@@ -912,11 +977,13 @@ async function runSearchPage({
   source = "",
   tags = "",
   sort = RELEVANCE,
+  type = MODS,
 }) {
   const q = (query ?? "").trim();
+  const collections = type === COLLECTIONS;
   searchPageSeq += 1;
   const seq = searchPageSeq;
-  if (!q) {
+  if (!q && !collections) {
     store.set({ searchPage: null });
     return;
   }
@@ -933,6 +1000,7 @@ async function runSearchPage({
   store.set({
     searchPage: {
       status: "loading",
+      type,
       query: q,
       page,
       pageSize: SEARCH_PAGE_SIZE,
@@ -945,32 +1013,41 @@ async function runSearchPage({
       facets,
     },
   });
-  noteColdIndexes(
-    context.game,
-    source || null,
-    () => {
-      const current = store.get().searchPage;
-      return searchPageSeq === seq && current?.status === "loading"
-        ? current
-        : null;
-    },
-    (next) => store.set({ searchPage: next }),
-  );
-  try {
-    const report = await apiSearch(
-      q,
-      {
-        page,
-        pageSize: SEARCH_PAGE_SIZE,
-        category,
-        source,
-        tags: splitTags(tags),
-        sort,
+  // A collection search builds no local index, so has none to announce.
+  if (!collections)
+    noteColdIndexes(
+      context.game,
+      source || null,
+      () => {
+        const current = store.get().searchPage;
+        return searchPageSeq === seq && current?.status === "loading"
+          ? current
+          : null;
       },
-      context,
+      (next) => store.set({ searchPage: next }),
     );
+  try {
+    const report = collections
+      ? await apiSearchCollections(
+          q,
+          { page, pageSize: SEARCH_PAGE_SIZE, sort },
+          context,
+        )
+      : await apiSearch(
+          q,
+          {
+            page,
+            pageSize: SEARCH_PAGE_SIZE,
+            category,
+            source,
+            tags: splitTags(tags),
+            sort,
+          },
+          context,
+        );
     if (searchPageSeq !== seq) return;
-    const nextFacets = !category && !source ? facetsFromReport(report) : facets;
+    const nextFacets =
+      !collections && !category && !source ? facetsFromReport(report) : facets;
     // The sort the page carries from here on is the one this report can
     // actually honour: a sort no source that answered orders by is not
     // claimed by the select and not sent again (searchsort.js).
@@ -978,6 +1055,7 @@ async function runSearchPage({
     store.set({
       searchPage: {
         status: "ready",
+        type,
         query: q,
         page,
         pageSize: SEARCH_PAGE_SIZE,
@@ -990,12 +1068,13 @@ async function runSearchPage({
         facets: nextFacets,
       },
     });
-    writeSortToURL(q, settledSort);
+    writeSortToURL(q, settledSort, type);
   } catch (err) {
     if (searchPageSeq !== seq) return;
     store.set({
       searchPage: {
         status: "error",
+        type,
         query: q,
         page,
         pageSize: SEARCH_PAGE_SIZE,
@@ -1050,11 +1129,17 @@ function splitTags(raw) {
  * to an unfiltered first page (issues 503, 506). */
 function searchPageEntry(route, rehydrate) {
   const query = route.q ?? "";
+  const type = knownSearchType(route.type);
   const current = store.get().searchPage;
-  if (rehydrate && current && current.query === query.trim()) {
+  if (
+    rehydrate &&
+    current &&
+    current.query === query.trim() &&
+    current.type === type
+  ) {
     return searchPageState(current);
   }
-  return { query, page: 0, sort: knownSort(route.sort) };
+  return { query, page: 0, sort: knownSort(route.sort), type };
 }
 
 /** searchPageState is runSearchPage's arguments for a search page slice as
@@ -1070,6 +1155,7 @@ function searchPageState(current) {
     source: current.source,
     tags: current.tags,
     sort: current.sort,
+    type: current.type,
   };
 }
 
@@ -1113,6 +1199,22 @@ function searchPageSetSort(sort) {
   rerunSearchPage({ page: 0, sort: knownSort(sort) });
 }
 
+/** searchPageSetType switches the search page between mods and collections
+ * (issue 651): it rewrites the route's ?type= (a replace, as a sort change
+ * is - a tab is not a new place), and the route change runs the search at
+ * page 0 with the query and sort the URL keeps. Through the URL, not the
+ * slice, so it works from the empty page too, where no search has run. */
+function searchPageSetType(type) {
+  const route = store.get().route;
+  if (route?.view !== "search") return;
+  const url = new URL(window.location.href);
+  if (knownSearchType(type) === COLLECTIONS)
+    url.searchParams.set("type", COLLECTIONS);
+  else url.searchParams.delete("type");
+  url.searchParams.delete("mod");
+  navigate(url.pathname + url.search, { replace: true });
+}
+
 /** writeSortToURL keeps the search route's ?sort= equal to the sort the page
  * is showing, so a reload, a copied link and the slide-over's return path
  * keep it (issue 503). A replace, not a push: choosing a sort is not a new
@@ -1120,12 +1222,15 @@ function searchPageSetSort(sort) {
  * Nothing happens unless the search route for query q is still on screen
  * (the answer may have arrived after the user left), or the URL already says
  * the right thing. */
-function writeSortToURL(q, sort) {
+function writeSortToURL(q, sort, type = MODS) {
   const route = store.get().route;
   if (route?.view !== "search" || (route.q ?? "").trim() !== q) return;
   const url = new URL(window.location.href);
   if (sort === RELEVANCE) url.searchParams.delete("sort");
   else url.searchParams.set("sort", sort);
+  // ?type= the same way (issue 651): what the page is showing.
+  if (type === COLLECTIONS) url.searchParams.set("type", COLLECTIONS);
+  else url.searchParams.delete("type");
   const next = url.pathname + url.search;
   if (next !== window.location.pathname + window.location.search) {
     navigate(next, { replace: true });
@@ -1158,12 +1263,14 @@ async function openPlan({
   onConfirmed,
   openerSelector,
   context: contextOverride,
+  extra,
+  returnTo,
 }) {
   modalSeq += 1;
   const seq = modalSeq;
   // The selected context, unless the caller names another (C-3). Every
   // mutation started from a control that is ABOUT the current profile uses
-  // the default; the profiles modal's own per-row Purge…/Sync… are the
+  // the default; the profiles modal's own per-row Purge…/Update from game… are the
   // exception, because the row names a profile that may not be the selected
   // one and the plan handle binds the profile at PLAN time - so the scope
   // has to be right before the plan is computed, not after.
@@ -1207,10 +1314,23 @@ async function openPlan({
     // renderer's own controls (setPlanOptions). It is carried HERE for
     // replanWith (below), which re-opens the same plan with a changed
     // plan-time option and must not throw away an apply-time choice the
-    // user already made in the same modal.
-    applyOptions,
+    // user already made in the same modal. Issue 666: an import's "Switch
+    // to this profile when the import finishes" starts checked.
+    applyOptions:
+      kind === "profile_import"
+        ? { switch: true, ...(applyOptions ?? {}) }
+        : applyOptions,
     onConfirmed,
     openerSelector,
+    // extra is what the opener knows that the plan document cannot (issue
+    // 608: the dropped files the fill drop zone never uploaded), for the
+    // kind's renderer to show beside the plan.
+    extra,
+    // returnTo (issue 660) is the modal this plan was opened from and goes
+    // back to - once confirmed (confirmPlan) or cancelled (closeModal) -
+    // rather than leaving the slot empty: Finish collection, whose list
+    // the user works through one item at a time.
+    returnTo,
   };
 
   store.set({ modal: { ...base, status: "planning" } });
@@ -1380,6 +1500,8 @@ async function replanWith(planPatch, applyPatch) {
     onConfirmed: modal.onConfirmed,
     openerSelector: modal.openerSelector,
     context: modal.context,
+    extra: modal.extra,
+    returnTo: modal.returnTo,
   });
 }
 
@@ -1392,12 +1514,22 @@ async function replanWith(planPatch, applyPatch) {
  * modal) is fenced the same way Cancel has always fenced it. */
 function closeModal() {
   modalSeq += 1;
-  store.set({ modal: null });
+  // Issue 660: a modal opened over another (a plan or the installer wizard
+  // over Finish collection) goes back to it.
+  store.set({ modal: reopened(store.get().modal?.returnTo) });
+}
+
+/** reopened is the modal a closing one returns to (its returnTo), as a
+ * fresh open of it, or null for none. */
+function reopened(returnTo) {
+  if (!returnTo) return null;
+  modalSeq += 1;
+  return { ...returnTo, seq: modalSeq };
 }
 
 /** openReorderModal opens the reorder modal over profileName - reachable
  * from the library's own "Reorder…" control and every Conflicts-card row's
- * "Resolve…" (design doc §Modals, issue 332). Not a Plan/Apply mutation
+ * "Choose winner…" (design doc §Modals, issue 332). Not a Plan/Apply mutation
  * (reordermodal.js's own header comment), so there is no plan to compute
  * here - the modal fetches its own live preview once mounted. */
 function openReorderModal({ profileName, focusKey }) {
@@ -1410,6 +1542,52 @@ function openReorderModal({ profileName, focusKey }) {
  * here either. */
 function openProfilesModal() {
   store.set({ modal: { type: "profiles" } });
+}
+
+/** openImportCollectionModal opens "Import collection…" (issue 650): the
+ * profile picker menu's entry and the Profile card's. openerSelector names
+ * the control focus returns to when the opener was a menu item that closed
+ * with its menu (modal.js); the card's button passes none, since it stays
+ * on screen. */
+function openImportCollectionModal({ openerSelector, prefill } = {}) {
+  store.set({ modal: { type: "import-collection", openerSelector, prefill } });
+}
+
+/** noteTodos records how many items a collection profile has left to
+ * finish, as last read (issue 660: state.liveTodos, "game:profile" ->
+ * count) - what lets a finished import's tray entry stop asking for
+ * attention once its collection is finished, wherever it was finished. */
+function noteTodos(game, report) {
+  if (!game || !report?.profile) return;
+  const key = liveTodosKey(game, report.profile);
+  const count = report.todos?.length ?? 0;
+  const live = store.get().liveTodos ?? {};
+  if (live[key] === count) return;
+  store.set({ liveTodos: { ...live, [key]: count } });
+}
+
+/** openFinishCollection opens Finish collection (issue 660) over a
+ * collection profile's items left to finish: the Profile card's, the
+ * profiles modal row's and a collection job's toast and tray entry. A job
+ * of another game goes back to that game first (`at` is the profile its
+ * page was on). openerSelector names the control focus returns to; a
+ * toast's is gone by then, so the profile picker's trigger is the
+ * default. */
+function openFinishCollection({ game, profile, at, openerSelector } = {}) {
+  const route = store.get().route;
+  if (route.view === "chooser" || !profile) return;
+  const target = game || route.game;
+  if (target !== route.game && at) navigate(contextPath(target, at));
+  modalSeq += 1;
+  store.set({
+    modal: {
+      type: "finish-collection",
+      seq: modalSeq,
+      game: target,
+      profile,
+      openerSelector: openerSelector ?? ".profile-picker__trigger",
+    },
+  });
 }
 
 /** openShortcutsModal opens the keyboard-shortcuts help (design doc §Modals,
@@ -1805,6 +1983,9 @@ async function confirmPlan() {
   if (!modal || modal.status !== "ready") return;
 
   store.set({ modal: { ...modal, status: "starting" } });
+  // Issue 666 review: where the user was when they confirmed, so an
+  // import's switch is followed only if they are still there.
+  const { game: atGame, profile: atProfile, view: atView } = store.get().route;
   // Issue 530: confirming a mismatched update-from-file plan IS the answer
   // to its one question - confirmplan.js labels that click "Update anyway";
   // issue 535's install from a file (an import_archive plan) the same, as
@@ -1812,12 +1993,21 @@ async function confirmPlan() {
   //
   // Issue 437: confirming a copy into a profile that already lists the mod
   // is the replace - confirmplan.js labels that click "Replace".
+  //
+  // Issue 666: an import switches to its profile only when the plan's
+  // checkbox says so AND the import installs what it records
+  // (importSwitches) - never for an import into the active profile.
   const applyOptions =
     fromFileKinds.has(modal.kind) && modal.plan?.match === "mismatch"
       ? { ...(modal.applyOptions ?? {}), accept_mismatch: true }
       : modal.kind === "mod_copy" && copyReplaces(modal.plan)
         ? { ...(modal.applyOptions ?? {}), replace: true }
-        : modal.applyOptions;
+        : modal.kind === "profile_import"
+          ? {
+              ...(modal.applyOptions ?? {}),
+              switch: importSwitches(modal.plan, modal.applyOptions),
+            }
+          : modal.applyOptions;
   await startBinding(modal.origin, async () => {
     try {
       const { id: jobID } = await startJob(modal.planID, applyOptions);
@@ -1830,10 +2020,38 @@ async function confirmPlan() {
           modal.applyOptions,
         );
       }
+      if (
+        modal.kind === "profile_import" &&
+        modal.plan?.collection?.source?.manual_download
+      ) {
+        rememberFillTarget(jobID, {
+          game: (modal.context ?? routeContext()).game,
+          profile: modal.plan?.profile?.name,
+        });
+      }
+      if (fomodKinds.has(modal.kind)) {
+        rememberFomodRequest(modal.origin, {
+          kind: modal.kind,
+          planOptions: modal.options,
+          applyOptions,
+          context: modal.context,
+          title: modal.title,
+          openerSelector: modal.openerSelector,
+        });
+      }
+      rememberJobFacts(jobID, {
+        startedOn: { game: atGame, profile: atProfile, view: atView },
+        collection:
+          modal.kind === "profile_import" &&
+          Boolean(modal.plan?.collection || modal.plan?.workshop_collection),
+        options: modal.options,
+        fileName: uploadFiles.get(modal.options?.upload_id)?.name,
+      });
       store.set({
-        modal: null,
+        modal: reopened(modal.returnTo),
         origins: { ...store.get().origins, [modal.origin]: jobID },
       });
+      showDetachedProgress(modal.origin, jobID, modal.kind);
       modal.onConfirmed?.();
     } catch (err) {
       if (store.get().modal?.seq !== modal.seq) return;
@@ -1926,6 +2144,13 @@ async function retryInstallOverwrite(jobID) {
         ...req.applyOptions,
         accept_conflicts: true,
       });
+      const fomodReq = fomodRequests.get(origin);
+      if (fomodReq) {
+        fomodRequests.set(origin, {
+          ...fomodReq,
+          applyOptions: { ...fomodReq.applyOptions, accept_conflicts: true },
+        });
+      }
       rememberInstallRequest(
         origin,
         req.kind,
@@ -1941,6 +2166,218 @@ async function retryInstallOverwrite(jobID) {
       });
     }
   });
+}
+
+// fomodKinds is every plan kind whose job can come back with a FOMOD
+// installer's question (issue 615): as its failure (a single install, an
+// archive import, an update from a file, a reconfigure) or on its result (a
+// batch install, a profile import, an update batch's skips). Each takes
+// the answers as the identical "fomod" apply-time option.
+const fomodKinds = new Set([
+  "install",
+  "collection_finish",
+  "collection_update",
+  "import_archive",
+  "profile_import",
+  "update_from_archive",
+  "mod_fomod",
+  "updates",
+  "profile_fill",
+]);
+
+// fomodRequests remembers, per origin, the request behind the last job of a
+// fomodKinds kind it started - {kind, planOptions, applyOptions, context,
+// title} - so a question that job raises can be answered by re-posting the
+// same plan and job with the answers (installRequests' reason, for the
+// conflict round trip). fomodWalks remembers where each mod's walk stopped
+// last round (fomod.js#wizardPages). Both are page-lifetime: after a
+// reload the question is still shown, but answering starts afresh.
+const fomodRequests = new Map();
+const fomodWalks = new Map();
+
+// uploadFiles maps a profile-import upload's id to the File it was made
+// from (issue 615). The profile_import plan reads its upload and removes it
+// (kind_profile_import.go), so re-posting that request for a FOMOD answer
+// uploads the same file again under a new id.
+const uploadFiles = new Map();
+
+// fillTargets maps a collection import's job to the profile it saved with
+// mods pending (issue 608): the account is not served downloads, so the
+// finished import's tray row offers the fill drop zone for that profile.
+// Page-lifetime, like fomodRequests: after a reload the profiles modal's
+// "Fill from downloads…" is the way in.
+const fillTargets = new Map();
+
+function rememberFillTarget(jobID, target) {
+  if (jobID && target?.profile) fillTargets.set(jobID, target);
+}
+
+/** fillTargetFor is the {game, profile} jobID's import left pending, or
+ * null. */
+function fillTargetFor(jobID) {
+  return fillTargets.get(jobID) ?? null;
+}
+
+/** rememberUploadFile records which file an upload was made from. */
+function rememberUploadFile(uploadID, file) {
+  if (uploadID && file) uploadFiles.set(uploadID, file);
+}
+
+/** freshUpload re-uploads the file behind planOptions.upload_id, when
+ * there is one, answering the options to plan with. */
+async function freshUpload(planOptions) {
+  const id = planOptions?.upload_id;
+  if (!id) return planOptions;
+  const file = uploadFiles.get(id);
+  if (!file) {
+    throw new Error(
+      "The imported file is no longer available to this page; import it again to answer its installer.",
+    );
+  }
+  const staged = await uploadArchive(file);
+  uploadFiles.delete(id);
+  uploadFiles.set(staged.upload_id, file);
+  return { ...planOptions, upload_id: staged.upload_id };
+}
+
+function rememberFomodRequest(origin, req) {
+  fomodRequests.set(origin, req);
+  fomodWalks.delete(origin);
+}
+
+/** canAnswerFomod reports whether answerFomod can re-post jobID's request. */
+function canAnswerFomod(jobID) {
+  const origin = originOf(jobID);
+  return Boolean(origin && fomodRequests.get(origin));
+}
+
+/** openFomodWizard opens the installer wizard over question for origin.
+ * Opened over Finish collection (issue 660), it goes back there once
+ * answered or cancelled. */
+function openFomodWizard(question, origin) {
+  const current = store.get().modal;
+  modalSeq += 1;
+  const req = fomodRequests.get(origin);
+  store.set({
+    modal: {
+      returnTo:
+        current?.type === "finish-collection"
+          ? { ...current, seq: undefined }
+          : undefined,
+      type: "fomod",
+      seq: modalSeq,
+      question,
+      origin,
+      start: fomodWalks.get(origin) ?? {},
+      title: req?.title
+        ? `${req.title}: installer options`
+        : "Installer options",
+      // The wizard opens when a job ends, long after the control that
+      // started the flow was focused: a flow that names a stable opener gets
+      // focus back there on Escape or Cancel (modal.js).
+      openerSelector: req?.openerSelector,
+    },
+  });
+}
+
+/** answerFomod opens the wizard for a failed job's question (the tray's
+ * "Answer installer…"). */
+function answerFomod(job) {
+  const question = fomodQuestionFor(job?.error?.details);
+  const origin = originOf(job?.id);
+  if (!question || !origin || !fomodRequests.get(origin)) {
+    pushToast({
+      tone: "failure",
+      title: "Can't answer",
+      detail:
+        "This installer must be answered from a fresh attempt - the page was reloaded since it started.",
+    });
+    return;
+  }
+  openFomodWizard(question, origin);
+}
+
+/**
+ * submitFomod answers a question the way every mid-flight decision is
+ * answered (v2 Phase 3 Ruling 1): a fresh Plan/Apply of the same request
+ * with the answers in "fomod", merged over the answers earlier rounds
+ * gave. The server kept the downloads, so the re-run fetches nothing again;
+ * a question it raises again (a step the answers made visible) opens the
+ * wizard once more, where this round stopped.
+ */
+async function submitFomod(origin, answers, walked, mods = []) {
+  const req = fomodRequests.get(origin);
+  closeModal();
+  if (!req) return;
+  const fomod = { ...(req.applyOptions?.fomod ?? {}), ...answers };
+  const applyOptions = { ...(req.applyOptions ?? {}), fomod };
+  // An update batch re-posts only the mods that asked; the rest are done.
+  // The answers' keys are not always mods (issue 634: one file's installer
+  // is answered under its file), so the mods are counted apart.
+  const fomodMods = [...new Set([...(req.fomodMods ?? []), ...mods])];
+  const basePlanOptions =
+    req.kind === "updates"
+      ? { ...(req.planOptions ?? {}), mods: fomodMods }
+      : req.planOptions;
+  const context = req.context ?? routeContext();
+  await startBinding(origin, async () => {
+    try {
+      // Only profile_import's plan consumes its upload; import_archive and
+      // update_from_archive keep theirs until an Apply succeeds
+      // (kind_import_archive.go), so their re-post plans the same one.
+      const planOptions =
+        req.kind === "profile_import"
+          ? await freshUpload(basePlanOptions)
+          : basePlanOptions;
+      const response = await planMutation(req.kind, planOptions, context);
+      const { id: jobID } = await startJob(response.plan_id, applyOptions);
+      fomodRequests.set(origin, {
+        ...req,
+        planOptions,
+        applyOptions,
+        fomodMods,
+      });
+      fomodWalks.set(origin, { ...(fomodWalks.get(origin) ?? {}), ...walked });
+      if (overwriteRetryKinds.has(req.kind))
+        rememberInstallRequest(origin, req.kind, planOptions, applyOptions);
+      store.set({ origins: { ...store.get().origins, [origin]: jobID } });
+    } catch (err) {
+      pushToast({
+        tone: "failure",
+        title: "Installer answers not applied",
+        detail: err instanceof ApiError ? err.message : String(err),
+      });
+    }
+  });
+}
+
+/**
+ * fomodQuestionOf finds the FOMOD question a finished job raised: its
+ * failure's details, or - for a batch that reports it on its result - the
+ * result's fomod_choices_required (an install batch, a profile import) or
+ * its skipped updates' questions. Null when there is none.
+ */
+// resultQuestionKinds are the kinds that report a question on their RESULT
+// (the job succeeds, having refused with nothing written, or skipped).
+const resultQuestionKinds = new Set(["install", "updates", "profile_import"]);
+
+async function fomodQuestionOf(summary) {
+  if (summary.state === "failed")
+    return fomodQuestionFor(summary.error?.details);
+  if (!resultQuestionKinds.has(summary.kind)) return null;
+  let status;
+  try {
+    status = await jobStatus(summary.id);
+  } catch {
+    return null;
+  }
+  const result = status?.result;
+  const asked = fomodQuestionFor(result?.fomod_choices_required);
+  if (asked) return asked;
+  const skipped = Array.isArray(result?.skipped) ? result.skipped : [];
+  return fomodQuestionFor(
+    mergeQuestions(skipped.map((s) => s?.fomod_choices_required)),
+  );
 }
 
 /**
@@ -2068,6 +2505,62 @@ async function setModConvert(sourceID, modID, enabled) {
   await refreshAfterModSetting(sourceID, modID);
 }
 
+/** openManagedElsewhereModal opens issue 684's "Managed by another program…"
+ * for one installed mod: the modal asks which program (optional) and
+ * confirms. The row menu that opens it has closed by then, so the profile
+ * picker's trigger is not a fit; openerSelector names the row's own ⋯
+ * button, which stays mounted. */
+function openManagedElsewhereModal(mod, openerSelector) {
+  store.set({
+    modal: {
+      type: "managed-elsewhere",
+      mod: { source_id: mod.source_id, id: mod.id, name: mod.name },
+      openerSelector:
+        openerSelector ??
+        `[data-mod="${CSS.escape(`${mod.source_id}:${mod.id}`)}"] [data-action="row-menu"]`,
+    },
+  });
+}
+
+/** setModManagedElsewhere/clearModManagedElsewhere are issue 684's hand-over
+ * and its undo - the same single-step shape as the settings above. The
+ * library is re-read on success (the row's mark, its hidden actions); the
+ * health and conflicts reads follow, since what verify checks and which
+ * paths lmm claims both changed. A failure rejects with the ApiError for
+ * the caller to show. */
+async function setModManagedElsewhere(sourceID, modID, by) {
+  const context = {
+    game: store.get().route.game,
+    profile: store.get().route.profile,
+  };
+  const result = await apiSetModManagedElsewhere(sourceID, modID, by, context);
+  await refreshAfterModSetting(sourceID, modID);
+  return result;
+}
+
+async function clearModManagedElsewhere(sourceID, modID) {
+  const context = {
+    game: store.get().route.game,
+    profile: store.get().route.profile,
+  };
+  const result = await apiClearModManagedElsewhere(sourceID, modID, context);
+  await refreshAfterModSetting(sourceID, modID);
+  return result;
+}
+
+/** restoreReplacedFiles opens issue 683's restore plan for a mod whose files
+ * another program replaced: the offer "Manage with lmm again" makes (issue
+ * 684, managedAgainToast), whose toast passes {source_id, mod_id, mod_name}.
+ * It only plans; the restore runs when the user confirms that plan. */
+function restoreReplacedFiles(mod) {
+  if (!mod?.source_id || !mod?.mod_id) return;
+  openRestoreReplaced({
+    actions: { openPlan },
+    finding: mod,
+    origin: `managed:${mod.source_id}:${mod.mod_id}:restore`,
+  });
+}
+
 /** setModCategory is issue 592's user category - the same single-step shape as
  * the settings above. The mods list is re-read on success, so a grouped
  * library moves the row to its new group. */
@@ -2103,6 +2596,111 @@ async function unskipModUpdate(sourceID, modID) {
   };
   await apiUnskipModUpdate(sourceID, modID, context);
   await refreshAfterUpdateSkip(sourceID, modID);
+}
+
+/** setConflictsKnown runs one mark/unmark (issue 668) and re-reads the
+ * conflicts report every surface derives its known state from: the
+ * Conflicts card, the library badge, the mod panel and the reorder
+ * preview. A failure is the caller's to show. */
+async function setConflictsKnown(call, body) {
+  const context = {
+    game: store.get().route.game,
+    profile: store.get().route.profile,
+  };
+  await call(body, context);
+  await reload("conflicts", "/api/v1/conflicts");
+}
+
+/** skipAllUpdates/unskipAllUpdates are issue 667's Skip all and Unskip
+ * all: issue 542's skip for every update the card shows at once (the rows
+ * themselves, {source_id, mod_id, new_version}), and its undo. The report
+ * is re-read, as for one skip, since only the server decides which rows
+ * move. */
+async function skipAllUpdates(updates) {
+  const { game, profile } = store.get().route;
+  const result = await apiSkipAllUpdates(updates, { game, profile });
+  await Promise.all([
+    reload("updates", "/api/v1/updates"),
+    reload("mods", "/api/v1/mods"),
+  ]);
+  return result;
+}
+
+async function unskipAllUpdates() {
+  const { game, profile } = store.get().route;
+  const result = await apiUnskipAllUpdates({ game, profile });
+  await Promise.all([
+    reload("updates", "/api/v1/updates"),
+    reload("mods", "/api/v1/mods"),
+  ]);
+  return result;
+}
+
+/** withoutNotices is the updates report with notice - one
+ * {kind, source_id, mod_id}, or {all: true} - taken off (issue 679): what
+ * the server's next report says once it has forgotten it. An auto_relink
+ * left with no job and no re-link is dropped, as the server drops it. */
+function withoutNotices(updates, notice) {
+  if (!updates) return updates;
+  const named = (kind, sourceID, modID) =>
+    notice.all ||
+    (notice.kind === kind &&
+      notice.source_id === sourceID &&
+      notice.mod_id === modID);
+  const cleared = (updates.manual_only_cleared ?? []).filter(
+    (c) => !named("manual_only_cleared", c.source_id, c.mod_id),
+  );
+  let autoRelink = updates.auto_relink ?? null;
+  if (autoRelink) {
+    const relinked = (autoRelink.relinked ?? []).filter(
+      (r) => !named("relinked", r.source_id, r.from_mod_id),
+    );
+    autoRelink = { ...autoRelink, relinked };
+    if (!autoRelink.job_id && relinked.length === 0) autoRelink = null;
+  }
+  return {
+    ...updates,
+    manual_only_cleared: cleared,
+    auto_relink: autoRelink,
+  };
+}
+
+/** dismissUpdateNotices is issue 679's Dismiss on the Updates card's
+ * informational notices. The server only forgets its in-memory notice, so
+ * the report on screen is patched to match rather than re-read - a re-read
+ * is a whole update check. The patch lands only while the route it was
+ * made on is still on screen; there it claims the slice, so a read already
+ * in flight, which may still carry the notice, cannot land after it - and
+ * since that read may also carry news, it is asked again. name is the
+ * notice's mod, for the sentence the live region says. A failure is the
+ * caller's to show. */
+async function dismissUpdateNotices(notice, name = "") {
+  const seq = hydrateSeq;
+  const { game, profile } = store.get().route;
+  const result = await apiDismissUpdateNotices(notice, { game, profile });
+  // A route change while the request ran: its own hydrate reads the
+  // report afresh, and a claim here would fence that read out.
+  if (!isCurrentHydration(seq)) return result;
+  const inFlight = Boolean(store.get().loading?.updates);
+  const claim = slices.claim(["updates"]);
+  slices.commit(
+    claim,
+    { updates: withoutNotices(store.get().updates, notice) },
+    {},
+  );
+  // issue 679 review: said in Mission Control's live region, since the
+  // button - and often the card - that was pressed is gone.
+  store.set({
+    noticeAnnouncement: {
+      text: notice.all
+        ? "Dismissed the notices."
+        : `Dismissed the notice about ${name || notice.mod_id}.`,
+      game,
+      profile,
+    },
+  });
+  if (inFlight) reload("updates", "/api/v1/updates");
+  return result;
 }
 
 async function refreshAfterUpdateSkip(sourceID, modID) {
@@ -2261,22 +2859,146 @@ async function releaseSucceededOrigin(origin, summary) {
   }, succeededOriginReleaseMillis);
 }
 
+/** toastDetail is a held job's toast text: its batch tally, then its
+ * result's warnings (issue 633), or undefined for neither. */
+function toastDetail(tally, read, counted) {
+  const parts = [];
+  // Issue 660: a collection's job counts its collection - from the result,
+  // since a recorded-only import has no tally.
+  const label = outcomeLabel(tally, counted);
+  if (label) parts.push(label);
+  if (read?.warnings?.length > 0) parts.push(read.warnings.join(" "));
+  return parts.join(" · ") || undefined;
+}
+
 let toastSeq = 0;
 
 /** Pushes a toast. Successes clear themselves after a while; failures do
  * not - a failure nobody saw is the case toasts exist for. A `sticky` toast
  * does not either: a success that still carries something to read (issue
- * 531). */
+ * 531). Nor does a running job's progress (issue 655): it is replaced by
+ * the job's outcome when the job ends. */
 function pushToast(toast) {
   const id = `t${++toastSeq}`;
   store.set({ toasts: [...store.get().toasts, { ...toast, id }] });
-  if (toast.tone !== "failure" && !toast.sticky) {
+  if (toast.tone === "success" && !toast.sticky) {
     setTimeout(() => dismissToast(id), toastDismissMillis);
   }
 }
 
 function dismissToast(id) {
+  const toast = store.get().toasts.find((t) => t.id === id);
+  // A running job's progress the user put away stays away; the job's
+  // outcome still toasts when it ends.
+  if (toast?.tone === "running") dismissedProgress.add(toast.jobID);
   store.set({ toasts: store.get().toasts.filter((t) => t.id !== id) });
+}
+
+// jobFacts is what this page knows about a job it started that its summary
+// does not say (issue 655): the plan's own request (options), and the name
+// of the file an import uploaded - what "Back to import" fills the import
+// dialog back in with. Page-lifetime: after a reload a failed import's
+// dialog opens with the failure but empty fields. Whether a job imports a
+// collection, and where it ran, the summary itself says (jobs.go's
+// Collection, Game and Profile), so those survive a reload.
+const jobFacts = new Map();
+
+/** rememberJobFacts records facts about jobID (see jobFacts). */
+function rememberJobFacts(jobID, facts) {
+  jobFacts.set(jobID, facts);
+}
+
+/** jobSummaryOf is jobID's row in the jobs index, if the page has it. */
+function jobSummaryOf(jobID) {
+  return (store.get().jobsIndex ?? []).find((row) => row.id === jobID);
+}
+
+/** jobIsCollection reports whether jobID imports a collection: its
+ * summary's collection (issue 655), or what this page recorded when it
+ * started the job, for the moment before the summary has arrived. */
+function jobIsCollection(jobID) {
+  if (jobSummaryOf(jobID)?.collection) return true;
+  return Boolean(jobFacts.get(jobID)?.collection);
+}
+
+/** summaryTitle is a job's name in a sentence ("Collection import"). */
+function summaryTitle(summary) {
+  return jobTitle(summary.kind, {
+    collection: Boolean(summary.collection) || jobIsCollection(summary.id),
+    origin: summary.origin,
+  });
+}
+
+// dismissedProgress holds the jobs whose running toast the user dismissed.
+const dismissedProgress = new Set();
+
+/**
+ * showDetachedProgress puts a running job's progress in a toast when the
+ * control that started it is not on screen (issue 655): a collection import
+ * is confirmed in a modal that closes, and a job started from a row the
+ * user then navigated away from has left its control behind - either way
+ * the page otherwise showed nothing but the bell's count until the job
+ * ended. Checked after detachedProgressDelayMillis, so a control that is
+ * only re-mounting comes back first; the toast hides itself while the
+ * control is back on screen (toasts.js), and is replaced by the outcome
+ * when the job ends (onJobDone).
+ */
+function showDetachedProgress(origin, jobID, kind) {
+  setTimeout(() => {
+    if (store.get().origins[origin] !== jobID) return;
+    if (jobEndings.has(jobID) || dismissedProgress.has(jobID)) return;
+    if (isOriginMounted(origin)) return;
+    if (store.get().toasts.some((t) => t.jobID === jobID)) return;
+    pushToast({
+      tone: "running",
+      jobID,
+      origin,
+      kind:
+        kind ??
+        (store.get().jobsIndex ?? []).find((row) => row.id === jobID)?.kind ??
+        "",
+      collection: jobIsCollection(jobID),
+    });
+  }, detachedProgressDelayMillis);
+}
+
+// A control showing a running job that leaves the screen hands the job's
+// progress to a toast.
+onOriginLeft((origin) => {
+  const jobID = store.get().origins[origin];
+  if (jobID) showDetachedProgress(origin, jobID);
+});
+
+/**
+ * showRunningJobs is the page's first activity snapshot (issue 655 review
+ * S3): a page loaded - or reloaded - while a job runs has no origin for it,
+ * so nothing would show that job's progress but the bell's count. Every
+ * running job gets its progress toast, named from its summary (a
+ * collection import says so, jobs.go's Collection). Later snapshots (a
+ * reconnect) leave the toasts as they are.
+ */
+function showRunningJobs(jobs) {
+  for (const job of jobs) {
+    if (job.state !== "running") continue;
+    if (originOf(job.id) || dismissedProgress.has(job.id)) continue;
+    if (store.get().toasts.some((t) => t.jobID === job.id)) continue;
+    pushToast({
+      tone: "running",
+      jobID: job.id,
+      kind: job.kind,
+      collection: Boolean(job.collection),
+      auto: job.origin === "auto",
+    });
+  }
+}
+
+/** dropProgressToast removes jobID's running toast, if it has one. */
+function dropProgressToast(jobID) {
+  const toasts = store.get().toasts;
+  if (!toasts.some((t) => t.tone === "running" && t.jobID === jobID)) return;
+  store.set({
+    toasts: toasts.filter((t) => !(t.tone === "running" && t.jobID === jobID)),
+  });
 }
 
 /**
@@ -2338,6 +3060,8 @@ async function onJobDone(summary) {
   // function's first await, which knownEnding relies on.
   const ending = { summary, after: slices.mark(), lost: false };
   jobEndings.set(summary.id, ending);
+  // Its progress toast, if it had one, gives way to its outcome below.
+  dropProgressToast(summary.id);
   toggles.ended(summary.id, ending);
   hydrate(store.get().route, { rehydrate: true });
   refreshSearchResults();
@@ -2351,6 +3075,30 @@ async function onJobDone(summary) {
   if (origin && summary.state === "succeeded")
     releaseSucceededOrigin(origin, summary);
 
+  // Issue 615: a job this page started that came back with a FOMOD
+  // installer's question opens the wizard straight away - the user just
+  // asked for this install - unless another modal holds the screen, in
+  // which case the tray's "Answer installer…" stays the way in.
+  if (origin && fomodRequests.has(origin)) {
+    const question = await fomodQuestionOf(summary);
+    // Issue 660: Finish collection's own "Answer installer…" asks over it.
+    const over = store.get().modal;
+    if (question && (!over || over.type === "finish-collection")) {
+      openFomodWizard(question, origin);
+      // A failed job's failure IS the question, which the wizard now asks.
+      // A batch that succeeded still says what else happened to it - its
+      // failed items, its tally - so its toast is not swallowed.
+      if (summary.state === "failed") return;
+    }
+  }
+
+  // Issue 666: an import this page started that switched to the profile it
+  // imported takes the page there, so the library lists that profile's
+  // mods - whatever else the page shows of the job.
+  if (summary.kind === "profile_import" && jobFacts.has(summary.id)) {
+    await followImportSwitch(summary);
+  }
+
   // Either tense counts as "in view": the snapshot answers for a control
   // this function's own refresh took off screen, and the live check for a
   // control that only MOUNTED once the binding landed (a row rendered by
@@ -2359,10 +3107,15 @@ async function onJobDone(summary) {
     return;
 
   if (summary.state === "failed") {
+    // Issue 655: a failure naming several mods (a collection import's)
+    // says one line per mod; the engine's joined text stays in the job's
+    // details in the tray.
+    const items = failuresOf(summary);
     pushToast({
       tone: "failure",
-      title: `${summary.kind} failed`,
-      detail: summary.error?.error ?? "",
+      title: `${summaryTitle(summary)} failed`,
+      detail: items.length > 0 ? "" : (summary.error?.error ?? ""),
+      items,
       jobID: summary.id,
       ...toastAffordance(summary),
     });
@@ -2378,22 +3131,112 @@ async function onJobDone(summary) {
   // batch's failed items are already in its tally (issue 364), so every
   // other toast goes up the moment the job ends instead of after a second
   // round trip.
-  const read = resultMayHoldNextStep(summary)
-    ? await fetchJobResult(summary.id)
-    : null;
-  const held = readoutHasNextStep(summary, read);
+  //
+  // Issue 660: a collection's import, update or finish is read too - its
+  // result names the profile its items left to finish are in.
   const tally = summary.tally;
+  const collection =
+    isCollectionTally(tally) ||
+    COLLECTION_KINDS.has(summary.kind) ||
+    (summary.kind === "profile_import" && jobIsCollection(summary.id));
+  const read =
+    resultMayHoldNextStep(summary) || collection
+      ? await fetchJobResult(summary.id)
+      : null;
+  const held = readoutHasNextStep(summary, read);
+  const counted = collection ? (read?.collection ?? null) : null;
+  const finish = counted?.todos > 0 ? counted : null;
   pushToast({
-    tone:
-      held && tally && resultTallyTone(tally) !== "succeeded"
-        ? "failure"
-        : "success",
+    tone: held && tally ? toastTone(resultTallyTone(tally)) : "success",
     sticky: held,
-    title: `${summary.kind} finished`,
-    detail: held && tally ? resultTallyLabel(tally) : undefined,
+    title:
+      summary.kind === "collection_finish"
+        ? "Finish collection done"
+        : `${summaryTitle(summary)} finished`,
+    // Issue 633: a job held by its warnings (a shared path handed to the
+    // next mod in load order) says them here, where the page moved on - a
+    // batch's after its tally. Issue 660: a collection's says how many of
+    // its mods it installed, and how many need the user ("Imported 38 of
+    // 40 mods; 2 need you") - the list itself is Finish collection's.
+    detail: finish
+      ? collectionTallyLabel(finish)
+      : held || counted
+        ? toastDetail(tally, read, counted)
+        : undefined,
     jobID: summary.id,
-    ...toastAffordance(summary),
+    ...(finish ? finishAffordance(summary, finish) : toastAffordance(summary)),
   });
+}
+
+/** followImportSwitch follows the profile a finished import switched to
+ * (issue 666) - also when the import itself failed some mods, as its
+ * switch still ran. The page goes there only while the user is where they
+ * confirmed the import: the same game, profile and page, with no dialog
+ * open. Otherwise a toast offers "Go to <profile>", so a user who moved on
+ * is not pulled away from what they are doing. A switch that did not
+ * happen leaves the page where it is; the job's readout says why. */
+async function followImportSwitch(summary) {
+  if (!summary.game) return;
+  const sw = (await fetchJobResult(summary.id))?.importSwitch;
+  if (!sw?.switched) return;
+  const route = store.get().route;
+  if (route.game === summary.game && route.profile === sw.to) return;
+  const at = jobFacts.get(summary.id)?.startedOn;
+  const stayed =
+    at &&
+    at.game === summary.game &&
+    route.game === at.game &&
+    route.profile === at.profile &&
+    route.view === at.view &&
+    !store.get().modal;
+  if (stayed) {
+    navigate(contextPath(summary.game, sw.to));
+    return;
+  }
+  pushToast({
+    tone: "success",
+    sticky: true,
+    title: `Switched to ${sw.to}`,
+    detail: `${sw.to} is now the active profile of this game.`,
+    action: "goToProfile",
+    actionLabel: `Go to ${sw.to}`,
+    actionArg: { game: summary.game, profile: sw.to },
+  });
+}
+
+/** goToProfile opens a game's profile ({game, profile}): the "Go to
+ * <profile>" of an import that switched while the user was elsewhere
+ * (issue 666). */
+function goToProfile({ game, profile }) {
+  navigate(contextPath(game, profile));
+}
+
+// COLLECTION_KINDS are the job kinds that always act on a collection
+// (issue 660); a profile_import does when its summary says so.
+const COLLECTION_KINDS = new Set(["collection_update", "collection_finish"]);
+
+/** toastTone is the toast tone for a tally's tone: a success, a collection
+ * that needs the user (issue 660: "attention", never a green success), or
+ * a failure. */
+function toastTone(tone) {
+  if (tone === "succeeded") return "success";
+  if (tone === "attention") return "attention";
+  return "failure";
+}
+
+/** finishAffordance is a toast's offer of Finish collection for the
+ * profile a collection job left items to finish in (issue 660), leading
+ * the toast's actions. */
+function finishAffordance(summary, finish) {
+  return {
+    action: "openFinishCollection",
+    actionLabel: "Finish collection",
+    actionArg: {
+      game: summary.game,
+      profile: finish.profile,
+      at: summary.profile,
+    },
+  };
 }
 
 /**
@@ -2429,6 +3272,7 @@ function onJobLost(jobID, err) {
 
   const ending = { summary, after: slices.mark(), lost: true };
   jobEndings.set(jobID, ending);
+  dropProgressToast(jobID);
   const requests = toggles.ended(jobID, ending);
   hydrate(store.get().route, { rehydrate: true });
 
@@ -2466,11 +3310,63 @@ function onJobLost(jobID, err) {
 // state, and the store holds plain data.
 const jobToastAffordances = {
   profile_import: { action: "openProfilesModal", actionLabel: "Open profiles" },
+  // Issue 608: a fill is started from the profiles modal or the tray, and
+  // the profile's pending mods are listed in the modal.
+  profile_fill: { action: "openProfilesModal", actionLabel: "Open profiles" },
 };
 
-/** toastAffordance is summary's own extra offer, or nothing. */
+/** toastAffordance is summary's own extra offer, or nothing.
+ *
+ * A FAILED import wrote nothing (a collection import is all-or-nothing), so
+ * the profiles modal has nothing of it to show - it read as a blank form
+ * (issue 655). The failure offers the import dialog again instead, with the
+ * failure shown above its forms. */
 function toastAffordance(summary) {
+  const failed = summary.state === "failed";
+  // Issue 660: a finish in which an item failed again leaves the list
+  // where it was: the failure offers it again.
+  if (failed && summary.kind === "collection_finish") {
+    const profile = summary.error?.details?.profile || summary.profile;
+    if (profile) return finishAffordance(summary, { profile });
+  }
+  if (failed && summary.kind === "profile_import") {
+    return {
+      action: "reopenImport",
+      actionLabel: "Back to import",
+      actionArg: summary.id,
+    };
+  }
   return jobToastAffordances[summary.kind] ?? {};
+}
+
+/** reopenImport opens the "Import collection…" dialog with the failed
+ * import jobID's failure shown above its forms (issue 655), its inputs
+ * filled back in from the failed import's own request when this page
+ * started it. The import goes into the game the failed one ran for, so a
+ * page that has moved to another game goes back to it first. Focus returns
+ * to the profile picker's trigger on close: the toast that opened the
+ * dialog is gone by then. */
+function reopenImport(jobID) {
+  const route = store.get().route;
+  if (route.view === "chooser") return;
+  const summary = jobSummaryOf(jobID);
+  const facts = jobFacts.get(jobID);
+  const game = summary?.game || route.game;
+  const profile = summary?.profile || route.profile;
+  if (game && profile && game !== route.game) {
+    navigate(contextPath(game, profile));
+  }
+  const prefill = facts?.options
+    ? { ...facts.options, file_name: facts.fileName }
+    : undefined;
+  store.set({
+    modal: {
+      type: "import-collection",
+      failedJob: jobID,
+      prefill,
+      openerSelector: ".profile-picker__trigger",
+    },
+  });
 }
 
 /** originOf finds which control (if any) started jobID. */
@@ -2522,6 +3418,22 @@ async function launchGame({ force = false, target } = {}) {
   }
 }
 
+/** unresolvedItems is how many collection items profile has left to
+ * finish (issue 660), as far as this page knows: the route profile's
+ * to-do list, else the active profile's drift summary. */
+function unresolvedItems(game, profile) {
+  const { todos, status, route } = store.get();
+  if (route.game === game && todos?.profile === profile)
+    return todos.todos?.length ?? 0;
+  const drift = status?.id === game ? status?.profile_drift : null;
+  return drift?.profile === profile ? (drift.unresolved ?? 0) : 0;
+}
+
+/** incompleteSentence is an incomplete collection's warning in words. */
+function incompleteSentence(n) {
+  return `Collection incomplete: ${n} item${n === 1 ? "" : "s"} left to finish, so the game may not behave as the curator intended.`;
+}
+
 /**
  * requestLaunch is the launch POST itself, for a caller already holding
  * state.launching. Undeployed changes (409 with core.LaunchDriftError's
@@ -2537,12 +3449,26 @@ async function requestLaunch({ game, profile, name }, force) {
       profile,
       ...(force ? { force: true } : {}),
     });
+    // Issue 660: a collection profile with items left to finish launches,
+    // and says the game may not behave as the curator intended - as `lmm
+    // launch --deploy` does - with Finish collection to resolve them.
+    const unresolved = unresolvedItems(game, profile);
+    const warnings = [...(result.warnings ?? [])];
+    if (unresolved > 0) warnings.push(incompleteSentence(unresolved));
     pushToast({
-      tone: "success",
+      tone: unresolved > 0 ? "attention" : "success",
+      sticky: unresolved > 0,
       title: result.requested
         ? `Launch requested: ${name} (via ${launchMethodLabel(result.method)})`
         : `Started ${name}`,
-      detail: (result.warnings ?? []).join(" ") || undefined,
+      detail: warnings.join(" ") || undefined,
+      ...(unresolved > 0
+        ? {
+            action: "openFinishCollection",
+            actionLabel: "Finish collection",
+            actionArg: { game, profile },
+          }
+        : {}),
     });
   } catch (err) {
     if (
@@ -2665,8 +3591,19 @@ const actions = {
   // unchanged-installation memo (issue 336): a user pressing it is asking
   // for a fresh look, while the hydrate that runs on every route change and
   // job completion is exactly the repeated caller the memo exists for.
-  reloadHealth: () => reload("health", "/api/v1/health?force=1"),
+  // issue 672: Re-verify (and the library's Verify) is the explicit check,
+  // so it also asks every mod's source again (?refresh=1).
+  reloadHealth: () => reload("health", "/api/v1/health?force=1&refresh=1"),
   reloadConflicts: () => reload("conflicts", "/api/v1/conflicts"),
+  // issue 668: "Mark as intended" / "Unmark" on a conflict, and "Mark all
+  // as intended" - single-step writes; the report is re-read after, since
+  // core decides which paths a pair makes known.
+  markConflictKnown: (c) =>
+    setConflictsKnown(apiMarkConflictsKnown, { pairs: conflictPairs(c) }),
+  markAllConflictsKnown: () =>
+    setConflictsKnown(apiMarkConflictsKnown, { all_current: true }),
+  unmarkConflictKnown: (c) =>
+    setConflictsKnown(apiUnmarkConflictsKnown, { pairs: conflictPairs(c) }),
   reloadSnapshots: () => reload("snapshots", "/api/v1/snapshots"),
   reloadModPage: () => {
     const route = store.get().route;
@@ -2705,14 +3642,22 @@ const actions = {
   searchPageSetSource,
   searchPageSetTags,
   searchPageSetSort,
+  searchPageSetType,
   startToggle,
   setModLock,
   clearModLock,
   setModUpdatePolicy,
   setModConvert,
   setModCategory,
+  openManagedElsewhereModal,
+  setModManagedElsewhere,
+  clearModManagedElsewhere,
+  restoreReplacedFiles,
   skipModUpdate,
   unskipModUpdate,
+  skipAllUpdates,
+  unskipAllUpdates,
+  dismissUpdateNotices,
   clearOrigin,
   dismissToast,
   // pushToast is exposed directly (I1, unit 6 fix wave): the row menu's own
@@ -2722,8 +3667,19 @@ const actions = {
   pushToast,
   retryInstallOverwrite,
   canRetryInstallOverwrite,
+  answerFomod,
+  canAnswerFomod,
+  submitFomod,
+  rememberUploadFile,
+  fillTargetFor,
   openReorderModal,
   openProfilesModal,
+  openImportCollectionModal,
+  openFinishCollection,
+  noteTodos,
+  reopenImport,
+  goToProfile,
+  jobIsCollection,
   openShortcutsModal,
   openUninstallBatchModal,
   startBatchToggle,
@@ -2746,7 +3702,12 @@ const actions = {
 // though view/game/profile stayed the same too - every other route ignores
 // q entirely, matching router.js's own doc comment for it.
 function contextKey(route) {
-  const q = route.view === "search" ? `:${route.q ?? ""}` : "";
+  // The search page's query and what it searches (issue 651: a switch to
+  // the Collections tab is a new search of the same query).
+  const q =
+    route.view === "search"
+      ? `:${route.q ?? ""}:${knownSearchType(route.type)}`
+      : "";
   return `${route.view}:${route.game}:${route.profile}:${route.sourceID ?? ""}:${route.modID ?? ""}${q}`;
 }
 
@@ -2806,4 +3767,9 @@ go(parseLocation());
 // One session-long connection, opened after the first route is on screen:
 // every job this process runs - started here, in another tab, or before
 // this page loaded - arrives on it (activity.js).
-connectActivity(store, { onJobDone, onJobLost, watchedJobs });
+connectActivity(store, {
+  onJobDone,
+  onJobLost,
+  watchedJobs,
+  onFirstSnapshot: showRunningJobs,
+});

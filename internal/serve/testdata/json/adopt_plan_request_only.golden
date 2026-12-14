@@ -1,0 +1,9 @@
+{
+  "only": [
+    "Questie"
+  ],
+  "managed_elsewhere": [
+    "TradeSkillMaster"
+  ],
+  "managed_by": "TSM app"
+}

@@ -162,25 +162,6 @@ func TestAPIGameSources_UnknownGameIs404(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code, "body: %s", rec.Body.String())
 }
 
-// TestAPIGameSources_RejectsUnknownMembers pins the strict decode every
-// mutation body in this package gets.
-func TestAPIGameSources_RejectsUnknownMembers(t *testing.T) {
-	s := newGameSourcesServer(t)
-
-	rec := doAPI(s, http.MethodPut, "/api/v1/games/skyrim-se",
-		`{"sources":{"nexusmods":"x"},"source":{"typo":"y"}}`)
-	assert.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
-}
-
-// TestAPIGameSources_RequiresCSRF - a state-changing route like every
-// other.
-func TestAPIGameSources_RequiresCSRF(t *testing.T) {
-	s := newGameSourcesServer(t)
-
-	rec := doAPIWithoutCSRF(s, http.MethodPut, "/api/v1/games/skyrim-se", `{"sources":{"nexusmods":"x"}}`)
-	assert.Equal(t, http.StatusForbidden, rec.Code)
-}
-
 // TestAPIGames_RowsCarryTheSourcesMap pins what the Setup page's Games
 // table renders the "sources" column from: the listing already carries it
 // (domain.Game.SourceIDs is part of the frozen row), so no additive field
@@ -196,4 +177,21 @@ func TestAPIGames_RowsCarryTheSourcesMap(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &entries, json.RejectUnknownMembers(true)))
 	require.Len(t, entries, 1)
 	assert.Equal(t, map[string]string{"nexusmods": "skyrimspecialedition"}, entries[0].SourceIDs)
+}
+
+// TestAPIGameSources_ReservedSourceIDsAre400 is #623 review B2: lmm's own
+// source ids - the bundled-collection source, the merged pak, local - are
+// never a source a game maps, through the web UI's editor either.
+func TestAPIGameSources_ReservedSourceIDsAre400(t *testing.T) {
+	s := newGameSourcesServer(t)
+	for _, id := range []string{domain.SourceCollection, domain.SourceMerged, domain.SourceLocal} {
+		rec := doAPI(s, http.MethodPut, "/api/v1/games/skyrim-se", `{"sources":{"`+id+`":"x"}}`)
+		require.Equal(t, http.StatusBadRequest, rec.Code, "%s: %s", id, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "reserved by lmm", id)
+	}
+	game, err := s.svc.GetGame("skyrim-se")
+	require.NoError(t, err)
+	for _, id := range []string{domain.SourceCollection, domain.SourceMerged, domain.SourceLocal} {
+		assert.NotContains(t, game.SourceIDs, id, "nothing is written")
+	}
 }

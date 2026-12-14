@@ -18,8 +18,23 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/stretchr/testify/require"
 )
+
+// privateHTTPClient is an http.Client over a Transport of the test's own,
+// whose idle connections are closed at cleanup. Package serve's half of
+// serve_test's e2eClient (#681): a request through net/http's shared
+// default Transport can leave a dialed connection that never sent a request
+// in a pool no test can close, and a graceful Shutdown waits up to five
+// seconds for one of those (go issue 22682).
+// TestServeTestsUseAPrivateHTTPClient enforces it.
+func privateHTTPClient(t *testing.T) *http.Client {
+	t.Helper()
+	tr := &http.Transport{}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &http.Client{Transport: tr}
+}
 
 // internalTestAddr is the bind address every internal-test Server is
 // constructed with; requests must carry it as their Host or hostCheck
@@ -88,8 +103,8 @@ func newDeployFixtureService(t *testing.T) (*core.Service, *domain.Game) {
 	require.NoError(t, svc.SetDefaultGame(ctx, game.ID))
 
 	mod := domain.Mod{ID: "m1", SourceID: fixtureSourceID, Name: "Mod One", Version: "1.0", GameID: game.ID}
-	require.NoError(t, svc.GetGameCache(game).Store(
-		game.ID, mod.SourceID, mod.ID, mod.Version, deployFixtureFile, []byte("pak bytes")))
+	require.NoError(t, svc.GetGameCache(game).Store(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version},
+		deployFixtureFile, []byte("pak bytes")))
 	require.NoError(t, svc.SaveInstalledMod(ctx, &domain.InstalledMod{
 		Mod:          mod,
 		ProfileName:  "default",

@@ -36,7 +36,7 @@ func seedInstalledModUnderProfile(t *testing.T, svc *core.Service, game *domain.
 
 	gameCache := svc.GetGameCache(game)
 	for path, content := range files {
-		require.NoError(t, gameCache.Store(game.ID, sourceID, modID, version, path, content))
+		require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: sourceID, ModID: modID, Version: version}, path, content))
 	}
 
 	require.NoError(t, svc.SaveInstalledMod(context.Background(), &domain.InstalledMod{
@@ -330,8 +330,7 @@ func TestService_PlanProfileSwitch_UnknownTargetProfileReturnsError(t *testing.T
 // byte-for-byte untouched.
 func TestService_PlanProfileSwitch_PerformsZeroMutations(t *testing.T) {
 	svc := newFlowsTestService(t)
-	gameDir := t.TempDir()
-	game := &domain.Game{ID: "g1", Name: "Game", ModPath: gameDir, LinkMethod: domain.LinkSymlink}
+	game := &domain.Game{ID: "g1", Name: "Game", ModPath: t.TempDir(), LinkMethod: domain.LinkSymlink}
 
 	pm := svc.NewProfileManager()
 	_, err := pm.Create(context.Background(), game.ID, "default")
@@ -346,33 +345,13 @@ func TestService_PlanProfileSwitch_PerformsZeroMutations(t *testing.T) {
 	require.NoError(t, pm.AddMod(context.Background(), game.ID, "target", domain.ModReference{SourceID: "src", ModID: "modB", Version: "1.0"}))
 	require.NoError(t, pm.AddMod(context.Background(), game.ID, "target", domain.ModReference{SourceID: "src", ModID: "modD", Version: "2.0"}))
 
-	defaultPath := filepath.Join(svc.ConfigDir(), "games", "g1", "profiles", "default.yaml")
-	targetPath := filepath.Join(svc.ConfigDir(), "games", "g1", "profiles", "target.yaml")
-	beforeDefault, err := os.ReadFile(defaultPath)
-	require.NoError(t, err)
-	beforeTarget, err := os.ReadFile(targetPath)
-	require.NoError(t, err)
-	beforeMods, err := svc.GetInstalledMods(context.Background(), "g1", "default")
-	require.NoError(t, err)
-
-	plan, err := svc.PlanProfileSwitch(context.Background(), game, "target")
-	require.NoError(t, err)
-	require.NotNil(t, plan)
-	require.False(t, plan.NoChanges, "sanity: this scenario must exercise all three diff buckets")
-
-	afterDefault, err := os.ReadFile(defaultPath)
-	require.NoError(t, err)
-	afterTarget, err := os.ReadFile(targetPath)
-	require.NoError(t, err)
-	assert.Equal(t, beforeDefault, afterDefault, "profile YAML must be byte-for-byte unchanged after planning")
-	assert.Equal(t, beforeTarget, afterTarget, "profile YAML must be byte-for-byte unchanged after planning")
-
-	afterMods, err := svc.GetInstalledMods(context.Background(), "g1", "default")
-	require.NoError(t, err)
-	assert.Equal(t, beforeMods, afterMods, "DB rows must be untouched after planning")
-
-	_, err = os.Lstat(filepath.Join(gameDir, "b.esp"))
-	assert.True(t, os.IsNotExist(err), "planning must not deploy any files")
+	assertPlanIsPure(t, svc, game, func() error {
+		plan, err := svc.PlanProfileSwitch(context.Background(), game, "target")
+		require.NoError(t, err)
+		require.NotNil(t, plan)
+		require.False(t, plan.NoChanges, "sanity: this scenario must exercise all three diff buckets")
+		return err
+	})
 }
 
 // TestApplyProfileSwitch_StalePlan_ReturnsErrStalePlan pins the phase-2-close
@@ -1089,7 +1068,7 @@ func TestService_ApplyProfileSwitch_InstallLoop_RecordsFileVersion(t *testing.T)
 	assert.Equal(t, "1.0", installed.Version, "DB row must record the selected file's version, not the mod's latest")
 
 	gameCache := svc.GetGameCache(game)
-	assert.True(t, gameCache.Exists("g1", "src", "mod1", "1.0"), "cache must be keyed by the installed file's version")
+	assert.True(t, gameCache.Exists(cache.Key{GameID: "g1", SourceID: "src", ModID: "mod1", Version: "1.0"}), "cache must be keyed by the installed file's version")
 }
 
 // twoVersionSource serves two versions of the same mod's files: 1.5
@@ -1314,14 +1293,12 @@ func TestApplyProfileSwitch_VersionlessSource_KeepsLegacyBehavior(t *testing.T) 
 // recorded version, selectVersionedDeployFiles must return the WHOLE stored
 // set as-is - not re-resolve to matches(version), which would be the
 // narrower set. Here ref.Version is "1.5" (the primary file10's own
-// version), and the stored pair is [file10 (1.5, primary), file9 (1.0)]:
-// EffectiveInstalledVersion picks file10's version ("1.5", since it's
-// primary) as representative, agreeing with the record, so the fast path
-// fires and keeps file9 riding along even though file9's own version isn't
-// 1.5. Rule 3 (stored ∩ matches) would instead compute matches("1.5") =
-// [file10] only and keep just that one file - the DIFFERENT, narrower
-// outcome that distinguishes "fast path took over" from "matches-based
-// resolution ran instead".
+// version), and the stored pair is [file10 (1.5, primary), file9 (1.0)].
+//
+// #662 keeps this case's outcome: file9 (ARCHIVED, a main file) is
+// "mod1-old.zip" and file10 "mod1.zip", different stems, so they are
+// separate components rather than copies of one file (domain.SameFile),
+// and nothing is healed or warned about.
 func TestApplyProfileSwitch_StoredIDsBothAgree_FastPathReturnsWholeSet(t *testing.T) {
 	svc := newFlowsTestService(t)
 	game := &domain.Game{ID: "g1", Name: "Game", ModPath: t.TempDir(), LinkMethod: domain.LinkSymlink}
@@ -1350,6 +1327,8 @@ func TestApplyProfileSwitch_StoredIDsBothAgree_FastPathReturnsWholeSet(t *testin
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"10", "9"}, installed.FileIDs,
 		"the fast path must keep the whole stored set, not re-resolve to the narrower matches(\"1.5\") set")
+	assert.Equal(t, "1.5", installed.Version)
+	assert.Empty(t, result.Warnings, "a separate component kept at another version drops nothing, so nothing is warned")
 }
 
 // TestApplyProfileSwitch_VersionMatchesNothing_NoStoredIDs_ErrVersionNotFoundWrap
@@ -1555,7 +1534,7 @@ func applyProfileSwitchDowngradeEndToEnd(t *testing.T, lm domain.LinkMethod) {
 	svc.RegisterSource(mock)
 
 	gameCache := svc.GetGameCache(game)
-	require.NoError(t, gameCache.Store(game.ID, "src", "mod1", "1.5", "mod1.esp", []byte("new-payload")))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: "src", ModID: "mod1", Version: "1.5"}, "mod1.esp", []byte("new-payload")))
 	require.NoError(t, svc.SaveInstalledMod(context.Background(), &domain.InstalledMod{
 		Mod:          domain.Mod{ID: "mod1", SourceID: "src", Name: "Test Mod", Version: "1.5", GameID: game.ID},
 		ProfileName:  "default",
@@ -1588,7 +1567,7 @@ func applyProfileSwitchDowngradeEndToEnd(t *testing.T, lm domain.LinkMethod) {
 	assert.Equal(t, []string{"9"}, installed.FileIDs, "must have selected the archived 1.0 file, not the primary 1.5 file")
 	assert.True(t, installed.Deployed, "the row must record that files are actually live on disk (review finding 3)")
 
-	assert.True(t, svc.GetGameCache(game).Exists("g1", "src", "mod1", "1.0"), "the downgraded version must be cached")
+	assert.True(t, svc.GetGameCache(game).Exists(cache.Key{GameID: "g1", SourceID: "src", ModID: "mod1", Version: "1.0"}), "the downgraded version must be cached")
 
 	_, err = os.Lstat(filepath.Join(game.ModPath, "mod1.esp"))
 	assert.True(t, os.IsNotExist(err), "the obsolete 1.5 file must be removed by Replace, not left behind by a bare Install (review finding 1)")
@@ -1621,8 +1600,8 @@ func TestApplyProfileSwitch_PartialCacheEntry_StillDownloads(t *testing.T) {
 	// download run: the directory exists (bare cache.Exists would report
 	// "cached") but holds none of the expected files.
 	gameCache := svc.GetGameCache(game)
-	require.NoError(t, os.MkdirAll(gameCache.ModPath(game.ID, "src", "mod1", "1.0"), 0755))
-	require.True(t, gameCache.Exists(game.ID, "src", "mod1", "1.0"), "precondition: bare Exists must see the empty dir as already cached")
+	require.NoError(t, os.MkdirAll(gameCache.ModPath(cache.Key{GameID: game.ID, SourceID: "src", ModID: "mod1", Version: "1.0"}), 0755))
+	require.True(t, gameCache.Exists(cache.Key{GameID: game.ID, SourceID: "src", ModID: "mod1", Version: "1.0"}), "precondition: bare Exists must see the empty dir as already cached")
 
 	plan := &core.SwitchPlan{
 		GameID: "g1", From: "default", To: "stable",
@@ -1643,7 +1622,7 @@ func TestApplyProfileSwitch_PartialCacheEntry_StillDownloads(t *testing.T) {
 	// loop executed) - what distinguishes a real download from a
 	// fooled-by-directory-presence skip is whether the byte content is
 	// actually on disk, both in the cache and deployed into the game dir.
-	cached, err := gameCache.ListFiles(game.ID, "src", "mod1", "1.0")
+	cached, err := gameCache.ListFiles(cache.Key{GameID: game.ID, SourceID: "src", ModID: "mod1", Version: "1.0"})
 	require.NoError(t, err)
 	assert.Contains(t, cached, "mod1-old.esp", "the cache entry must actually contain the downloaded file, not just an empty directory")
 
@@ -1652,7 +1631,7 @@ func TestApplyProfileSwitch_PartialCacheEntry_StillDownloads(t *testing.T) {
 
 	// The completed download must leave the entry MARKED, so the next
 	// convergence pass over the same profile is a genuine cache hit.
-	assert.True(t, gameCache.HasFileIDs(game.ID, "src", "mod1", "1.0", []string{"9"}),
+	assert.True(t, gameCache.HasFileIDs(cache.Key{GameID: game.ID, SourceID: "src", ModID: "mod1", Version: "1.0"}, []string{"9"}),
 		"a successful download must commit the per-file completion marker")
 	assert.Equal(t, 1, mock.DownloadCount(), "exactly one download, not a retry loop")
 }
@@ -1684,8 +1663,8 @@ func TestApplyProfileSwitch_FullyMarkedCache_SkipsDownload(t *testing.T) {
 	// archive member on disk under a name that matches nothing about the
 	// DownloadableFile ("mod1-old.zip"), plus file "9"'s completion marker.
 	gameCache := svc.GetGameCache(game)
-	require.NoError(t, gameCache.Store(game.ID, "src", "mod1", "1.0", "mod1-old.esp", []byte("old-payload")))
-	require.NoError(t, cache.MarkFileComplete(gameCache.ModPath(game.ID, "src", "mod1", "1.0"), "9"))
+	require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: "src", ModID: "mod1", Version: "1.0"}, "mod1-old.esp", []byte("old-payload")))
+	require.NoError(t, cache.MarkFileComplete(gameCache.ModPath(cache.Key{GameID: game.ID, SourceID: "src", ModID: "mod1", Version: "1.0"}), "9"))
 
 	plan := &core.SwitchPlan{
 		GameID: "g1", From: "default", To: "stable",
@@ -2445,7 +2424,7 @@ func TestApplyProfileSwitch_PinnedTargetReplacesTheLiveOutgoingVersion(t *testin
 	require.NoError(t, err)
 	svc.RegisterSource(newTwoVersionSource(t))
 
-	require.NoError(t, svc.GetGameCache(game).Store(game.ID, "src", "mod1", "1.5", "mod1.esp", []byte("new-payload")))
+	require.NoError(t, svc.GetGameCache(game).Store(cache.Key{GameID: game.ID, SourceID: "src", ModID: "mod1", Version: "1.5"}, "mod1.esp", []byte("new-payload")))
 	require.NoError(t, svc.SaveInstalledMod(ctx, &domain.InstalledMod{
 		Mod:         domain.Mod{ID: "mod1", SourceID: "src", Name: "Test Mod", Version: "1.5", GameID: game.ID},
 		ProfileName: "default", UpdatePolicy: domain.UpdateNotify, Enabled: true, Deployed: true, FileIDs: []string{"10"},
@@ -2502,7 +2481,7 @@ func TestApplyProfileSwitch_ACacheMissReplacesTheLiveOutgoingVersion(t *testing.
 		Mod:         domain.Mod{ID: "mod1", SourceID: "src", Name: "Test Mod", Version: "1.5", GameID: game.ID},
 		ProfileName: "stable", UpdatePolicy: domain.UpdateNotify, Enabled: true, FileIDs: []string{"10"},
 	}))
-	require.False(t, svc.GetGameCache(game).Exists(game.ID, "src", "mod1", "1.5"))
+	require.False(t, svc.GetGameCache(game).Exists(cache.Key{GameID: game.ID, SourceID: "src", ModID: "mod1", Version: "1.5"}))
 
 	plan, err := svc.PlanProfileSwitch(ctx, game, "stable")
 	require.NoError(t, err)
