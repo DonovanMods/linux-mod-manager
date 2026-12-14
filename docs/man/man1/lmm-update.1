@@ -38,6 +38,16 @@ previous version is preserved for 'lmm update rollback', and hooks run as
 for any update.
 
 .PP
+--fresh installs one mod's update as if no version of it had been
+installed: the old version's files are removed, the files the mod made
+while the game ran (settings, logs, caches lmm can tell are its own) are
+set aside - moved, never deleted - and a FOMOD installer asks again, as on
+a first install. It is 'lmm mod reinstall --fresh' for the new version;
+see 'lmm mod reinstall --help', and 'lmm mod restore-set-aside' to put
+the files back. Save games are never touched. With --json, --fresh prints
+the reinstall plan (with --dry-run) or result.
+
+.PP
 A mod the profile's collection locks (a collection import locks each mod
 it pins) is not checked at all: the collection decides its version, so the
 check prints one line counting those mods instead of a row apiece, and
@@ -117,6 +127,7 @@ Examples:
   lmm update --game skyrim-se --skip-all         # Skip every offered update
   lmm update --game skyrim-se --unskip-all       # Offer every skipped update again
   lmm update 12345 --game wow --from-file ~/Downloads/Mod-2.0.zip  # Update from a downloaded archive
+  lmm update 12345 --game skyrim-se --fresh      # Install the update fresh
 
 
 .SH OPTIONS
@@ -142,6 +153,10 @@ Examples:
 .PP
 \fB-f\fP, \fB--force\fP[=false]
 	continue even if hooks fail
+
+.PP
+\fB--fresh\fP[=false]
+	install one mod's update fresh: remove the old version's files, set aside the files the mod made, and ask its installer again
 
 .PP
 \fB--from-file\fP=""

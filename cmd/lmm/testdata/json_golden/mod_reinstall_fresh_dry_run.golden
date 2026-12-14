@@ -1,0 +1,42 @@
+{
+  "game_id": "g1",
+  "profile": "default",
+  "mod": {
+    "id": "a",
+    "source_id": "src",
+    "name": "Mod A",
+    "version": "1.0",
+    "author": "",
+    "summary": "",
+    "description": "",
+    "game_id": "g1",
+    "category": "",
+    "downloads": 0,
+    "picture_url": "",
+    "source_url": "",
+    "files": [],
+    "dependencies": [],
+    "profile_name": "default",
+    "update_policy": "notify",
+    "installed_at": "<TIME>",
+    "last_updated_at": "<TIME>",
+    "enabled": true,
+    "deployed": true,
+    "link_method": "symlink",
+    "manual_download": false,
+    "convert_paks": true
+  },
+  "fresh": true,
+  "version": "1.0",
+  "from_cache": true,
+  "set_aside": {
+    "files": [
+      {
+        "path": "MyMod/settings.ini",
+        "size": 4,
+        "reason": "baseline"
+      }
+    ]
+  },
+  "note": "Installing Mod A 1.0 fresh removes every file of its installed version and sets aside 1 file it made, so it starts as if it had never been installed. Save games are never touched."
+}

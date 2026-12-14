@@ -1,0 +1,27 @@
+{
+  "mod": {
+    "source_id": "src",
+    "mod_id": "a",
+    "version": "1.0",
+    "locked": false
+  },
+  "name": "Mod A",
+  "from_version": "1.0",
+  "version": "1.0",
+  "fresh": true,
+  "from_cache": true,
+  "set_aside": {
+    "dir": "<DATA>/set-aside/g1/<STAMP>-src-a",
+    "files": [
+      {
+        "path": "MyMod/settings.ini",
+        "original": "<GAME>/MyMod/settings.ini",
+        "stored": "mod_path/MyMod/settings.ini",
+        "size": 4,
+        "reason": "baseline"
+      }
+    ],
+    "restore": "lmm mod restore-set-aside a",
+    "note": "Set aside 1 file Mod A made in <DATA>/set-aside/g1/<STAMP>-src-a; `lmm mod restore-set-aside a` puts it back."
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "mod": {
+    "source_id": "src",
+    "mod_id": "a",
+    "version": "1.0",
+    "locked": false
+  },
+  "name": "Mod A",
+  "dir": "<DATA>/set-aside/g1/<STAMP>-src-a",
+  "removed": true,
+  "restored": [
+    {
+      "path": "MyMod/settings.ini",
+      "original": "<GAME>/MyMod/settings.ini",
+      "stored": "mod_path/MyMod/settings.ini",
+      "size": 4,
+      "reason": "baseline"
+    }
+  ]
+}
