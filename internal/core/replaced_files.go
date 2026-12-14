@@ -246,6 +246,17 @@ func isReplacement(j deployedJudgement) (ok, changed bool) {
 	return false, false
 }
 
+// isEditedForReacquire is isReplacement for a fresh install that acquires
+// the mod's files from its source again (#689 re-review 3): a hard link
+// whose edit in place reached the mod's cache is the user's edit too - the
+// install no longer links the cache, so its own copy can go in its place.
+func isEditedForReacquire(j deployedJudgement) (ok, changed bool) {
+	if j.sharesCache && j.verdict == deployedUsers && !j.unchecked && j.recorded {
+		return true, true
+	}
+	return isReplacement(j)
+}
+
 // replacedFilesOf reads which of profileName's recorded deployed files,
 // under game's current mod_path, lmm judges replaced or changed outside it
 // (#683) - verify's deployed-content judgement - grouped per mod. mods
@@ -266,6 +277,15 @@ func isReplacement(j deployedJudgement) (ok, changed bool) {
 // A read failure is returned: a plan that cannot say what it keeps fails
 // rather than claim it keeps nothing.
 func (s *Service) replacedFilesOf(ctx context.Context, game *domain.Game, profileName string, mods []domain.InstalledMod, note func(ReplacedFiles) string, estimate bool) ([]ReplacedFiles, error) {
+	return s.replacedFilesJudged(ctx, game, profileName, mods, note, estimate, func(_ domain.DeployPath, j deployedJudgement) (bool, bool) {
+		return isReplacement(j)
+	})
+}
+
+// replacedFilesJudged is replacedFilesOf with the judgement's test given:
+// a fresh install that acquires the mod's files again also counts a hard
+// link whose edit reached the cache (isEditedForReacquire).
+func (s *Service) replacedFilesJudged(ctx context.Context, game *domain.Game, profileName string, mods []domain.InstalledMod, note func(ReplacedFiles) string, estimate bool, accept func(p domain.DeployPath, j deployedJudgement) (ok, changed bool)) ([]ReplacedFiles, error) {
 	if s.db == nil || len(mods) == 0 {
 		return nil, nil
 	}
@@ -319,7 +339,7 @@ func (s *Service) replacedFilesOf(ctx context.Context, game *domain.Game, profil
 			continue
 		}
 		j := jd.judge(ctx, row.Path, dst)
-		if ok, changed := isReplacement(j); ok {
+		if ok, changed := accept(row.Path, j); ok {
 			groups.add(row.SourceID, row.ModID, m.Name, row.Path, changed)
 		}
 	}

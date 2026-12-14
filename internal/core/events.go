@@ -80,6 +80,12 @@ const (
 	// OpModRestore is `lmm mod restore` - ApplyRestoreReplaced putting a
 	// mod's own files back where they were replaced outside lmm (#683).
 	OpModRestore Op = "mod_restore"
+	// OpReinstall is `lmm mod reinstall` and `lmm update --fresh` -
+	// ApplyReinstall installing a mod again, fresh or from its cache (#689).
+	OpReinstall Op = "mod_reinstall"
+	// OpRestoreSetAside is `lmm mod restore-set-aside` - ApplyRestoreSetAside
+	// putting a set-aside's files back (#689).
+	OpRestoreSetAside Op = "mod_restore_set_aside"
 )
 
 // Scope is embedded in every event: which operation, which mod (if any),

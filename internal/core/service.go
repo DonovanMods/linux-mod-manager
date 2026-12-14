@@ -119,6 +119,10 @@ type DownloadModResult struct {
 // serialized through this semaphore; Phase 2 lifts those flows into
 // serialized Service methods.
 type Service struct {
+	// freshInstallHook is a test's view into a fresh install's stages
+	// (#689 review B1): SetFreshInstallHookForTest. Nil in production.
+	freshInstallHook func(stage string) error
+
 	config *config.Config
 	db     *db.DB
 	// fileLists is the file-list store's in-memory half (#676,

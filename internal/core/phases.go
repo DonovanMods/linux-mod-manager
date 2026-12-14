@@ -1026,6 +1026,15 @@ const (
 	// CachePruneDone fires once after a flow's own prune removed
 	// something. Detail is the sentence: "freed 1.2 GiB (2 old versions)".
 	CachePruneDone
+
+	// InstallCacheFallback fires when a fresh install's download - the
+	// one that would have proved its files pristine (#689) - was refused
+	// or failed, and the install goes on from lmm's cache instead. It
+	// stands in for that download's InstallDownloadDone and
+	// InstallDownloadFailed, which a job that succeeds this way never
+	// shows. Scope is the download's; Detail is the result's
+	// CacheUnverified sentence.
+	InstallCacheFallback
 )
 
 // deployPhaseNames maps each DeployPhase to its wire name (snake_case of
@@ -1098,6 +1107,8 @@ var deployPhaseNames = [...]string{
 
 	CachePruneRemoved: "cache_prune_removed", CachePruneWarning: "cache_prune_warning",
 	CachePruneDone: "cache_prune_done",
+
+	InstallCacheFallback: "install_cache_fallback",
 }
 
 // String returns the phase's wire name.

@@ -47,9 +47,10 @@
 // hidden - the row still names why) whenever the mod is locked, mirroring
 // what ApplyRollback/ApplyUpdate would refuse server-side anyway.
 
+import { openRestoreSetAside } from "./plan_mod_restore_set_aside.js";
 import { deployedKey, deployedPath } from "../deploypath.js";
 import { html, useEffect, useMemo, useState } from "../render.js";
-import { refusal } from "../describe.js";
+import { describe, refusal } from "../describe.js";
 import { contextPath, modPageKey } from "../router.js";
 import { loadModJobHistory, candidateJobKey } from "../jobhistory.js";
 import { mutationLabel, jobStateLabel } from "../progress.js";
@@ -426,6 +427,30 @@ export function FullModPage({ state, route, onThemeChange, actions }) {
             }
           >
             Reconfigure installer…
+          </button>`
+        }
+        ${
+          // issue 689: a fresh install set files of this mod aside, and
+          // they are still in lmm's set-aside store.
+          modPage.detail?.has_set_aside &&
+          html`<button
+            type="button"
+            class="button"
+            data-action="restore-set-aside"
+            ...${describe("Shows the files a fresh install of this mod set aside, then moves them back on Confirm; nothing is ever overwritten (lmm mod restore-set-aside).")}
+            onClick=${() =>
+              openRestoreSetAside({
+                actions,
+                mod: {
+                  source_id: sourceID,
+                  id: modID,
+                  name: installedMod.name || modID,
+                },
+                origin: origin("restore_set_aside"),
+                openerSelector: '[data-action="restore-set-aside"]',
+              })}
+          >
+            Restore set-aside files…
           </button>`
         }
       </div>

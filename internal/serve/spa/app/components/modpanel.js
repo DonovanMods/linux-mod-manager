@@ -31,6 +31,8 @@ import { displayVersion } from "../version.js";
 import { authorTitle, displayAuthor } from "../author.js";
 import { InlineJob } from "./jobprogress.js";
 import { copyTargets, openCopyToProfile } from "./plan_mod_copy.js";
+import { openReinstall } from "./plan_mod_reinstall.js";
+import { openRestoreSetAside } from "./plan_mod_restore_set_aside.js";
 import { managedAgainToast } from "./managedelsewheremodal.js";
 import { ModPageLink } from "./modpagelink.js";
 import {
@@ -217,10 +219,15 @@ export function ModPanel({
     text: "",
     error: "",
   });
+  // issue 689: the same detail says whether a fresh install's set-aside
+  // files are kept for this mod - installed or not, so a search result
+  // can offer them back.
+  const [hasSetAside, setHasSetAside] = useState(false);
   useEffect(() => {
     if (!sourceID || !modID) return;
     let cancelled = false;
     setChangelog({ status: "loading", text: "", error: "" });
+    setHasSetAside(false);
     getModDetail(sourceID, modID, { game: route.game, profile: route.profile })
       .then((detail) => {
         if (cancelled) return;
@@ -229,6 +236,7 @@ export function ModPanel({
           text: detail.changelog ?? "",
           error: "",
         });
+        setHasSetAside(Boolean(detail.has_set_aside));
       })
       .catch((err) => {
         if (cancelled) return;
@@ -313,6 +321,30 @@ export function ModPanel({
                       Install
                     </button>
                   <//>`
+            }
+            ${
+              // issue 689: a fresh install's set-aside outlives the mod.
+              hasSetAside &&
+              html`<button
+                type="button"
+                class="button"
+                data-action="restore-set-aside"
+                ...${describe("Shows the files a fresh install of this mod set aside, then moves them back on Confirm; nothing is ever overwritten (lmm mod restore-set-aside).")}
+                onClick=${() =>
+                  openRestoreSetAside({
+                    actions,
+                    mod: {
+                      source_id: catalogMod.source_id,
+                      id: catalogMod.id,
+                      name: catalogMod.name || catalogMod.id,
+                    },
+                    origin: `restore_set_aside:${catalogMod.source_id}/${catalogMod.id}`,
+                    openerSelector:
+                      '.slide-over [data-action="restore-set-aside"]',
+                  })}
+              >
+                Restore set-aside files…
+              </button>`
             }
           </div>
           <section
@@ -557,6 +589,49 @@ export function ModPanel({
                 actions=${actions}
                 locked=${row.locked}
               />
+            <//>`
+          }
+          ${
+            // issue 689: the library row menu's "Reinstall…" and "Fresh
+            // install…", here too - the same plans, the same origin, the
+            // same rows refused.
+            !row.external &&
+            !row.managed_elsewhere &&
+            row.enabled &&
+            html`<${InlineJob}
+              origin=${origin("reinstall")}
+              state=${state}
+              actions=${actions}
+            >
+              <button
+                ...${describe("Shows a plan to install this mod's version again from lmm's cache, then does it on Confirm (lmm mod reinstall).")}
+                type="button"
+                class="button"
+                data-action="reinstall"
+                onClick=${() =>
+                  openReinstall({
+                    actions,
+                    mod: row,
+                    origin: origin("reinstall"),
+                  })}
+              >
+                Reinstall…
+              </button>
+              <button
+                ...${describe("Shows a plan to install this mod as if it had never been installed - its old files removed, the files it made set aside, its installer asked again - then does it on Confirm (lmm mod reinstall --fresh).")}
+                type="button"
+                class="button"
+                data-action="fresh-install"
+                onClick=${() =>
+                  openReinstall({
+                    actions,
+                    mod: row,
+                    fresh: true,
+                    origin: origin("reinstall"),
+                  })}
+              >
+                Fresh install…
+              </button>
             <//>`
           }
           ${

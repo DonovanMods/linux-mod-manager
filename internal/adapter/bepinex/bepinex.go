@@ -31,6 +31,8 @@
 //	FileRouter        BepInEx/config/** seeding (#358 (b)), route.go
 //	ArchiveClaimer    the loader precondition (#359/#424), claim.go
 //	Verifier          verify's loader REPORTING tier (#359), verify.go
+//	LeftoverAttributor BepInEx's own folders, and a plugin's config by the
+//	                  GUID its DLL carries (#689), leftovers.go
 //
 // The setup guidance - install the loader, declare it, set the launch
 // option - is core's LoaderStatus (`lmm game show`, the web loader panel),

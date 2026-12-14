@@ -144,6 +144,11 @@ export const RESULT_WARNING_KINDS = new Set([
   // as the CLI does; a restore says what it could not put back.
   "deploy",
   "mod_restore",
+  // Issue 689: a reinstall replaces the live version (hand-offs), and a
+  // fresh one says where it set the mod's files aside; putting them back
+  // says what it could not.
+  "mod_reinstall",
+  "mod_restore_set_aside",
 ]);
 // PLUGIN_LIST_KINDS are the job kinds whose result has a `plugins` field.
 const PLUGIN_LIST_KINDS = new Set(["deploy", "purge"]);
@@ -260,11 +265,21 @@ function resultWarnings(kind, result) {
         ? result.import.warnings
         : kind === "profile_import"
           ? importSwitchWarnings(result?.switch)
-          : [];
+          : kind === "mod_reinstall"
+            ? reinstallSentences(result)
+            : [];
   const all = [...own, ...items].filter(
     (w) => typeof w === "string" && w !== "",
   );
   return all.length > 0 ? all : NO_WARNINGS;
+}
+
+/** reinstallSentences is what a fresh install (issue 689) has to say
+ * where it finished: where the files it set aside went and how to put
+ * them back, what lmm could not tell was the mod's, and - installed from
+ * a cache lmm could not prove unedited - that an edit may come back. */
+function reinstallSentences(result) {
+  return [result?.set_aside?.note, result?.note, result?.cache_unverified];
 }
 
 /** importSwitchWarnings is what an import's switch to its profile (issue

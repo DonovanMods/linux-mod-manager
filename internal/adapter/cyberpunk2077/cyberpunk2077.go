@@ -75,6 +75,24 @@ func (Adapter) NormalizeArchive(adapter.NormalizeRequest) (adapter.Layout, error
 // and deploys every mod exactly as the identity does.
 func (Adapter) LayoutNeutral() {}
 
+// structuralDirs are where Cyberpunk 2077's mods install (#689 review),
+// relative to the game folder, compared case-insensitively: archives,
+// REDmod's mods/, redscript and TweakXL, RED4ext plugins, ASI and Cyber
+// Engine Tweaks mods - and the folders above them.
+var structuralDirs = []string{
+	"", "archive", "archive/pc", "archive/pc/mod", "mods",
+	"r6", "r6/scripts", "r6/tweaks", "red4ext", "red4ext/plugins",
+	"bin", "bin/x64", "bin/x64/plugins", "bin/x64/plugins/cyber_engine_tweaks", "bin/x64/plugins/cyber_engine_tweaks/mods",
+}
+
+var _ adapter.StructuralDirs = Adapter{}
+
+// StructuralDir reports whether rel, under the game folder, is one of the
+// folders Cyberpunk 2077's mods install into (#689 review).
+func (Adapter) StructuralDir(g *domain.Game, root adapter.DeployRoot, rel string) bool {
+	return adapter.GameFolder(g, root) && adapter.FoldDir(rel, structuralDirs)
+}
+
 // FileLoadOrders returns the archive load order [RED] [CPX].
 func (Adapter) FileLoadOrders(*domain.Game) []adapter.FileLoadOrderSpec {
 	return []adapter.FileLoadOrderSpec{ArchiveOrder()}

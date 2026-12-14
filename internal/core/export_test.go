@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"database/sql"
+	"io/fs"
 	"net/http"
 	"path/filepath"
 	"time"
@@ -598,4 +599,59 @@ func CacheLinkOwnerForTest(ctx context.Context, cacheRoot, name, path string) (s
 	t := &scanTracking{ctx: ctx, cacheRoot: cacheRoot, budget: cacheLinkWalkBudget}
 	owner, ok := t.cacheLinkOwner(name, path)
 	return owner, ok, t.unchecked, t.err
+}
+
+// DirBaselineForTest reads gameID's deploy-time baseline of dir (#689).
+func (s *Service) DirBaselineForTest(ctx context.Context, gameID, dir string) (*db.DirBaseline, error) {
+	return s.db.DirBaseline(ctx, gameID, dir)
+}
+
+// ForgetDirBaselinesForTest drops gameID's baselines of dirs: a game
+// deployed into before baselines existed (#689).
+func (s *Service) ForgetDirBaselinesForTest(ctx context.Context, gameID string, dirs ...string) error {
+	return s.db.ForgetDirBaselines(ctx, gameID, dirs)
+}
+
+// SetDirIdentityForTest replaces how a directory's identity (device,
+// inode) is read, for a test that must not depend on whether the
+// filesystem reuses an inode number (#689 review B3). The returned func
+// puts the real one back.
+func SetDirIdentityForTest(f func(info fs.FileInfo) (dev, ino uint64)) (restore func()) {
+	old := dirIdentityOf
+	dirIdentityOf = f
+	return func() { dirIdentityOf = old }
+}
+
+// DirIdentityForTest is the real identity reader.
+func DirIdentityForTest(info fs.FileInfo) (dev, ino uint64) { return dirIdentity(info) }
+
+// DirBaselinePathsForTest lists the directories gameID holds a baseline
+// for (#689).
+func (s *Service) DirBaselinePathsForTest(ctx context.Context, gameID string) ([]string, error) {
+	return s.db.DirBaselinePaths(ctx, gameID)
+}
+
+// RecordDirBaselineForTest records an empty baseline of dir for gameID
+// (#689).
+func (s *Service) RecordDirBaselineForTest(ctx context.Context, gameID, dir string) error {
+	return s.db.RecordDirBaseline(ctx, db.DirBaseline{GameID: gameID, Path: dir, TakenAt: time.Now()})
+}
+
+// SetFreshInstallHookForTest has a fresh install call hook at each of its
+// stages (#689 review B1): "set-aside" once the leftovers are moved -
+// an error fails the install there - and "undo" before a failed install
+// puts them back. Nil removes it.
+func (s *Service) SetFreshInstallHookForTest(hook func(stage string) error) {
+	s.freshInstallHook = hook
+}
+
+// OpSlotFreeForTest reports whether the Service's mutation slot is free
+// right now, taking and releasing it when it is.
+func (s *Service) OpSlotFreeForTest() bool {
+	release, err := s.tryAcquireOp(context.Background())
+	if err != nil {
+		return false
+	}
+	release()
+	return true
 }

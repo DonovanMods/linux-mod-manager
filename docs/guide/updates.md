@@ -292,6 +292,139 @@ before it, plus any version a profile, a lock or a snapshot still needs.
 Older ones are removed after an update. See
 [Disk space and the mod cache](cache.md) to keep more, or fewer.
 
+## Reinstalling a mod, or starting it over
+
+When a mod misbehaves, putting its files back is often enough. In the
+browser, choose **Reinstall…** from the mod's row menu or its side panel.
+In the terminal:
+
+```bash
+lmm mod reinstall <mod-id>
+```
+
+A reinstall puts the installed version's files from the cache back in the
+game folder, downloading only what the cache is missing. Nothing else
+changes.
+
+### Fresh install
+
+A **fresh install** goes further: the mod starts as if it had never been
+installed. Choose **Fresh install…** from the row menu or the side panel,
+or run:
+
+```bash
+lmm mod reinstall <mod-id> --fresh --dry-run
+lmm mod reinstall <mod-id> --fresh
+```
+
+A fresh install:
+
+- removes every file the installed version deployed;
+- sets aside the files the mod made while the game ran, such as its
+  settings, logs and caches: lmm moves them to its set-aside folder and
+  never deletes them;
+- puts the mod's own copy back over any of its files you changed, and
+  sets your changed copy aside too (an ordinary reinstall, deploy or
+  update keeps your changes). The files come from a copy lmm can prove
+  is the mod's own: its cache, when every file matches the checksum lmm
+  recorded when it deployed it. Otherwise the fresh install downloads the
+  mod again, as a first install does. That is always the case with the
+  symlink method (the default), where an edit through the link changes
+  lmm's copy and no checksum is kept. Any file you changed that way is
+  set aside too, as a copy. lmm finds such an edit only when it compares
+  the download, so the plan cannot count it yet and says it is kept
+  instead. The plan says where the files come from ("Files from: a new
+  download" or "Files from: lmm's cache"). If the mod can't be downloaded
+  again (it was imported from an archive on disk, your account can't
+  download through the source's API, its source only serves it by hand,
+  or the source is gone or not answering), the fresh install goes on from
+  the cache and says plainly that files you edited may come back as
+  edited, naming them when lmm knows which. When a download it planned is
+  refused at the time, the activity tray reads "Installing from lmm's
+  cache" with that sentence, never a failed download;
+- asks the mod's FOMOD installer its questions again, as on a first
+  install. A mod that a collection installed replays the answers the
+  collection installed it with instead (a fresh update keeps the answers
+  recorded for the mod);
+- installs the version again. The mod keeps its place in the load order,
+  its lock, its update setting and the profile's overrides.
+
+To take an update fresh, tick **Fresh install** in the update
+confirmation for a single mod, or run `lmm update <mod-id> --fresh`. The
+new version then starts clean.
+
+**lmm never touches save games.** If a mod's author says to start a new
+save after an update, do that yourself.
+
+#### Which files are set aside
+
+lmm sets a file aside only when it can tell the file belongs to the mod.
+Files a mod creates in its own folders are found. Files it writes into
+the game's folders are found only where lmm knows the mod's naming
+convention.
+
+- **The mod's own folders.** A folder lmm created when it first deployed
+  this mod, and that no other mod has ever deployed into, in any profile:
+  anything that appeared there since is the mod's, and a new folder made
+  inside it goes whole. Once another mod deploys into the folder, it stays
+  shared even after that mod is gone, because that mod may have left its
+  own files there. Two things are never counted, even there. A folder
+  where the game's mods install (Cyberpunk 2077's `archive/pc/mod` or
+  `r6/scripts`, a script extender's plugin folder, `BepInEx/plugins`) is
+  shared by nature, even when lmm created it for the first mod. And mod
+  content isn't something a mod made: a file of the same kind as one lmm
+  deployed into that folder (an `.archive` you dropped in beside the
+  mod's, a `.dll` beside its `.dll`), or a new folder holding one, stays.
+  Settings, logs and caches (`.ini`, `.json`, `.log`, `.cfg`, `.toml` and
+  the like) are still found.
+- **The game's folders.** A folder that was there before lmm deployed
+  into it, or that other mods share: only a file whose name the game's
+  adapter recognises is the mod's - a script extender plugin's `.ini`,
+  `.toml`, `.json` or `.log`, an MCM settings file, or a BepInEx plugin's
+  `<GUID>.cfg`, where the GUID is the one the plugin's own DLL declares.
+  BepInEx's own `BepInEx.cfg` is never touched.
+
+Everything else stays where it is, including the game's own files, files
+that were already in a folder before lmm first deployed there, and
+anything in a folder another game entry deploying to the same place
+uses. The
+plan lists every file it will set aside, and why. lmm only began recording
+what a folder held before its first deploy in this release, so for a mod
+deployed earlier the plan says once: "lmm started tracking files this mod
+creates on <date>; files it created before then cannot be identified".
+Those older files stay in place.
+
+#### Getting set-aside files back
+
+The result names the folder the files went to, under
+`~/.local/share/lmm/set-aside/<game>/`, where each fresh install gets a
+folder of its own with a `manifest.json` that lists every file and where
+it came from. To put the files back, open the mod's page and choose
+**Restore set-aside files…**, or run:
+
+```bash
+lmm mod restore-set-aside <mod-id> --dry-run
+lmm mod restore-set-aside <mod-id>
+```
+
+Restore puts back the newest set-aside of the mod; run it again for an
+older one. It never overwrites anything. If the mod has made a new file
+at one of the original places, restore lists it and puts nothing back
+until you move or delete that file. That includes a file you changed:
+the fresh install put the mod's own copy there, so delete it first if
+you want yours back. The mod doesn't have to be installed any more: its
+search result offers **Restore set-aside files…** too.
+
+If a fresh install fails before the new version is in place, lmm puts
+every set-aside file back itself, including a file you changed: your copy
+goes back over the mod's own copy, but only where that is still the
+file lmm deployed. If it fails after, the files stay set
+aside and the error names the folder and the restore command.
+
+`lmm mod restore` is a different command: it puts back a mod's own
+deployed files after something else replaced them (see
+[Troubleshooting](troubleshooting.md)).
+
 ## Choosing how each mod updates
 
 Each mod has an update setting:

@@ -69,6 +69,9 @@ const phaseLabels = {
   import_download_done: "Downloaded",
   install_download_done: "Downloaded",
   install_dep_download_done: "Dependency downloaded",
+  // issue 689: a fresh install whose download was refused or failed goes
+  // on from lmm's cache; its detail is the sentence saying so.
+  install_cache_fallback: "Installing from lmm's cache",
   update_mod_updated: "Updated",
   update_batch_item: "Updating",
   update_batch_item_applied: "Updated",
@@ -135,6 +138,8 @@ const mutationKindLabels = {
   snapshot_restore: "Restoring snapshot",
   mod_copy: "Copying to profile",
   mod_restore: "Restoring files",
+  mod_reinstall: "Reinstalling",
+  mod_restore_set_aside: "Restoring set-aside files",
   catalog_relink: "Re-linking",
   cache_prune: "Pruning the cache",
   game_prune: "Removing unknown games' records",
@@ -180,6 +185,8 @@ const jobKindTitles = {
   mod_copy: "Copy to profile",
   mod_fomod: "Installer reconfiguration",
   mod_restore: "Restore files",
+  mod_reinstall: "Reinstall",
+  mod_restore_set_aside: "Restore set-aside files",
   mod_relink: "Mod re-link",
   profile_apply: "Profile apply",
   profile_fill: "Install from downloads",

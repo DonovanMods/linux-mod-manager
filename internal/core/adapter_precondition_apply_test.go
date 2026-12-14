@@ -105,6 +105,14 @@ var checkedApplies = map[string]planThenApply{
 			return err
 		}
 	},
+	"ApplyReinstall": func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) func() error {
+		plan, err := svc.PlanReinstall(context.Background(), g, "default", "acme", "m1", core.ReinstallPlanOptions{Fresh: true})
+		require.NoError(t, err)
+		return func() error {
+			_, err := svc.ApplyReinstall(context.Background(), g, plan, core.ReinstallOptions{}, nil)
+			return err
+		}
+	},
 	"ApplyRelinkMod": func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) func() error {
 		plan, err := svc.PlanRelinkMod(context.Background(), g, "default", "acme", "m1", "acme", "m2")
 		require.NoError(t, err)
@@ -267,6 +275,7 @@ var uncheckedApplies = map[string]string{
 	"ApplyCachePrune":         "a removal of old cached versions: deploys nothing (TestRemovalPlansIgnoreTheAdapterPrecondition/cache_prune)",
 	"ApplyGamePrune":          "a removal of an unknown game's records: no adapter, no file (TestRemovalPlansIgnoreTheAdapterPrecondition/game_prune)",
 	"ApplyRemoveProfileEntry": "a profile write for a mod that is not installed: deploys nothing (TestRemovalPlansIgnoreTheAdapterPrecondition/profile_remove_entry)",
+	"ApplyRestoreSetAside":    "moves set-aside files back from lmm's store, from the manifest alone: deploys no mod",
 }
 
 // TestEveryApplyRechecksTheAdapterPrecondition plans each flow while the

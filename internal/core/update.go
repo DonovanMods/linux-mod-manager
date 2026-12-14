@@ -699,6 +699,8 @@ type UpdateOptions struct {
 	// (#678): the update batch prunes every mod it updated once, at its
 	// end, rather than once per mod.
 	deferPrune bool
+	// fresh, set only by ApplyReinstall (#689): `lmm update --fresh`.
+	fresh *freshInstall
 }
 
 // UpdateStatus classifies the outcome an UpdateApplyResult reports - the
@@ -1175,6 +1177,8 @@ func (s *Service) applyUpdate(ctx context.Context, game *domain.Game, plan *Upda
 	for i, f := range filesToDownload {
 		fx.fileIDs[i] = f.ID
 	}
+	// #689: a fresh update answers the installer as a first install does.
+	opts.fresh.answerFirst(&fx)
 	// progressFor is file i's sink. The files are acquired one after
 	// another, each downloaded and then extracted, so each tick and each
 	// extracting step says which file it is (#664) - a renderer measuring
@@ -1344,6 +1348,11 @@ func (s *Service) commitUpdate(ctx context.Context, game *domain.Game, profileNa
 			return err
 		}
 	}
+	// #689: a fresh update's leftovers go right before the old files are
+	// replaced.
+	if err := opts.fresh.setAsideNow(ctx); err != nil {
+		return err
+	}
 	if err := installer.ReplaceForUpdate(ctx, game, &mod.Mod, newMod, profileName, mod.FileIDs, downloadedFileIDs); err != nil {
 		return fmt.Errorf("deploying update: %w", err)
 	}
@@ -1429,6 +1438,9 @@ func (s *Service) commitUpdate(ctx context.Context, game *domain.Game, profileNa
 		}
 		return fmt.Errorf("updating profile: %w", err)
 	}
+	// #689: the new version is recorded and deployed; nothing after this
+	// undoes it, so the leftovers stay set aside.
+	opts.fresh.commit()
 
 	result.Mod = modRef
 	result.Name = mod.Name

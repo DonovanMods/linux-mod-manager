@@ -12,7 +12,11 @@ package core
 //
 // A game id counts when any table ForgetGame clears names it: an
 // installed row, a deploy record, a manual-only mark or a cached file
-// list (db.RecordedGameIDs).
+// list (db.RecordedGameIDs) - but not a deploy-time baseline (#689), lmm's
+// own bookkeeping, which keeps no game and gives no reason to: ForgetGame
+// drops a pruned game's baselines, and a prune of every unknown game drops
+// those of each game id games.yaml does not list, a game with no other
+// record included.
 //
 // The prune is a Plan/Apply pair, and it only ever deletes rows: a game
 // lmm has no configuration for has no folders it can place, so it removes
@@ -397,6 +401,27 @@ func (s *Service) ApplyGamePrune(ctx context.Context, plan *GamePrunePlan) (*Gam
 		}
 		result.Games = append(result.Games, g.GameID)
 		result.Mods += n
+	}
+	if len(plan.ids) == 0 {
+		// A prune of every unknown game also drops the deploy-time
+		// baselines (#689) of every game id games.yaml does not list: they
+		// are lmm's bookkeeping, which alone names no unknown game, so a
+		// game with nothing else recorded would otherwise keep them for
+		// good. A kept game keeps its own.
+		configured, err := s.configuredGames()
+		if err != nil {
+			return result, err
+		}
+		keep := make([]string, 0, len(configured)+len(result.Kept))
+		for id := range configured {
+			keep = append(keep, id)
+		}
+		for _, g := range result.Kept {
+			keep = append(keep, g.GameID)
+		}
+		if _, err := s.db.ForgetDirBaselinesExcept(ctx, keep); err != nil {
+			return result, err
+		}
 	}
 	return result, nil
 }

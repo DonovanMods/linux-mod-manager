@@ -3,7 +3,7 @@
 // Special Edition/Anniversary Edition, Skyrim VR, Fallout 4, Fallout 4 VR,
 // Starfield and Skyrim (LE), selected by `adapter: bethesda` in games.yaml.
 //
-// It answers four questions, every one of them from tables:
+// It answers five questions, every one of them from tables:
 //
 //	PluginOrderer     where the game's active-plugin list lives, how it is
 //	                  spelled, which plugins load implicitly, which header
@@ -22,6 +22,9 @@
 //	                  a game is (verify.go)
 //	PrefixConsumer    yes for every game it recognises: Plugins.txt lives in
 //	                  the game's Wine/Proton prefix (#605)
+//	LeftoverAttributor the game's structural Data/ folders, and the files a
+//	                  script-extender plugin or an MCM configuration leaves
+//	                  by name (#689, leftovers.go)
 //
 // Facts, not code: libloadorder, esplugin, libloot and Vortex are GPL, and
 // lmm is MIT. Their documentation and behaviour were READ for the facts in

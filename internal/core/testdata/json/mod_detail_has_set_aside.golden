@@ -1,0 +1,19 @@
+{
+  "mod": {
+    "id": "m1",
+    "source_id": "nexusmods",
+    "name": "Gone Mod",
+    "version": "1.0",
+    "author": "",
+    "summary": "",
+    "description": "",
+    "game_id": "g1",
+    "category": "",
+    "downloads": 0,
+    "picture_url": "",
+    "source_url": "",
+    "files": [],
+    "dependencies": []
+  },
+  "has_set_aside": true
+}

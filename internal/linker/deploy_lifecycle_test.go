@@ -198,7 +198,10 @@ func TestCleanupEmptyDirs_RemovesTheChainAboveARemovedFile(t *testing.T) {
 	require.NoError(t, os.MkdirAll(nested, 0755))
 	removed := filepath.Join("a", "b", "c", "mod.esp")
 
-	linker.CleanupEmptyDirs(base, []string{removed})
+	gone := linker.CleanupEmptyDirs(base, []string{removed})
+	// #689: it says which directories it removed, deepest first, so the
+	// caller can drop what it recorded about them.
+	assert.Equal(t, []string{nested, filepath.Join(base, "a", "b"), filepath.Join(base, "a")}, gone)
 
 	_, err := os.Stat(filepath.Join(base, "a"))
 	assert.True(t, os.IsNotExist(err), "every directory the removed file left empty should go")

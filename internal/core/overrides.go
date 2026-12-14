@@ -666,7 +666,8 @@ func (s *Service) applyAdapterCopyOnce(game *domain.Game, mods []*domain.Install
 		if mod.External {
 			continue // lmm never owns an external mod's bytes
 		}
-		if err := seedCopyOnceFiles(gameCache, a, game, modCacheKey(game.ID, mod.Mod)); err != nil {
+		sb := &seedBaseline{ctx: context.Background(), b: newBaseliner(s.db, s.logger()), mod: &mod.Mod}
+		if err := seedCopyOnceFiles(gameCache, a, game, modCacheKey(game.ID, mod.Mod), sb); err != nil {
 			return err
 		}
 	}
@@ -698,8 +699,10 @@ func (s *Service) applyAdapterCopyOnce(game *domain.Game, mods []*domain.Install
 // entry a prune removed), and reporting that here would duplicate the
 // per-file walk's own missing-file finding.
 //
+// sb, when set, baselines each write as a deploy's is (#689).
+//
 // k names the entry, variant included (#614).
-func seedCopyOnceFiles(gameCache *cache.Cache, a adapter.GameAdapter, game *domain.Game, k cache.Key) error {
+func seedCopyOnceFiles(gameCache *cache.Cache, a adapter.GameAdapter, game *domain.Game, k cache.Key, sb *seedBaseline) error {
 	sourceID, modID := k.SourceID, k.ModID
 	files, err := gameCache.ListFiles(k)
 	if err != nil {
@@ -719,7 +722,9 @@ func seedCopyOnceFiles(gameCache *cache.Cache, a adapter.GameAdapter, game *doma
 		if err != nil {
 			return fmt.Errorf("writing %s for %s: %w", rel, domain.ModKey(sourceID, modID), err)
 		}
-		if err := copyOnce(filepath.Join(versionDir, filepath.FromSlash(rel)), dest); err != nil {
+		if err := sb.write(game, rel, dest, func() error {
+			return copyOnce(filepath.Join(versionDir, filepath.FromSlash(rel)), dest)
+		}); err != nil {
 			return fmt.Errorf("writing %s for %s: %w", rel, domain.ModKey(sourceID, modID), err)
 		}
 	}

@@ -1,0 +1,42 @@
+{
+  "game_id": "skyrim-se",
+  "profile": "default",
+  "mod": {
+    "id": "3863",
+    "source_id": "nexusmods",
+    "name": "SkyUI",
+    "version": "5.2",
+    "author": "",
+    "summary": "",
+    "description": "",
+    "game_id": "",
+    "category": "",
+    "downloads": 0,
+    "picture_url": "",
+    "source_url": "",
+    "files": [],
+    "dependencies": [],
+    "profile_name": "",
+    "update_policy": "notify",
+    "installed_at": "0001-01-01T00:00:00Z",
+    "enabled": true,
+    "deployed": true,
+    "link_method": "hardlink",
+    "manual_download": false,
+    "convert_paks": false
+  },
+  "fresh": true,
+  "version": "5.2",
+  "from_cache": false,
+  "reacquires": true,
+  "set_aside": {
+    "files": [
+      {
+        "path": "SkyUI_SE.esp",
+        "size": 15,
+        "reason": "edited"
+      }
+    ]
+  },
+  "note": "Installing SkyUI 5.2 fresh removes every file of its installed version and sets aside 1 file you changed, putting its own copy back; lmm found no files it made to set aside. lmm can't confirm its copy of the files is unmodified, so it downloads it again, as on a first install. Files you edited through lmm's links are kept as copies in the set-aside. Save games are never touched."
+}

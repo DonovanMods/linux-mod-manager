@@ -116,6 +116,10 @@ type Installer struct {
 	// repair's, a purge's - never does. Nil - an Installer built without a
 	// Service - hands nothing on.
 	heirs *heirSource
+
+	// baseline takes the deploy-time baseline of every directory this
+	// Installer deploys into (#689, dir_baseline.go); made on first use.
+	baseline *baseliner
 }
 
 // NewInstaller creates a new installer
@@ -853,7 +857,7 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 	if err != nil {
 		return err
 	}
-	if err := seedCopyOnceFiles(i.cache, i.adapter, game, modCacheKey(game.ID, *mod)); err != nil {
+	if err := seedCopyOnceFiles(i.cache, i.adapter, game, modCacheKey(game.ID, *mod), &seedBaseline{ctx: ctx, b: i.baselines(), mod: mod}); err != nil {
 		return err
 	}
 
@@ -878,6 +882,7 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 		if held, ok := heldElsewhere(others, file, dstPath); ok {
 			i.noteHeld(held.overwriteNote())
 			i.lastSkipped++
+			i.baselines().recordedWithout(ctx, game, mod, file, dstPath)
 			if i.db != nil {
 				if err := i.recordDeployed(ctx, game, profileName, file, mod, i.heldFingerprint(ctx, others, file, dstPath)); err != nil {
 					return fmt.Errorf("tracking deployed file %s: %w", file, err)
@@ -889,6 +894,7 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 		check := i.keepOnDeploy(ctx, i.judgeFor(game, profileName, others, nil), file, dstPath, mod)
 		if check.keep {
 			i.lastSkipped++
+			i.baselines().recordedWithout(ctx, game, mod, file, dstPath)
 			if check.restore != nil {
 				if err := i.recordDeployed(ctx, game, profileName, file, mod, check.restore.Fingerprint); err != nil {
 					return fmt.Errorf("tracking deployed file %s: %w", file, err)
@@ -903,7 +909,7 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 			continue
 		}
 
-		if err := i.place(game, file, srcPath, dstPath); err != nil {
+		if err := i.placeBaselined(ctx, game, mod, file, srcPath, dstPath); err != nil {
 			rollbackErr := i.rollbackDeploy(game, deployed)
 			// A rolled-back install must leave no hole either: every file
 			// it removed on the way out gets its original back, including
@@ -1175,7 +1181,7 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 	// obsolete-file loop above skips it - a regular file with no
 	// deployed_files row, which foreignFile answers for), and copyOnce
 	// never overwrites the user's edit with a new version's default.
-	if err := seedCopyOnceFiles(newCache, i.adapter, game, modCacheKey(game.ID, *newMod)); err != nil {
+	if err := seedCopyOnceFiles(newCache, i.adapter, game, modCacheKey(game.ID, *newMod), &seedBaseline{ctx: ctx, b: i.baselines(), mod: newMod}); err != nil {
 		if rollbackErr := i.restoreOldFiles(oldCache, game, oldMod, removedOld, nil, oldSet); rollbackErr != nil {
 			return &domain.DeployError{Op: "seeding adapter files", Primary: err, Rollback: rollbackErr}
 		}
@@ -1210,11 +1216,13 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 		if held, ok := heldElsewhere(others, file, dstPath); ok {
 			i.noteHeld(held.overwriteNote())
 			fingerprints[file] = i.heldFingerprint(ctx, others, file, dstPath)
+			i.baselines().recordedWithout(ctx, game, newMod, file, dstPath)
 			continue
 		}
 		// #466: nor the user's.
 		check := i.keepOnDeploy(ctx, newJudge, file, dstPath, newMod)
 		if check.keep {
+			i.baselines().recordedWithout(ctx, game, newMod, file, dstPath)
 			if check.restore != nil {
 				kept[file] = check.restore
 			} else {
@@ -1234,7 +1242,7 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 			skipped[file] = true
 			continue
 		}
-		if err := i.place(game, file, srcPath, dstPath); err != nil {
+		if err := i.placeBaselined(ctx, game, newMod, file, srcPath, dstPath); err != nil {
 			cleanupErr := i.unplace(game, file, dstPath)
 			rollbackFiles := append(append([]domain.DeployPath(nil), replacedOrAdded...), file)
 			rollbackErr := i.restoreOldFiles(oldCache, game, oldMod, removedOld, rollbackFiles, oldSet)
@@ -1245,6 +1253,9 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 		}
 		replacedOrAdded = append(replacedOrAdded, file)
 		fingerprints[file] = i.placedFingerprint(file, dstPath)
+		if i.afterLink != nil {
+			i.afterLink(file.String())
+		}
 	}
 
 	if i.db != nil {
@@ -1638,7 +1649,7 @@ func (i *Installer) uninstallReporting(ctx context.Context, game *domain.Game, m
 	}
 	// Pruned even on failure: the paths in removed are gone either way, so
 	// the directories they emptied are lmm's to tidy either way.
-	cleanupRemoved(game, removed)
+	cleanupRemoved(ctx, i.db, i.log, game, removed)
 	return err
 }
 
@@ -1737,6 +1748,7 @@ func (i *Installer) uninstall(ctx context.Context, game *domain.Game, mod *domai
 			continue
 		}
 
+		_, statErr := os.Lstat(dstPath)
 		if err := removeDeployed(linkerFor(i.linker, game, file), dstPath, rc.ownCopy); err != nil {
 			return removed, held, fmt.Errorf("undeploying %s: %w", file, err)
 		}
@@ -1744,6 +1756,11 @@ func (i *Installer) uninstall(ctx context.Context, game *domain.Game, mod *domai
 			i.noteUnverified(file, rc.legacy)
 		}
 		removed = append(removed, file)
+		if statErr == nil {
+			// #689: lmm's file was there, so lmm deployed into its
+			// directory before - a baseline taken there next is late.
+			i.baselines().noteRemoved(game, []domain.DeployPath{file})
+		}
 		// #633: the next mod in load order that ships the path takes it,
 		// over the original lmm keeps set aside.
 		if i.handOffPath(ctx, game, profileName, ho, others, file, dstPath) {

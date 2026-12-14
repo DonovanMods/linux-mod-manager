@@ -35,6 +35,9 @@ where a file should be is never removed - it is listed as skipped.
 
 It acts on the active profile, whose files the game directory holds.
 
+See also: lmm mod restore-set-aside, which puts back the files a fresh
+install ('lmm mod reinstall --fresh') set aside.
+
 Examples:
   lmm mod restore 26886
   lmm mod restore 26886 -s curseforge --dry-run

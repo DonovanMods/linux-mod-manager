@@ -30,6 +30,7 @@ import { planRendererFor } from "./planrenderers.js";
 import { VersionPrompt } from "./plan_update_from_archive.js";
 import { copyReplaces } from "./plan_mod_copy.js";
 import { restoreHasWork } from "./plan_mod_restore.js";
+import { restoreSetAsideHasWork } from "./plan_mod_restore_set_aside.js";
 import { codeSpans } from "../errortext.js";
 
 /**
@@ -106,6 +107,12 @@ export function ConfirmPlanModal({ modal, state, actions }) {
   // back, or each is skipped) has nothing to start.
   const emptyRestorePlan =
     kind === "mod_restore" && status === "ready" && !restoreHasWork(plan);
+  // Issue 689: a set-aside restore with a file in the way, or nothing to
+  // put back, has nothing to start: core would refuse it.
+  const emptySetAsidePlan =
+    kind === "mod_restore_set_aside" &&
+    status === "ready" &&
+    !restoreSetAsideHasWork(plan);
   // Issue 608: a fill none of whose files matched has nothing to install.
   const emptyFillPlan =
     kind === "profile_fill" &&
@@ -207,7 +214,7 @@ export function ConfirmPlanModal({ modal, state, actions }) {
             class="button button--primary"
             data-action="confirm"
             ...${describe(confirmDescription)}
-            disabled=${status !== "ready" || emptyUpdatesPlan || relinkRefused || fromFileRefused || emptyCopyPlan || collectionUpdateBlocked || emptyFillPlan || emptyRestorePlan || emptyAdoptPlan || noInstallFiles || !nameTyped}
+            disabled=${status !== "ready" || emptyUpdatesPlan || relinkRefused || fromFileRefused || emptyCopyPlan || collectionUpdateBlocked || emptyFillPlan || emptyRestorePlan || emptySetAsidePlan || emptyAdoptPlan || noInstallFiles || !nameTyped}
             onClick=${actions.confirmPlan}
           >
             ${busy ? "Starting…" : (effectiveConfirmLabel ?? "Confirm")}

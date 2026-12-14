@@ -1,0 +1,49 @@
+{
+  "set_aside": {
+    "format": 1,
+    "purpose": "fresh-install",
+    "game_id": "skyrim-se",
+    "profile": "default",
+    "source_id": "nexusmods",
+    "mod_id": "3863",
+    "mod_name": "SkyUI",
+    "mod_version": "5.2",
+    "created_at": "2026-08-27T12:00:00Z",
+    "files": [
+      {
+        "path": "SKSE/Plugins/SkyUI.ini",
+        "original": "/games/skyrim/Data/SKSE/Plugins/SkyUI.ini",
+        "stored": "mod_path/SKSE/Plugins/SkyUI.ini",
+        "size": 120,
+        "reason": "adapter:bethesda",
+        "rule": "script-extender-plugin"
+      },
+      {
+        "path": "SkyUI/cache/state.bin",
+        "original": "/games/skyrim/Data/SkyUI/cache/state.bin",
+        "stored": "mod_path/SkyUI/cache/state.bin",
+        "size": 4096,
+        "reason": "baseline"
+      }
+    ]
+  },
+  "dir": "/home/user/.local/share/lmm/set-aside/skyrim-se/20260827T120000Z-nexusmods-3863",
+  "restore": [
+    {
+      "path": "SKSE/Plugins/SkyUI.ini",
+      "original": "/games/skyrim/Data/SKSE/Plugins/SkyUI.ini",
+      "stored": "mod_path/SKSE/Plugins/SkyUI.ini",
+      "size": 120,
+      "reason": "adapter:bethesda",
+      "rule": "script-extender-plugin"
+    },
+    {
+      "path": "SkyUI/cache/state.bin",
+      "original": "/games/skyrim/Data/SkyUI/cache/state.bin",
+      "stored": "mod_path/SkyUI/cache/state.bin",
+      "size": 4096,
+      "reason": "baseline"
+    }
+  ],
+  "note": "Restoring puts 2 files set aside for SkyUI on 2026-08-27 12:00 back where they were."
+}

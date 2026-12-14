@@ -28,6 +28,8 @@ func TestExportedIdentifiersHaveDocComments(t *testing.T) {
 		"internal/fomod",
 		"internal/wineprefix",
 		"internal/larian",
+		"internal/clrmeta",
+		"internal/clrmeta/clrmetatest",
 	}
 	for _, pkg := range packages {
 		t.Run(pkg, func(t *testing.T) {

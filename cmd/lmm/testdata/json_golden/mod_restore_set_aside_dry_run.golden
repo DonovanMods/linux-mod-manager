@@ -1,0 +1,33 @@
+{
+  "set_aside": {
+    "format": 1,
+    "purpose": "fresh-install",
+    "game_id": "g1",
+    "profile": "default",
+    "source_id": "src",
+    "mod_id": "a",
+    "mod_name": "Mod A",
+    "mod_version": "1.0",
+    "created_at": "<TIME>",
+    "files": [
+      {
+        "path": "MyMod/settings.ini",
+        "original": "<GAME>/MyMod/settings.ini",
+        "stored": "mod_path/MyMod/settings.ini",
+        "size": 4,
+        "reason": "baseline"
+      }
+    ]
+  },
+  "dir": "<DATA>/set-aside/g1/<STAMP>-src-a",
+  "restore": [
+    {
+      "path": "MyMod/settings.ini",
+      "original": "<GAME>/MyMod/settings.ini",
+      "stored": "mod_path/MyMod/settings.ini",
+      "size": 4,
+      "reason": "baseline"
+    }
+  ],
+  "note": "Restoring puts 1 file set aside for Mod A on <STAMP> back where it was."
+}

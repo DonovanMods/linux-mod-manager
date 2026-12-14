@@ -633,7 +633,7 @@ func (s *Service) restoreGameOverrides(ctx context.Context, game *domain.Game, p
 				// Created, and already gone: so are the records of it, and
 				// the folders it left empty.
 				if !dryRun {
-					removeEmptyDirs(realBase, g.rec.CreatedDirs)
+					s.forgetOverrideDirs(ctx, game, base, realBase, removeOverrideDirs(realBase, g.rec.CreatedDirs))
 				}
 				forget()
 				continue
@@ -676,9 +676,13 @@ func (s *Service) restoreGameOverrides(ctx context.Context, game *domain.Game, p
 				warn(rel, fmt.Sprintf("the game's original could not be put back: %v", err))
 				continue
 			}
-		} else if err := removeCreatedOverride(realBase, dirRel, realDest, g.rec); err != nil {
-			warn(rel, fmt.Sprintf("the file the override created could not be removed: %v", err))
-			continue
+		} else {
+			dirs, err := removeCreatedOverride(realBase, dirRel, realDest, g.rec)
+			s.forgetOverrideDirs(ctx, game, base, realBase, dirs)
+			if err != nil {
+				warn(rel, fmt.Sprintf("the file the override created could not be removed: %v", err))
+				continue
+			}
 		}
 		forget()
 	}
@@ -700,52 +704,72 @@ func overrideRel(key string) (string, bool) {
 // realDest, beneath realBase in dirRel, held by the no-follow walk, after
 // checking once more that it holds what lmm wrote (rec) - then the
 // folders the override created, each one left empty (#631 review).
-func removeCreatedOverride(realBase, dirRel, realDest string, rec overrideWrite) error {
+func removeCreatedOverride(realBase, dirRel, realDest string, rec overrideWrite) (removedDirs []string, err error) {
 	dir, err := openDirBeneath(realBase, dirRel, false)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = dir.Close() }()
 	name := filepath.Base(realDest)
 	st, exists, err := lstatAt(dir, name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if exists {
 		if !isRegular(st) {
-			return errors.New("it is no longer the file lmm wrote")
+			return nil, errors.New("it is no longer the file lmm wrote")
 		}
 		if got, _, err := hashFile(realDest); err != nil || !rec.holds(got) {
-			return errors.New("it is no longer the file lmm wrote")
+			return nil, errors.New("it is no longer the file lmm wrote")
 		}
 		if err := syscall.Unlinkat(int(dir.Fd()), name); err != nil && !errors.Is(err, syscall.ENOENT) {
-			return &os.PathError{Op: "remove", Path: realDest, Err: err}
+			return nil, &os.PathError{Op: "remove", Path: realDest, Err: err}
 		}
 	}
-	removeEmptyDirs(realBase, rec.CreatedDirs)
-	return nil
+	return removeOverrideDirs(realBase, rec.CreatedDirs), nil
 }
 
-// removeEmptyDirs removes each of dirs - folders an override created,
+// removeOverrideDirs removes each of dirs - folders an override created,
 // slash form relative to realBase, outermost first - that is empty now,
 // innermost first, through the no-follow walk. A folder that is not empty,
-// or is no folder, stays, and so does every folder outside it.
-func removeEmptyDirs(realBase string, dirs []string) {
+// or is no folder, stays, and so does every folder outside it. It returns
+// the folders removed (or already gone), for their baselines to be
+// forgotten (forgetOverrideDirs).
+func removeOverrideDirs(realBase string, dirs []string) (removed []string) {
 	for i := len(dirs) - 1; i >= 0; i-- {
 		d := filepath.FromSlash(dirs[i])
 		if !filepath.IsLocal(d) {
-			return
+			return removed
 		}
 		parent, err := openDirBeneath(realBase, filepath.Dir(d), false)
 		if err != nil {
-			return
+			return removed
 		}
 		err = unix.Unlinkat(int(parent.Fd()), filepath.Base(d), unix.AT_REMOVEDIR)
 		_ = parent.Close()
 		if err != nil && !errors.Is(err, unix.ENOENT) {
-			return
+			return removed
+		}
+		removed = append(removed, d)
+	}
+	return removed
+}
+
+// forgetOverrideDirs forgets the baselines of the folders (relative to the
+// install path) removeOverrideDirs removed (#689), by the configured
+// install path and the resolved one alike.
+func (s *Service) forgetOverrideDirs(ctx context.Context, game *domain.Game, base, realBase string, rels []string) {
+	if len(rels) == 0 {
+		return
+	}
+	var dirs []string
+	for _, rel := range rels {
+		dirs = append(dirs, filepath.Join(base, rel))
+		if realBase != base {
+			dirs = append(dirs, filepath.Join(realBase, rel))
 		}
 	}
+	forgetBaselines(ctx, s.db, s.logger(), game.ID, dirs)
 }
 
 // overrideChecksums is the checksum of every override some profile of game
