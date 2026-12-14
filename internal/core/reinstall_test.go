@@ -882,6 +882,27 @@ func TestReinstall_FreshGoesOnFromTheCacheWhenTheSourceRefusesTheDownload(t *tes
 	})
 }
 
+// #689 final review: a mod lmm already recorded as manual-download-only
+// (#543) is never downloaded through the API, so the plan says the files
+// come from the cache, with the unverified statement - not a download
+// that apply would only fall back from.
+func TestReinstall_FreshOfAManualOnlyModPlansTheCache(t *testing.T) {
+	f := newReinstallFixture(t)
+	symlinkedAndEditedThroughTheLink(t, f)
+	f.svc.RecordManualOnlyForTest(context.Background(), f.game.ID, "src", "mod2")
+	downloads := f.mock.DownloadCount()
+
+	plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+	require.NoError(t, err)
+	assert.True(t, plan.FromCache)
+	assert.False(t, plan.Reacquires)
+	assert.Contains(t, plan.CacheUnverified, unverifiedSentence)
+	assert.Contains(t, plan.CacheUnverified, "by hand")
+	assert.Contains(t, plan.Note, plan.CacheUnverified)
+	assert.Equal(t, plan.CacheUnverified, res.CacheUnverified)
+	assert.Equal(t, downloads, f.mock.DownloadCount(), "no download was tried")
+}
+
 // #689 ruling: a mod imported from an archive on disk cannot be
 // downloaded again. Its fresh install goes on from the cache, saying so -
 // and naming the files when lmm knows they changed.

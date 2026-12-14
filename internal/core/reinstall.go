@@ -507,14 +507,19 @@ func (s *Service) editedThroughLinks(ctx context.Context, game *domain.Game, pro
 
 // cannotReacquire says why row's files cannot be acquired from its source
 // again, "" when they can (as far as a plan can tell): a mod imported from
-// an archive on disk, a source no longer registered, or an account the
-// source reports it refuses downloads to (#601).
+// an archive on disk, a source no longer registered, a mod lmm recorded
+// as manual-download-only (#543), or an account the source reports it
+// refuses downloads to (#601).
 func (s *Service) cannotReacquire(ctx context.Context, row *domain.InstalledMod) string {
 	if row.SourceID == domain.SourceLocal {
 		return "it was imported from an archive on disk, which lmm does not keep"
 	}
 	if _, err := s.sourceByID(row.SourceID); err != nil {
 		return fmt.Sprintf("its source %s is not available", row.SourceID)
+	}
+	if s.db != nil && s.manualOnlyRecorded(ctx, row.GameID, row.SourceID, row.ID) {
+		// #543: lmm never downloads a mod its source will not serve.
+		return fmt.Sprintf("its source %s will not serve its files through its API, so they can only be downloaded by hand from the mod's page", row.SourceID)
 	}
 	if tier, ok := s.accountTier(ctx, row.SourceID); ok && !tier.Premium() {
 		return fmt.Sprintf("your %s account cannot download files through its API", row.SourceID)
