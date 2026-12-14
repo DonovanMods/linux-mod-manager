@@ -998,6 +998,17 @@ func ensureProfileExists(ctx context.Context, pm *ProfileManager, gameID, profil
 	return nil
 }
 
+// downloadFailedError is an install's download that the source refused or
+// that failed (#689 ruling): a fresh install that downloads only to prove
+// its files pristine goes on from the cache instead. Its text is err's.
+type downloadFailedError struct {
+	err   error
+	cause error
+}
+
+func (e *downloadFailedError) Error() string { return e.err.Error() }
+func (e *downloadFailedError) Unwrap() error { return e.err }
+
 // reinstallsSameFiles reports whether a same-version reinstall of row
 // installs the very files its entry holds (#639), so the transaction may
 // replace that entry in place: the row records exactly ids, or - a row
@@ -2727,9 +2738,9 @@ func (s *Service) fillPrimaryCache(ctx context.Context, game *domain.Game, plan 
 				emit(ModEvent{Scope: scope, Phase: InstallDownloadFailed, Detail: fmt.Sprintf("download failed: %v", dlErr)})
 			}
 			if (errors.Is(dlErr, source.ErrManualDownload) || errors.Is(dlErr, source.ErrAccountRestricted)) && mod.PageURL() != "" {
-				return st, fmt.Errorf("download unavailable via API: %w", dlErr)
+				return st, &downloadFailedError{err: fmt.Errorf("download unavailable via API: %w", dlErr), cause: dlErr}
 			}
-			return st, fmt.Errorf("download failed: %w", dlErr)
+			return st, &downloadFailedError{err: fmt.Errorf("download failed: %w", dlErr), cause: dlErr}
 		}
 		st.fomod = resolved
 	}
@@ -2910,6 +2921,19 @@ func (s *Service) deployPrimary(ctx context.Context, game *domain.Game, plan *In
 		// #689: a fresh install's leftovers go right before the old files
 		// are replaced - after every refusal, so a refused install moves
 		// nothing.
+		if txn := st.reinstallTxn; txn != nil && opts.fresh != nil {
+			// #689 ruling: before the download replaces the live entry, a
+			// deployed path's old and fresh cached copies, for the set-aside
+			// to keep an edit made through a link.
+			opts.fresh.staged = func(p domain.DeployPath) (string, string) {
+				for _, member := range cachedMembersOf(game, p) {
+					if old := txn.live.GetFilePath(txn.key, member); isRegularFile(old) {
+						return old, txn.staged.GetFilePath(txn.key, member)
+					}
+				}
+				return "", ""
+			}
+		}
 		if err := opts.fresh.setAsideNow(ctx); err != nil {
 			return nil, err
 		}

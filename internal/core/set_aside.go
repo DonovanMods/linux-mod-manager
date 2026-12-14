@@ -110,6 +110,10 @@ type setAside struct {
 	// lmm's own deployed copy of the mod (#689 re-review 2): there the
 	// undo puts an edited file back over it, as it was before.
 	ownCopyAt func(SetAsideFile) bool
+	// copiedIn marks, by Stored, a file copied into the set-aside rather
+	// than moved (Leftover.from): its original never left, so an undo
+	// only drops the copy.
+	copiedIn map[string]bool
 }
 
 // setAsideFiles moves files - each an absolute original path with the
@@ -151,7 +155,11 @@ func (s *Service) setAsideFiles(game *domain.Game, purpose, profile string, mod 
 		CreatedAt: now, Files: []SetAsideFile{},
 	}}
 	planned := make([]SetAsideFile, 0, len(files))
+	from := map[string]string{}
 	for _, l := range files {
+		if l.from != "" {
+			from[filepath.ToSlash(filepath.Join(l.Root.String(), l.DeployPath().Rel))] = l.from
+		}
 		dp := l.DeployPath()
 		planned = append(planned, SetAsideFile{
 			Root: l.Root, Path: l.Path, Original: deployTarget(game, dp),
@@ -169,12 +177,27 @@ func (s *Service) setAsideFiles(game *domain.Game, purpose, profile string, mod 
 	sa.manifest.Files = []SetAsideFile{}
 	var moveErr error
 	for _, f := range planned {
-		info, err := os.Lstat(f.Original)
+		src, copyIn := f.Original, from[f.Stored]
+		if copyIn != "" {
+			src = copyIn
+		}
+		info, err := os.Lstat(src)
 		if err != nil || !info.Mode().IsRegular() {
 			skipped = append(skipped, f.String())
 			continue
 		}
-		renamed, err := moveFile(f.Original, filepath.Join(dir, filepath.FromSlash(f.Stored)))
+		var renamed bool
+		if copyIn != "" {
+			err = copyInto(src, filepath.Join(dir, filepath.FromSlash(f.Stored)))
+			if err == nil {
+				if sa.copiedIn == nil {
+					sa.copiedIn = map[string]bool{}
+				}
+				sa.copiedIn[f.Stored] = true
+			}
+		} else {
+			renamed, err = moveFile(f.Original, filepath.Join(dir, filepath.FromSlash(f.Stored)))
+		}
 		if err != nil {
 			moveErr = fmt.Errorf("setting aside %s: %w", f, err)
 			break
@@ -205,6 +228,14 @@ func (sa *setAside) undo() error {
 	var errs []error
 	kept := []SetAsideFile{}
 	for _, f := range sa.manifest.Files {
+		if sa.copiedIn[f.Stored] {
+			// Its original never left: only the copy goes.
+			if err := os.Remove(filepath.Join(sa.dir, filepath.FromSlash(f.Stored))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("%s: %w", f, err))
+				kept = append(kept, f)
+			}
+			continue
+		}
 		err := restoreSetAsideFile(sa.dir, f)
 		if errors.Is(err, errSetAsideOccupied) && f.Reason == LeftoverEdited && sa.ownCopyAt != nil && sa.ownCopyAt(f) {
 			err = restoreSetAsideFileOver(sa.dir, f)
@@ -277,6 +308,27 @@ func restoreSetAsideFile(dir string, f SetAsideFile) error {
 	}
 	_, err := moveFile(filepath.Join(dir, filepath.FromSlash(f.Stored)), f.Original)
 	return err
+}
+
+// copyInto copies the regular file src to dst, which must not exist,
+// through a verified temporary copy beside dst (copyToTemp): src stays.
+func copyInto(src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	tmp, err := copyToTemp(src, filepath.Dir(dst))
+	if err != nil {
+		return err
+	}
+	if err := renameNoReplace(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("%s already exists", dst)
+		}
+		return err
+	}
+	syncDir(filepath.Dir(dst))
+	return nil
 }
 
 // errSetAsideOccupied is a set-aside file whose original path holds

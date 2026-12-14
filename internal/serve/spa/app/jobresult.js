@@ -276,9 +276,10 @@ function resultWarnings(kind, result) {
 
 /** reinstallSentences is what a fresh install (issue 689) has to say
  * where it finished: where the files it set aside went and how to put
- * them back, and what lmm could not tell was the mod's. */
+ * them back, what lmm could not tell was the mod's, and - installed from
+ * a cache lmm could not prove unedited - that an edit may come back. */
 function reinstallSentences(result) {
-  return [result?.set_aside?.note, result?.note];
+  return [result?.set_aside?.note, result?.note, result?.cache_unverified];
 }
 
 /** importSwitchWarnings is what an import's switch to its profile (issue

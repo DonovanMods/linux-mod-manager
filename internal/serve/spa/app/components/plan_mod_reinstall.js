@@ -97,6 +97,15 @@ export function ReinstallPlanView({ plan, modal, actions }) {
     <div class="plan plan--mod-reinstall">
       <p class="plan__note" data-testid="reinstall-note">${plan.note}</p>
       ${
+        // Issue 689: where a fresh install's files come from, before
+        // Confirm - a new download unless lmm can prove its cache unedited.
+        plan.fresh &&
+        !plan.update &&
+        html`<p class="plan__note" data-testid="reinstall-source">
+          ${plan.from_cache ? "Files from: lmm's cache" : "Files from: a new download"}
+        </p>`
+      }
+      ${
         files.length > 0 &&
         html`
           <section class="plan__section">

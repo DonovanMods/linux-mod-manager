@@ -14,6 +14,7 @@ import (
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/config"
 
 	"github.com/stretchr/testify/assert"
@@ -82,13 +83,16 @@ func TestReinstall_FreshSetsTheModsFilesAsideAndRestoreBringsThemBack(t *testing
 
 	plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
 	require.NoError(t, err)
-	assert.True(t, plan.FromCache, "a plain mod whose cache is whole is installed from it")
+	assert.False(t, plan.FromCache, "a symlink deployment records no checksum, so its cache is never proven pristine")
+	assert.True(t, plan.Reacquires, "it downloads, as a first install does (#689 ruling)")
 	assert.False(t, plan.AsksInstaller)
 	require.NotNil(t, plan.SetAside)
 	assert.Len(t, plan.SetAside.Files, 2)
 	assert.Contains(t, plan.Note, "sets aside 2 files")
 	assert.Contains(t, plan.Note, "Save games are never touched")
-	assert.Equal(t, downloads, f.mock.DownloadCount(), "nothing downloaded")
+	assert.Greater(t, f.mock.DownloadCount(), downloads)
+	require.NotNil(t, res.SetAside)
+	assert.Len(t, res.SetAside.Files, 2, "nothing edited: the download matches the cache")
 
 	assert.Equal(t, "ESP-v1", f.deployed(t, "MyMod/mod2.esp"))
 	assert.Empty(t, f.deployed(t, "MyMod/settings.ini"), "set aside")
@@ -733,22 +737,180 @@ func TestReinstall_FreshDownloadsAgainForAHardLinkWithNoRecordedChecksums(t *tes
 	assert.False(t, plain.Reacquires)
 }
 
-// #689 re-review 3: a mod imported from a local archive whose cache an
-// edit changed cannot be reset: the fresh install is refused, saying why,
-// rather than claim a reset that would not happen.
-func TestReinstall_FreshRefusesALocalModWhoseCacheAnEditChanged(t *testing.T) {
-	ctx := context.Background()
-	svc := newFlowsTestService(t)
-	game := &domain.Game{ID: "g1", Name: "Game", ModPath: t.TempDir(), LinkMethod: domain.LinkHardlink, LinkMethodExplicit: true}
-	require.NoError(t, svc.SaveGame(ctx, game))
-	seedNamedInstalledMod(t, svc, game, domain.SourceLocal, "mine", "Mine", "1.0", true, map[string][]byte{"Mine/mine.esp": []byte("ESP")})
-	seedProfileWithMod(t, svc, game.ID, "default", domain.SourceLocal, "mine", "1.0")
-	_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(game.ModPath, "Mine", "mine.esp"), []byte("edited in place"), 0o644))
+// freeAccountSource is updatingSource for an account the source refuses
+// downloads to (#601), once refuse is set; tier, when set, is what it
+// reports the account as.
+type freeAccountSource struct {
+	*updatingSource
+	refuse bool
+	tier   source.Tier
+}
 
-	_, err = svc.PlanReinstall(ctx, game, "default", domain.SourceLocal, "mine", core.ReinstallPlanOptions{Fresh: true})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "changed outside lmm")
-	assert.Contains(t, err.Error(), "lmm import")
+func (s *freeAccountSource) GetDownloadURL(ctx context.Context, mod *domain.Mod, fileID string) (string, error) {
+	if s.refuse {
+		return "", &source.AccountRestrictedError{Reason: "downloads through the API need a Premium account"}
+	}
+	return s.updatingSource.GetDownloadURL(ctx, mod, fileID)
+}
+
+func (s *freeAccountSource) AccountTier(context.Context) (source.Tier, error) {
+	if s.tier == "" {
+		return "", errors.New("not known")
+	}
+	return s.tier, nil
+}
+
+// newFreeAccountFixture is newReinstallFixture over a freeAccountSource.
+func newFreeAccountFixture(t *testing.T) (*fomodFixture, *freeAccountSource) {
+	t.Helper()
+	svc := newFlowsTestService(t)
+	gameDir := t.TempDir()
+	game := &domain.Game{ID: "g1", Name: "Game", ModPath: gameDir, LinkMethod: domain.LinkSymlink, LinkMethodExplicit: true}
+	require.NoError(t, svc.SaveGame(context.Background(), game))
+	mock := &perModFileSource{mockSourceWithDownloads: newMockSourceWithDownloads("src")}
+	t.Cleanup(mock.Close)
+	src := &freeAccountSource{updatingSource: &updatingSource{perModFileSource: mock}}
+	svc.RegisterSource(src)
+	return &fomodFixture{svc: svc, game: game, gameDir: gameDir, mock: mock}, src
+}
+
+// symlinkedAndEditedThroughTheLink installs mod2 by symlink, then edits
+// its esp through the link - which edits lmm's cached copy.
+func symlinkedAndEditedThroughTheLink(t *testing.T, f *fomodFixture) {
+	t.Helper()
+	f.game.LinkMethod, f.game.LinkMethodExplicit = domain.LinkSymlink, true
+	require.NoError(t, f.svc.SaveGame(context.Background(), f.game))
+	f.servePlain(t, "mod2", "1.0", "v1")
+	_, err := f.install(t, "mod2", nil)
+	require.NoError(t, err)
+	esp := filepath.Join(f.gameDir, "MyMod", "mod2.esp")
+	info, err := os.Lstat(esp)
+	require.NoError(t, err)
+	require.Equal(t, os.ModeSymlink, info.Mode().Type())
+	require.NoError(t, os.WriteFile(esp, []byte("my edit"), 0o644))
+}
+
+const unverifiedSentence = "lmm couldn't confirm its copy of Mod mod2's files is unmodified, so files you edited may come back as edited."
+
+// #689 ruling: a fresh install's files come from a copy lmm can prove
+// pristine. A symlink deployment records no checksum, so nothing proves
+// the cache unedited - an edit through the link changed it - and the
+// fresh install downloads. The edited copy is set aside, the download's
+// in its place.
+func TestReinstall_FreshDownloadsASymlinkedModEditedThroughItsLink(t *testing.T) {
+	f := newReinstallFixture(t)
+	symlinkedAndEditedThroughTheLink(t, f)
+	downloads := f.mock.DownloadCount()
+
+	plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true})
+	require.NoError(t, err)
+	assert.False(t, plan.FromCache)
+	assert.True(t, plan.Reacquires, "the download decision is in the plan")
+	assert.Empty(t, plan.CacheUnverified)
+	assert.Contains(t, plan.Note, "downloads it again")
+	res, err := f.svc.ApplyReinstall(context.Background(), f.game, plan, core.ReinstallOptions{}, nil)
+	require.NoError(t, err)
+	assert.Greater(t, f.mock.DownloadCount(), downloads)
+	assert.Equal(t, "ESP-v1", f.deployed(t, "MyMod/mod2.esp"), "the source's own copy")
+	require.NotNil(t, res.SetAside, "the edit is kept")
+	require.Len(t, res.SetAside.Files, 1)
+	assert.Equal(t, core.LeftoverEdited, res.SetAside.Files[0].Reason)
+	kept, err := os.ReadFile(filepath.Join(res.SetAside.Dir, "mod_path", "MyMod", "mod2.esp"))
+	require.NoError(t, err)
+	assert.Equal(t, "my edit", string(kept))
+	assert.Empty(t, res.CacheUnverified)
+}
+
+// #689 ruling: a cache that verifies against the checksums lmm recorded
+// is the mod's own copy, and a fresh install uses it.
+func TestReinstall_FreshUsesACacheThatVerifies(t *testing.T) {
+	for _, method := range []domain.LinkMethod{domain.LinkCopy, domain.LinkHardlink} {
+		t.Run(method.String(), func(t *testing.T) {
+			f := newReinstallFixture(t)
+			f.game.LinkMethod, f.game.LinkMethodExplicit = method, true
+			require.NoError(t, f.svc.SaveGame(context.Background(), f.game))
+			f.servePlain(t, "mod2", "1.0", "v1")
+			_, err := f.install(t, "mod2", nil)
+			require.NoError(t, err)
+			downloads := f.mock.DownloadCount()
+
+			plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+			require.NoError(t, err)
+			assert.True(t, plan.FromCache)
+			assert.False(t, plan.Reacquires)
+			assert.Empty(t, plan.CacheUnverified)
+			assert.Equal(t, downloads, f.mock.DownloadCount(), "nothing downloaded")
+			assert.Empty(t, res.CacheUnverified)
+		})
+	}
+}
+
+// #689 ruling: a source that refuses the download - a free account - does
+// not stop a fresh install: it goes on from the cache and says plainly
+// that an edit may come back. Known up front (the account's tier), the
+// plan says it; found at the download, the result does.
+func TestReinstall_FreshGoesOnFromTheCacheWhenTheSourceRefusesTheDownload(t *testing.T) {
+	t.Run("found at the download", func(t *testing.T) {
+		f, src := newFreeAccountFixture(t)
+		symlinkedAndEditedThroughTheLink(t, f)
+		plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true})
+		require.NoError(t, err)
+		require.True(t, plan.Reacquires)
+		src.refuse = true
+
+		res, err := f.svc.ApplyReinstall(context.Background(), f.game, plan, core.ReinstallOptions{}, nil)
+		require.NoError(t, err)
+		assert.True(t, res.FromCache)
+		assert.Contains(t, res.CacheUnverified, unverifiedSentence)
+		assert.Contains(t, res.CacheUnverified, "Premium")
+		assert.Equal(t, "my edit", f.deployed(t, "MyMod/mod2.esp"), "no claim of a reset that did not happen")
+	})
+	t.Run("known up front", func(t *testing.T) {
+		f, src := newFreeAccountFixture(t)
+		symlinkedAndEditedThroughTheLink(t, f)
+		src.refuse, src.tier = true, source.TierFree
+		downloads := f.mock.DownloadCount()
+
+		plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+		require.NoError(t, err)
+		assert.True(t, plan.FromCache)
+		assert.False(t, plan.Reacquires)
+		assert.Contains(t, plan.CacheUnverified, unverifiedSentence)
+		assert.Contains(t, plan.Note, unverifiedSentence)
+		assert.Contains(t, res.CacheUnverified, unverifiedSentence)
+		assert.Equal(t, downloads, f.mock.DownloadCount())
+	})
+}
+
+// #689 ruling: a mod imported from an archive on disk cannot be
+// downloaded again. Its fresh install goes on from the cache, saying so -
+// and naming the files when lmm knows they changed.
+func TestReinstall_FreshOfALocalModGoesOnFromTheCacheSayingSo(t *testing.T) {
+	for _, method := range []domain.LinkMethod{domain.LinkSymlink, domain.LinkHardlink} {
+		t.Run(method.String(), func(t *testing.T) {
+			ctx := context.Background()
+			svc := newFlowsTestService(t)
+			game := &domain.Game{ID: "g1", Name: "Game", ModPath: t.TempDir(), LinkMethod: method, LinkMethodExplicit: true}
+			require.NoError(t, svc.SaveGame(ctx, game))
+			seedNamedInstalledMod(t, svc, game, domain.SourceLocal, "mine", "Mine", "1.0", true, map[string][]byte{"Mine/mine.esp": []byte("ESP")})
+			seedProfileWithMod(t, svc, game.ID, "default", domain.SourceLocal, "mine", "1.0")
+			_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(game.ModPath, "Mine", "mine.esp"), []byte("edited in place"), 0o644))
+
+			plan, err := svc.PlanReinstall(ctx, game, "default", domain.SourceLocal, "mine", core.ReinstallPlanOptions{Fresh: true})
+			require.NoError(t, err)
+			assert.True(t, plan.FromCache)
+			assert.False(t, plan.Reacquires)
+			assert.Contains(t, plan.Note, plan.CacheUnverified)
+			if method == domain.LinkHardlink {
+				assert.Contains(t, plan.CacheUnverified, "Mine/mine.esp", "a known change names the file")
+			} else {
+				assert.Contains(t, plan.CacheUnverified, "lmm couldn't confirm its copy of Mine's files is unmodified, so files you edited may come back as edited.")
+			}
+			res, err := svc.ApplyReinstall(ctx, game, plan, core.ReinstallOptions{}, nil)
+			require.NoError(t, err)
+			assert.Equal(t, plan.CacheUnverified, res.CacheUnverified)
+		})
+	}
 }

@@ -25,7 +25,7 @@ func TestE2E_FreshInstall_SetsAsideAndTheModPageRestores(t *testing.T) {
 	const fresh = `.slide-over__actions [data-action="fresh-install"]`
 	const modal = `.modal[data-kind="mod_reinstall"]`
 	var listed int
-	var listText, confirmLabel string
+	var listText, confirmLabel, sourceText, noteText string
 	f.runInBrowser(t,
 		chromedp.Navigate(f.SlideOverPath("fake", "ui")),
 		chromedp.WaitVisible(fresh, chromedp.ByQuery),
@@ -34,7 +34,14 @@ func TestE2E_FreshInstall_SetsAsideAndTheModPageRestores(t *testing.T) {
 		chromedp.Evaluate(`document.querySelectorAll('`+modal+` [data-testid="reinstall-set-aside"] li').length`, &listed),
 		textContent(modal+` [data-testid="reinstall-set-aside"]`, &listText),
 		textContent(modal+` [data-action="confirm"]`, &confirmLabel),
+		textContent(modal+` [data-testid="reinstall-source"]`, &sourceText),
+		textContent(modal+` [data-testid="reinstall-note"]`, &noteText),
 	)
+	// #689 ruling: where the files come from, before Confirm - here the
+	// cache, as the fake source cannot serve the mod again, which the plan
+	// says plainly.
+	assert.Contains(t, sourceText, "Files from: lmm's cache")
+	assert.Contains(t, noteText, "lmm couldn't confirm its copy of Fancy UI's files is unmodified")
 	assert.Equal(t, 1, listed, "the plan lists the file it sets aside")
 	assert.Contains(t, listText, "FancyUI/settings.ini")
 	assert.Contains(t, confirmLabel, "Install fresh")

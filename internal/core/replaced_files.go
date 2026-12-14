@@ -277,13 +277,15 @@ func isEditedForReacquire(j deployedJudgement) (ok, changed bool) {
 // A read failure is returned: a plan that cannot say what it keeps fails
 // rather than claim it keeps nothing.
 func (s *Service) replacedFilesOf(ctx context.Context, game *domain.Game, profileName string, mods []domain.InstalledMod, note func(ReplacedFiles) string, estimate bool) ([]ReplacedFiles, error) {
-	return s.replacedFilesJudged(ctx, game, profileName, mods, note, estimate, isReplacement)
+	return s.replacedFilesJudged(ctx, game, profileName, mods, note, estimate, func(_ domain.DeployPath, j deployedJudgement) (bool, bool) {
+		return isReplacement(j)
+	})
 }
 
 // replacedFilesJudged is replacedFilesOf with the judgement's test given:
 // a fresh install that acquires the mod's files again also counts a hard
 // link whose edit reached the cache (isEditedForReacquire).
-func (s *Service) replacedFilesJudged(ctx context.Context, game *domain.Game, profileName string, mods []domain.InstalledMod, note func(ReplacedFiles) string, estimate bool, accept func(deployedJudgement) (ok, changed bool)) ([]ReplacedFiles, error) {
+func (s *Service) replacedFilesJudged(ctx context.Context, game *domain.Game, profileName string, mods []domain.InstalledMod, note func(ReplacedFiles) string, estimate bool, accept func(p domain.DeployPath, j deployedJudgement) (ok, changed bool)) ([]ReplacedFiles, error) {
 	if s.db == nil || len(mods) == 0 {
 		return nil, nil
 	}
@@ -337,7 +339,7 @@ func (s *Service) replacedFilesJudged(ctx context.Context, game *domain.Game, pr
 			continue
 		}
 		j := jd.judge(ctx, row.Path, dst)
-		if ok, changed := accept(j); ok {
+		if ok, changed := accept(row.Path, j); ok {
 			groups.add(row.SourceID, row.ModID, m.Name, row.Path, changed)
 		}
 	}

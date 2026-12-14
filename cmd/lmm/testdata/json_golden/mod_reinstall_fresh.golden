@@ -23,5 +23,6 @@
     ],
     "restore": "lmm mod restore-set-aside a",
     "note": "Set aside 1 file Mod A made in <DATA>/set-aside/g1/<STAMP>-src-a; `lmm mod restore-set-aside a` puts it back."
-  }
+  },
+  "cache_unverified": "lmm couldn't confirm its copy of Mod A's files is unmodified, so files you edited may come back as edited. lmm can't download it again: failed to fetch mod: mod a is not in Fake Install Source's catalog (removed, or republished under a new ID)."
 }

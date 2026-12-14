@@ -163,3 +163,25 @@ func TestReportError_JSON_SetAsideKeptError(t *testing.T) {
 func TestLeftoverReason_AnEditedFile(t *testing.T) {
 	assert.Equal(t, "one of its files, changed outside lmm: its own copy goes back", leftoverReason(core.Leftover{Reason: core.LeftoverEdited}))
 }
+
+// #689 ruling: a fresh install's plan says where its files come from - a
+// new download, or lmm's cache - before the user confirms; and a fresh
+// install from a cache lmm could not prove unmodified says so, plan and
+// result.
+func TestRenderReinstall_SaysWhereTheFilesComeFrom(t *testing.T) {
+	out := captureStdout(t, func() error {
+		renderReinstallPlan(&core.ReinstallPlan{Fresh: true, Reacquires: true, Note: "Installing Mod A 1.0 fresh."})
+		return nil
+	})
+	assert.Contains(t, out, "Files from: a new download")
+	out = captureStdout(t, func() error {
+		renderReinstallPlan(&core.ReinstallPlan{Fresh: true, FromCache: true, Note: "Installing Mod A 1.0 fresh."})
+		return nil
+	})
+	assert.Contains(t, out, "Files from: lmm's cache")
+	stderr := captureStderr(t, func() {
+		renderReinstallResult(&core.ReinstallResult{Name: "Mod A", Version: "1.0", FromVersion: "1.0", Fresh: true, FromCache: true,
+			CacheUnverified: "lmm couldn't confirm its copy of Mod A's files is unmodified, so files you edited may come back as edited."})
+	})
+	assert.Contains(t, stderr, "Warning: lmm couldn't confirm its copy of Mod A's files is unmodified")
+}

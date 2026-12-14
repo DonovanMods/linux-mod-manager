@@ -202,6 +202,16 @@ func doReinstall(ctx context.Context, service *core.Service, game *domain.Game, 
 // a fresh install every file it sets aside, with why.
 func renderReinstallPlan(plan *core.ReinstallPlan) {
 	fmt.Println(domain.SanitizeLine(plan.Note))
+	// #689 ruling: where a fresh install's files come from, before the
+	// user confirms.
+	if plan.Fresh && plan.Update == nil {
+		switch {
+		case plan.FromCache:
+			fmt.Println("Files from: lmm's cache")
+		default:
+			fmt.Println("Files from: a new download")
+		}
+	}
 	if plan.SetAside == nil {
 		return
 	}
@@ -245,6 +255,9 @@ func renderReinstallResult(r *core.ReinstallResult) {
 	}
 	if r.Note != "" {
 		fmt.Printf("  %s\n", domain.SanitizeLine(r.Note))
+	}
+	if r.CacheUnverified != "" {
+		fmt.Fprintf(os.Stderr, "Warning: %s\n", domain.SanitizeLine(r.CacheUnverified))
 	}
 	for _, rf := range r.ReplacedFiles {
 		fmt.Fprintf(os.Stderr, "Warning: %s\n", rf.Note)

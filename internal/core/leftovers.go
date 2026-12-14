@@ -82,6 +82,10 @@ type Leftover struct {
 	Reason string `json:"reason"`
 	// Rule names the adapter's convention, for an adapter's reason.
 	Rule string `json:"rule,omitempty"`
+	// from, when set, is a file whose content is set aside for Path rather
+	// than the file at Path, which stays: a cached copy an edit made
+	// through a link changed (#689 ruling). Never serialized.
+	from string
 }
 
 // DeployPath is the deployed-tree path l names.
