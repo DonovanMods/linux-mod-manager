@@ -14,6 +14,7 @@ import (
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/config"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -511,4 +512,42 @@ func TestReinstall_FreshResetsAFileTheUserEdited(t *testing.T) {
 			assert.Equal(t, []string{"MyMod/mod2.esp"}, rows, "recorded as lmm's again")
 		})
 	}
+}
+
+// TestReinstall_FreshReplaysTheCollectionsOwnAnswers (#689 review B6): a
+// fresh install of a mod a collection installed answers its installer as
+// the collection's first install did - the curator's answers, read back
+// from the collection's recipe - not the answers the user recorded since.
+func TestReinstall_FreshReplaysTheCollectionsOwnAnswers(t *testing.T) {
+	ctx := context.Background()
+	f := newPhasedFixture(t, phasedRecipe)
+	_, err := f.apply(t, nil)
+	require.NoError(t, err)
+	live, err := f.svc.NewProfileManager().GetDefault(ctx, f.game.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Phased", live.Name, "the import made the collection's profile the game's")
+	tex := filepath.Join(f.game.ModPath, "textures", "t.dds")
+	got, err := os.ReadFile(tex)
+	require.NoError(t, err)
+	require.Equal(t, "4K", string(got), "the curator chose 4K")
+
+	// The recorded answers drift from the curator's - here by hand; a
+	// reconfigure would make the entry the user's (#666), which then asks.
+	p, err := config.LoadProfile(f.svc.ConfigDir(), "skyrim", "Phased")
+	require.NoError(t, err)
+	ref := p.FindRef("nexusmods", "11")
+	ref.Fomod.Steps[0].Groups[0].Choices[0].Name = "2K"
+	require.NoError(t, config.SaveProfile(f.svc.ConfigDir(), p))
+	require.True(t, f.installerRef(t).FromCollection)
+
+	plan, err := f.svc.PlanReinstall(ctx, f.game, "Phased", "nexusmods", "11", core.ReinstallPlanOptions{Fresh: true})
+	require.NoError(t, err)
+	assert.False(t, plan.AsksInstaller)
+	assert.Contains(t, plan.Note, "the answers collection Phased installed it with")
+	_, err = f.svc.ApplyReinstall(ctx, f.game, plan, core.ReinstallOptions{}, nil)
+	require.NoError(t, err)
+	got, err = os.ReadFile(tex)
+	require.NoError(t, err)
+	assert.Equal(t, "4K", string(got), "the collection's own answer, not the one recorded since")
+	assert.Equal(t, "4K", f.installerRef(t).Fomod.Steps[0].Groups[0].Choices[0].Name)
 }

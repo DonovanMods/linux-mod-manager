@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
 )
 
 // VerbReinstall is the reinstall flow's active-profile refusal wording.
@@ -83,6 +84,20 @@ type ReinstallPlan struct {
 
 	snapshot installedSnapshot
 	install  *InstallPlan
+	// curator is the collection's own installer answers a fresh install of
+	// a collection's mod replays (#689 review B6); nil when they could not
+	// be read back, and the recorded answers are replayed.
+	curator *curatorAnswers
+}
+
+// curatorAnswers are a collection's installer answers for one mod, read
+// back from its recipe: as the profile's ref holds them, one installer's
+// as fomod, several files' per file.
+type curatorAnswers struct {
+	fomod domain.FomodChoices
+	files domain.FomodFiles
+	// collection names the collection, for the plan's sentence.
+	collection string
 }
 
 // ReinstallOptions configures ApplyReinstall.
@@ -146,6 +161,9 @@ type freshInstall struct {
 	// committed marks the new install in place: a failure after it keeps
 	// the leftovers set aside.
 	committed bool
+	// curator, when set, are the answers the installer replays: the
+	// collection's own (#689 review B6).
+	curator *curatorAnswers
 	// hook is the Service's freshInstallHook: nil in production.
 	hook func(stage string) error
 }
@@ -153,8 +171,22 @@ type freshInstall struct {
 // answerFirst drops the recorded choices from fx, so the installer is
 // evaluated as on a first install - the preselection a question carries
 // is the installer's own. This run's answers stay.
+//
+// A collection's mod replays the collection's own answers (curator)
+// instead of those recorded since.
 func (f *freshInstall) answerFirst(fx *fomodInput) {
-	if f == nil || !f.firstFomod {
+	if f == nil {
+		return
+	}
+	if c := f.curator; c != nil {
+		if !fx.answered {
+			fx.choices = c.fomod
+		}
+		fx.recorded = c.fomod
+		fx.fileChoices = c.files.Clone()
+		return
+	}
+	if !f.firstFomod {
 		return
 	}
 	if !fx.answered {
@@ -226,6 +258,9 @@ func (s *Service) PlanReinstall(ctx context.Context, game *domain.Game, profileN
 
 	ref := s.recordedRef(ctx, game.ID, profileName, row.SourceID, row.ID)
 	plan.AsksInstaller = opts.Fresh && s.isFomodInstall(game, row, ref) && (ref == nil || !ref.FromCollection)
+	if opts.Fresh && !opts.Update && ref != nil && ref.FromCollection && s.isFomodInstall(game, row, ref) {
+		plan.curator = s.curatorAnswersFor(ctx, game, profileName, ref)
+	}
 
 	switch {
 	case opts.Update:
@@ -240,7 +275,7 @@ func (s *Service) PlanReinstall(ctx context.Context, game *domain.Game, profileN
 			return nil, errors.New(up.Refusal)
 		}
 		plan.Update, plan.Version = up, up.Update.NewVersion
-	case s.cacheHoldsInstalled(game, row) && !plan.AsksInstaller:
+	case s.cacheHoldsInstalled(game, row) && !plan.AsksInstaller && plan.curator == nil:
 		plan.FromCache = true
 	default:
 		if row.SourceID == domain.SourceLocal {
@@ -268,6 +303,62 @@ func (s *Service) PlanReinstall(ctx context.Context, game *domain.Game, profileN
 	}
 	plan.Note = reinstallNote(plan)
 	return plan, nil
+}
+
+// curatorAnswersFor reads back the installer answers the collection the
+// profile came from recorded for ref's mod (#689 review B6): its recipe,
+// cached since the import or fetched again from the collection's origin.
+// Nil - and the recorded answers are replayed - when the profile has no
+// collection origin on the mod's source, the mod's file stands in for a
+// pin that is gone (#657: the curator answered another archive), the
+// recipe records no answers for it, or the recipe cannot be read (logged).
+// An lmm collection document (.lmmc) imported from a file keeps no recipe:
+// its mods replay their recorded answers.
+func (s *Service) curatorAnswersFor(ctx context.Context, game *domain.Game, profileName string, ref *domain.ModReference) *curatorAnswers {
+	if ref.SubstitutedFor != nil {
+		return nil
+	}
+	p, err := s.NewProfileManager().Get(ctx, game.ID, profileName)
+	if err != nil || p.Collection == nil || p.Collection.Origin == nil {
+		return nil
+	}
+	o := *p.Collection.Origin
+	if o.SourceID != ref.SourceID || o.Slug == "" || o.Revision <= 0 {
+		return nil
+	}
+	m, err := s.collectionRecipeFor(ctx, game, o)
+	if err != nil {
+		s.logger().Warn("could not read the collection's recipe; replaying the recorded installer answers",
+			"game", game.ID, "collection", o.Slug, "revision", o.Revision, "err", err)
+		return nil
+	}
+	// As the import records them (collection_convert.go): one installer's
+	// answers as the mod's, several files' per file.
+	var installers []source.ManifestMod
+	for _, mod := range m.Mods {
+		if mod.SourceType == "nexus" && mod.ModID == ref.ModID && mod.InstallerType == "fomod" {
+			installers = append(installers, mod)
+		}
+	}
+	out := &curatorAnswers{collection: cmp.Or(p.Collection.Title, p.Name)}
+	switch {
+	case len(installers) == 1 && len(installers[0].Choices) > 0:
+		out.fomod = domain.FomodChoices{Steps: slices.Clone(installers[0].Choices)}
+	case len(installers) > 1:
+		for _, it := range installers {
+			if len(it.Choices) == 0 {
+				continue
+			}
+			if out.files == nil {
+				out.files = domain.FomodFiles{}
+			}
+			out.files[it.FileID] = domain.FomodChoices{Steps: slices.Clone(it.Choices)}
+		}
+	}
+	if out.fomod.IsZero() && len(out.files) == 0 {
+		return nil
+	}
+	return out
 }
 
 // LeftoverEdited is the reason a fresh install sets aside a file of the
@@ -353,8 +444,11 @@ func reinstallNote(p *ReinstallPlan) string {
 	default:
 		what += "; lmm found no files it made to set aside."
 	}
-	if p.AsksInstaller {
+	switch {
+	case p.AsksInstaller:
 		what += " Its installer asks its questions again, as on a first install."
+	case p.curator != nil:
+		what += fmt.Sprintf(" Its installer replays the answers collection %s installed it with.", p.curator.collection)
 	}
 	return what + " Save games are never touched."
 }
@@ -385,7 +479,7 @@ func (s *Service) ApplyReinstall(ctx context.Context, game *domain.Game, plan *R
 		Name: row.Name, FromVersion: row.Version, Version: row.Version,
 		Fresh: plan.Fresh, FromCache: plan.FromCache,
 	}
-	fresh := &freshInstall{firstFomod: plan.AsksInstaller, hook: s.freshInstallHook}
+	fresh := &freshInstall{firstFomod: plan.AsksInstaller, curator: plan.curator, hook: s.freshInstallHook}
 	var sa *setAside
 	if plan.Fresh && plan.SetAside != nil {
 		result.Note = plan.SetAside.Note
