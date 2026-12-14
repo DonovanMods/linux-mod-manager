@@ -676,3 +676,79 @@ func TestReinstall_TheUndoNeverPutsAnEditOverAFileLmmDidNotDeploy(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, "my edit", string(stored))
 }
+
+// #689 re-review 3: a hard-linked file edited in place changes the mod's
+// cached copy too, so the cache cannot reset it. A fresh install checks
+// the cache against what lmm recorded, downloads the mod again when it
+// differs, and says so - and the edit is set aside, the mod's own copy in
+// its place.
+func TestReinstall_FreshDownloadsAgainWhenAnEditChangedTheCache(t *testing.T) {
+	f := newReinstallFixture(t)
+	f.game.LinkMethod, f.game.LinkMethodExplicit = domain.LinkHardlink, true
+	require.NoError(t, f.svc.SaveGame(context.Background(), f.game))
+	f.servePlain(t, "mod2", "1.0", "v1")
+	_, err := f.install(t, "mod2", nil)
+	require.NoError(t, err)
+	esp := filepath.Join(f.gameDir, "MyMod", "mod2.esp")
+	require.NoError(t, os.WriteFile(esp, []byte("edited in place"), 0o644)) // through the hard link
+	row, err := f.svc.GetInstalledMod(context.Background(), "src", "mod2", "g1", "default")
+	require.NoError(t, err)
+	cached, err := os.ReadFile(f.svc.GetGameCache(f.game).GetFilePath(cacheKeyOf(row), "MyMod/mod2.esp"))
+	require.NoError(t, err)
+	require.Equal(t, "edited in place", string(cached), "the edit changed the cache entry too")
+	downloads := f.mock.DownloadCount()
+
+	plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+	require.NoError(t, err)
+	assert.False(t, plan.FromCache, "the cache is not the mod's own copy any more")
+	assert.True(t, plan.Reacquires)
+	assert.Contains(t, plan.Note, "downloads it again")
+	assert.Greater(t, f.mock.DownloadCount(), downloads)
+	assert.Equal(t, "ESP-v1", f.deployed(t, "MyMod/mod2.esp"), "the mod's own copy, really")
+	require.NotNil(t, res.SetAside)
+	kept, err := os.ReadFile(filepath.Join(res.SetAside.Dir, "mod_path", "MyMod", "mod2.esp"))
+	require.NoError(t, err)
+	assert.Equal(t, "edited in place", string(kept))
+}
+
+// #689 re-review 3: with no checksum recorded, a hard-link deployment's
+// cache cannot be proven the mod's own copy: a fresh install downloads.
+func TestReinstall_FreshDownloadsAgainForAHardLinkWithNoRecordedChecksums(t *testing.T) {
+	f := newReinstallFixture(t)
+	f.game.LinkMethod, f.game.LinkMethodExplicit = domain.LinkHardlink, true
+	require.NoError(t, f.svc.SaveGame(context.Background(), f.game))
+	f.servePlain(t, "mod2", "1.0", "v1")
+	_, err := f.install(t, "mod2", nil)
+	require.NoError(t, err)
+	require.NoError(t, f.svc.ExecForTest(context.Background(), `UPDATE deployed_files SET checksum = NULL, size = NULL, mtime = NULL, ctime = NULL`))
+
+	plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true})
+	require.NoError(t, err)
+	assert.False(t, plan.FromCache)
+	assert.True(t, plan.Reacquires)
+
+	plain, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{})
+	require.NoError(t, err)
+	assert.True(t, plain.FromCache, "a plain reinstall claims no reset, and keeps the cache")
+	assert.False(t, plain.Reacquires)
+}
+
+// #689 re-review 3: a mod imported from a local archive whose cache an
+// edit changed cannot be reset: the fresh install is refused, saying why,
+// rather than claim a reset that would not happen.
+func TestReinstall_FreshRefusesALocalModWhoseCacheAnEditChanged(t *testing.T) {
+	ctx := context.Background()
+	svc := newFlowsTestService(t)
+	game := &domain.Game{ID: "g1", Name: "Game", ModPath: t.TempDir(), LinkMethod: domain.LinkHardlink, LinkMethodExplicit: true}
+	require.NoError(t, svc.SaveGame(ctx, game))
+	seedNamedInstalledMod(t, svc, game, domain.SourceLocal, "mine", "Mine", "1.0", true, map[string][]byte{"Mine/mine.esp": []byte("ESP")})
+	seedProfileWithMod(t, svc, game.ID, "default", domain.SourceLocal, "mine", "1.0")
+	_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(game.ModPath, "Mine", "mine.esp"), []byte("edited in place"), 0o644))
+
+	_, err = svc.PlanReinstall(ctx, game, "default", domain.SourceLocal, "mine", core.ReinstallPlanOptions{Fresh: true})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "changed outside lmm")
+	assert.Contains(t, err.Error(), "lmm import")
+}

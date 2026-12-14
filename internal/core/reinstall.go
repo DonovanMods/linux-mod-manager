@@ -72,6 +72,12 @@ type ReinstallPlan struct {
 	// FromCache reports that the mod's cached copy is installed again, with
 	// nothing downloaded.
 	FromCache bool `json:"from_cache"`
+	// Reacquires reports that a fresh install acquires the mod's files from
+	// its source again rather than from its cache (#689 re-review 3): the
+	// cache no longer matches what lmm deployed - a hard-linked file edited
+	// in place changes it too - or, for a hard-link deployment, nothing
+	// lmm recorded can prove it does.
+	Reacquires bool `json:"reacquires,omitzero"`
 	// AsksInstaller reports that the mod's FOMOD installer is asked again,
 	// as on a first install: the apply refuses with
 	// *FomodChoicesRequiredError until it is answered.
@@ -263,6 +269,12 @@ func (s *Service) PlanReinstall(ctx context.Context, game *domain.Game, profileN
 		plan.curator = s.curatorAnswersFor(ctx, game, profileName, ref)
 	}
 
+	if opts.Fresh && !opts.Update {
+		if plan.Reacquires, err = s.cacheChangedSinceDeploy(ctx, game, profileName, row); err != nil {
+			return nil, err
+		}
+	}
+
 	switch {
 	case opts.Update:
 		up, err := s.PlanUpdate(ctx, game, profileName, row.SourceID, row.ID)
@@ -276,10 +288,13 @@ func (s *Service) PlanReinstall(ctx context.Context, game *domain.Game, profileN
 			return nil, errors.New(up.Refusal)
 		}
 		plan.Update, plan.Version = up, up.Update.NewVersion
-	case s.cacheHoldsInstalled(game, row) && !plan.AsksInstaller && plan.curator == nil:
+	case s.cacheHoldsInstalled(game, row) && !plan.AsksInstaller && plan.curator == nil && !plan.Reacquires:
 		plan.FromCache = true
 	default:
 		if row.SourceID == domain.SourceLocal {
+			if plan.Reacquires {
+				return nil, fmt.Errorf("%s's cached copy was changed outside lmm (editing a hard-linked file in place changes it too), and it was imported from a local archive, so lmm has no copy of its own files to install fresh; import the archive again (lmm import <archive>)", row.Name)
+			}
 			if plan.AsksInstaller {
 				return nil, fmt.Errorf("%s was imported from a local archive, so lmm cannot run its installer again; import the archive again (lmm import <archive>) to install it fresh", row.Name)
 			}
@@ -293,7 +308,7 @@ func (s *Service) PlanReinstall(ctx context.Context, game *domain.Game, profileN
 		if plan.SetAside, err = s.AttributeLeftovers(ctx, game, profileName, row.SourceID, row.ID); err != nil {
 			return nil, err
 		}
-		edited, err := s.editedFiles(ctx, game, profileName, row)
+		edited, err := s.editedFiles(ctx, game, profileName, row, plan.Reacquires)
 		if err != nil {
 			return nil, err
 		}
@@ -372,9 +387,15 @@ const LeftoverEdited = "edited"
 // editedFiles is every file row's install deployed that was changed outside
 // lmm and is a regular file now: what a fresh install sets aside so the
 // mod's own copy goes in its place. A link or folder the user put there
-// stays, as #466 keeps it.
-func (s *Service) editedFiles(ctx context.Context, game *domain.Game, profileName string, row *domain.InstalledMod) ([]Leftover, error) {
-	groups, err := s.replacedFilesOf(ctx, game, profileName, []domain.InstalledMod{*row}, nil, false)
+// stays, as #466 keeps it. reacquire counts a hard link whose edit reached
+// the cache (isEditedForReacquire): only an install that does not link
+// that cache again can put the mod's own copy in its place.
+func (s *Service) editedFiles(ctx context.Context, game *domain.Game, profileName string, row *domain.InstalledMod, reacquire bool) ([]Leftover, error) {
+	accept := isReplacement
+	if reacquire {
+		accept = isEditedForReacquire
+	}
+	groups, err := s.replacedFilesJudged(ctx, game, profileName, []domain.InstalledMod{*row}, nil, false, accept)
 	if err != nil {
 		return nil, err
 	}
@@ -426,6 +447,60 @@ func (s *Service) modsOwnCopyAt(ctx context.Context, game *domain.Game, profileN
 		cached: func(st db.DeployedFileState, rel domain.DeployPath) string { return cached.fileFor(st, rel) },
 	}
 	return jd.judge(ctx, p, dst).verdict == deployedOurs
+}
+
+// cacheChangedSinceDeploy reports whether row's cache entry can no longer
+// be trusted to hold the mod's own files (#689 re-review 3): a cached
+// member differs from the checksum lmm recorded when it deployed it, or -
+// a hard-link deployment, whose cache entry IS the deployed file - lmm
+// recorded no checksum to compare with. A member missing from the cache
+// is cacheHoldsInstalled's to judge, and a link deployment records none.
+func (s *Service) cacheChangedSinceDeploy(ctx context.Context, game *domain.Game, profileName string, row *domain.InstalledMod) (bool, error) {
+	if s.db == nil {
+		return false, nil
+	}
+	paths, err := s.db.GetDeployedFilesForMod(ctx, game.ID, profileName, row.SourceID, row.ID)
+	if err != nil {
+		return false, fmt.Errorf("reading %s's deployed files: %w", row.Name, err)
+	}
+	c, key := s.GetGameCache(game), modCacheKey(game.ID, row.Mod)
+	printed := 0
+	for _, p := range paths {
+		states, err := currentStates(ctx, s.db, game, p)
+		if err != nil {
+			return false, fmt.Errorf("reading the record of %s: %w", p, err)
+		}
+		var fp *db.FileFingerprint
+		for _, st := range states {
+			if st.Profile == profileName && st.SourceID == row.SourceID && st.ModID == row.ID && st.Fingerprint != nil {
+				fp = st.Fingerprint
+				break
+			}
+		}
+		if fp == nil {
+			continue
+		}
+		printed++
+		for _, member := range cachedMembersOf(game, p) {
+			path := c.GetFilePath(key, member)
+			info, err := os.Lstat(path)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			if fsKeepsChangeTime(path) && unchangedSince(info, fp) {
+				break
+			}
+			sum, _, err := hashFile(path)
+			if err != nil {
+				return false, fmt.Errorf("reading %s's cached copy of %s: %w", row.Name, p, err)
+			}
+			if sum != fp.Checksum {
+				return true, nil
+			}
+			break
+		}
+	}
+	return printed == 0 && len(paths) > 0 && row.LinkMethod == domain.LinkHardlink, nil
 }
 
 // isFomodInstall reports whether row was installed through a FOMOD
@@ -481,6 +556,9 @@ func reinstallNote(p *ReinstallPlan) string {
 		what += fmt.Sprintf(" and sets aside %d %s you changed, putting its own copy back; lmm found no files it made to set aside.", edited, plural(edited, "file", "files"))
 	default:
 		what += "; lmm found no files it made to set aside."
+	}
+	if p.Reacquires {
+		what += " Its cached copy was changed outside lmm or cannot be checked, so lmm downloads it again."
 	}
 	switch {
 	case p.AsksInstaller:

@@ -878,6 +878,17 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #689 re-review 3: the cache changed outside lmm, so it downloads.
+			"reinstall_plan_reacquires",
+			core.ReinstallPlan{
+				GameID: "skyrim-se", Profile: "default",
+				Mod:   domain.InstalledMod{Mod: domain.Mod{ID: "3863", SourceID: "nexusmods", Name: "SkyUI", Version: "5.2"}, Enabled: true, Deployed: true, LinkMethod: domain.LinkHardlink},
+				Fresh: true, Version: "5.2", Reacquires: true,
+				SetAside: &core.LeftoverReport{Files: []core.Leftover{{Path: "SkyUI_SE.esp", Size: 15, Reason: core.LeftoverEdited}}},
+				Note:     "Installing SkyUI 5.2 fresh removes every file of its installed version and sets aside 1 file you changed, putting its own copy back; lmm found no files it made to set aside. Its cached copy was changed outside lmm or cannot be checked, so lmm downloads it again. Save games are never touched.",
+			},
+		},
+		{
 			"reinstall_result",
 			core.ReinstallResult{
 				Mod:  domain.ModReference{SourceID: "nexusmods", ModID: "3863", Version: "5.2"},
