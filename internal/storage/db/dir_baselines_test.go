@@ -143,3 +143,45 @@ func TestDirBaseline_CreatorIsRecordedAndGoesWithTheModsLastRow(t *testing.T) {
 	assert.Equal(t, "/", creator("g1"), "the creator is gone: nobody's")
 	assert.Equal(t, "src/a", creator("g2"), "another game's baseline is its own")
 }
+
+// #689 re-review 1: a created directory another mod deploys under is
+// marked shared - in every game naming it, by path or identity - and a
+// baseline its own creator deploys under, or one lmm did not create, is
+// left alone.
+func TestDirBaseline_MarkShared(t *testing.T) {
+	ctx := context.Background()
+	database := newBaselineDB(t)
+	now := time.Now().UTC()
+	rec := func(game, path string, created bool, creator string, ino uint64) {
+		t.Helper()
+		b := db.DirBaseline{GameID: game, Path: path, TakenAt: now, Created: created, Dev: 9, Ino: ino}
+		if creator != "" {
+			b.CreatorSourceID, b.CreatorModID = "src", creator
+		}
+		require.NoError(t, database.RecordDirBaseline(ctx, b))
+	}
+	rec("g1", "/g/ModA", true, "a", 1)
+	rec("g2", "/link/ModA", true, "a", 1) // the same directory, through a link
+	rec("g1", "/g/ModB", true, "b", 2)
+	rec("g1", "/g/Stock", false, "", 3)
+	shared := func(game, path string) bool {
+		t.Helper()
+		b, err := database.DirBaseline(ctx, game, path)
+		require.NoError(t, err)
+		return b.Shared
+	}
+
+	require.NoError(t, database.MarkDirBaselinesShared(ctx, "g1", "/g/ModA", 9, 1, "src", "a"))
+	assert.False(t, shared("g1", "/g/ModA"), "its creator deploying there shares nothing")
+
+	require.NoError(t, database.MarkDirBaselinesShared(ctx, "g1", "/g/ModA", 9, 1, "src", "b"))
+	assert.True(t, shared("g1", "/g/ModA"))
+	assert.True(t, shared("g2", "/link/ModA"), "the same directory by identity")
+	assert.False(t, shared("g1", "/g/ModB"))
+
+	require.NoError(t, database.MarkDirBaselinesShared(ctx, "g1", "/g/Stock", 9, 3, "src", "b"))
+	assert.False(t, shared("g1", "/g/Stock"), "only a created directory is marked")
+
+	require.NoError(t, database.MarkDirBaselinesShared(ctx, "g1", "/g/ModB", 0, 0, "src", "a"))
+	assert.True(t, shared("g1", "/g/ModB"), "by path when the platform gives no identity")
+}

@@ -20,6 +20,10 @@
 //     (dir_baseline_ratchet_test.go holds package core to that). One removed and made again outside lmm
 //     is caught by its identity (device and inode): a baseline that names
 //     another directory is taken again.
+//   - A directory lmm created for one mod is marked SHARED the first time
+//     another mod deploys anywhere under it, in any profile of any game
+//     reaching it, and stays so: attribution never reads it, or anything
+//     below it, as one mod's again.
 //   - A directory deployed into before baselines existed gets a LATE one at
 //     its next deploy: whatever is there then, old leftovers included,
 //     counts as the game's.
@@ -62,7 +66,10 @@ type baseliner struct {
 	// same answer for a directory the flow undeployed just before
 	// deploying into it again (a deploy's Uninstall-then-Install).
 	removed map[string]bool
-	now     func() time.Time
+	// marked is every directory and mod this Installer has marked shared
+	// (markShared), "<dir>\x00<source>\x00<mod>".
+	marked map[string]bool
+	now    func() time.Time
 }
 
 // dirIdentityOf is a directory's identity: its device and inode, (0, 0)
@@ -96,7 +103,7 @@ func newBaseliner(database *db.DB, log *slog.Logger) *baseliner {
 	if database == nil {
 		return nil
 	}
-	return &baseliner{db: database, log: log, seen: map[string]bool{}, removed: map[string]bool{}, now: time.Now}
+	return &baseliner{db: database, log: log, seen: map[string]bool{}, removed: map[string]bool{}, marked: map[string]bool{}, now: time.Now}
 }
 
 // seedBaseline baselines a copy-once seed (seedCopyOnceFiles) as a deploy's
@@ -114,7 +121,7 @@ func (sb *seedBaseline) write(game *domain.Game, rel, dest string, write func() 
 	if sb == nil || sb.b == nil {
 		return write()
 	}
-	created := sb.b.before(sb.ctx, game, domain.ModPathFile(rel), dest)
+	created := sb.b.before(sb.ctx, game, sb.mod, domain.ModPathFile(rel), dest)
 	if err := write(); err != nil {
 		return err
 	}
@@ -128,7 +135,7 @@ func (sb *seedBaseline) write(game *domain.Game, rel, dest string, write func() 
 // after it.
 func (i *Installer) placeBaselined(ctx context.Context, game *domain.Game, mod *domain.Mod, file domain.DeployPath, srcPath, dstPath string) error {
 	b := i.baselines()
-	created := b.before(ctx, game, file, dstPath)
+	created := b.before(ctx, game, mod, file, dstPath)
 	if err := i.place(game, file, srcPath, dstPath); err != nil {
 		return err
 	}
@@ -155,9 +162,10 @@ func baselineChain(root, dir string) []string {
 }
 
 // before baselines each existing directory on the way to dstPath that has
-// none yet, and returns the ones that do not exist: the write will create
-// them, and after records them.
-func (b *baseliner) before(ctx context.Context, game *domain.Game, file domain.DeployPath, dstPath string) (missing []string) {
+// none yet, marks shared each one lmm created for a mod other than mod
+// (markShared), and returns the ones that do not exist: the write will
+// create them, and after records them.
+func (b *baseliner) before(ctx context.Context, game *domain.Game, mod *domain.Mod, file domain.DeployPath, dstPath string) (missing []string) {
 	if b == nil || file.Root == domain.RootPrefix || dstPath == "" {
 		return nil
 	}
@@ -174,6 +182,7 @@ func (b *baseliner) before(ctx context.Context, game *domain.Game, file domain.D
 			// go through it, and nothing past it is baselined.
 			return nil
 		}
+		b.markShared(ctx, game, mod, dir, info)
 		if b.seen[dir] {
 			continue
 		}
@@ -190,6 +199,26 @@ func (b *baseliner) before(ctx context.Context, game *domain.Game, file domain.D
 		b.take(ctx, game, dir, dev, ino)
 	}
 	return missing
+}
+
+// markShared marks dir's created baselines shared when mod, deploying
+// under it, is not their creator (#689 re-review): in game, and in every
+// game whose baseline names the same directory by identity. Once per
+// directory and mod per Installer; a failure is logged, as every baseline
+// write is.
+func (b *baseliner) markShared(ctx context.Context, game *domain.Game, mod *domain.Mod, dir string, info fs.FileInfo) {
+	if mod == nil {
+		return
+	}
+	key := dir + "\x00" + mod.SourceID + "\x00" + mod.ID
+	if b.marked[key] {
+		return
+	}
+	b.marked[key] = true
+	dev, ino := dirIdentityOf(info)
+	if err := b.db.MarkDirBaselinesShared(ctx, game.ID, dir, dev, ino, mod.SourceID, mod.ID); err != nil {
+		b.log.Warn("could not mark a directory shared; its leftovers may be attributed to its creator", "dir", dir, "err", err)
+	}
 }
 
 // take records dir's current names as its baseline - late when the game's

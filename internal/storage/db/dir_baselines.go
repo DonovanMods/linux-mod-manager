@@ -28,6 +28,10 @@ type DirBaseline struct {
 	// did not make, and once that mod's last installed row in the game is
 	// gone (migrateV33's trigger).
 	CreatorSourceID, CreatorModID string
+	// Shared marks a created directory a mod other than its creator has
+	// deployed under (#689 re-review, MarkDirBaselinesShared). Never
+	// cleared while the baseline lasts.
+	Shared bool
 	// Dev and Ino are the directory's identity when it was taken.
 	Dev, Ino uint64
 	// Names are the entries the directory held, sorted. Empty for a
@@ -47,9 +51,9 @@ func (d *DB) RecordDirBaseline(ctx context.Context, b DirBaseline) error {
 		return fmt.Errorf("replacing the baseline of %s: %w", b.Path, err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO dir_baselines (game_id, path, taken_at, late, created, dev, ino, creator_source, creator_mod)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, b.GameID, b.Path, formatTime(b.TakenAt), b.Late, b.Created, int64(b.Dev), int64(b.Ino), b.CreatorSourceID, b.CreatorModID); err != nil {
+		INSERT INTO dir_baselines (game_id, path, taken_at, late, created, dev, ino, creator_source, creator_mod, shared)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, b.GameID, b.Path, formatTime(b.TakenAt), b.Late, b.Created, int64(b.Dev), int64(b.Ino), b.CreatorSourceID, b.CreatorModID, b.Shared); err != nil {
 		return fmt.Errorf("recording the baseline of %s: %w", b.Path, err)
 	}
 	if len(b.Names) > 0 {
@@ -77,8 +81,8 @@ func (d *DB) DirBaseline(ctx context.Context, gameID, path string) (_ *DirBaseli
 	var taken string
 	var dev, ino int64
 	err = d.QueryRowContext(ctx, `
-		SELECT taken_at, late, created, dev, ino, creator_source, creator_mod FROM dir_baselines WHERE game_id = ? AND path = ?
-	`, gameID, path).Scan(&taken, &b.Late, &b.Created, &dev, &ino, &b.CreatorSourceID, &b.CreatorModID)
+		SELECT taken_at, late, created, dev, ino, creator_source, creator_mod, shared FROM dir_baselines WHERE game_id = ? AND path = ?
+	`, gameID, path).Scan(&taken, &b.Late, &b.Created, &dev, &ino, &b.CreatorSourceID, &b.CreatorModID, &b.Shared)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -110,6 +114,27 @@ func (d *DB) DirBaseline(ctx context.Context, gameID, path string) (_ *DirBaseli
 	}
 	slices.Sort(b.Names)
 	return &b, nil
+}
+
+// MarkDirBaselinesShared marks shared every created baseline of the
+// directory - gameID's at path, and any game's of the same directory by
+// identity (dev, ino; skipped when 0), which is how a game whose path
+// overlaps through a link is reached (#445) - whose creator is not
+// sourceID/modID: that mod is deploying under it (#689 re-review). The
+// mark is never cleared.
+func (d *DB) MarkDirBaselinesShared(ctx context.Context, gameID, path string, dev, ino uint64, sourceID, modID string) error {
+	q := `UPDATE dir_baselines SET shared = 1
+		WHERE created = 1 AND shared = 0 AND NOT (creator_source = ? AND creator_mod = ?)
+		AND ((game_id = ? AND path = ?)`
+	args := []any{sourceID, modID, gameID, path}
+	if dev != 0 {
+		q += ` OR (dev = ? AND ino = ?)`
+		args = append(args, int64(dev), int64(ino))
+	}
+	if _, err := d.ExecContext(ctx, q+`)`, args...); err != nil {
+		return fmt.Errorf("marking the baseline of %s shared: %w", path, err)
+	}
+	return nil
 }
 
 // ForgetDirBaselines drops gameID's baselines of the directories at paths -

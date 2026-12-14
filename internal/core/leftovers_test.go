@@ -379,3 +379,102 @@ func TestAttributeLeftovers_ABepInExPluginsConfigByItsAttribute(t *testing.T) {
 	got, _ = leftoverPaths(t, svc, game, "pack")
 	assert.Empty(t, got, "BepInEx/config is structural: no plugin's config is the pack's")
 }
+
+// #689 re-review 1, same profile: b deployed into the folder lmm made for
+// a, wrote a runtime file there and was uninstalled. The folder stays
+// marked shared: nothing in it is a's by baseline, ever. A folder below it
+// that only a deployed under is judged by its own mark.
+func TestAttributeLeftovers_AFolderAnotherModOnceDeployedIntoStaysShared(t *testing.T) {
+	for _, method := range linkMethods() {
+		t.Run(method.String(), func(t *testing.T) {
+			ctx := context.Background()
+			svc, game := leftoverGame(t, method, map[string][]byte{"ModA/a.esp": []byte("A"), "ModA/Sub/a.dds": []byte("A")}, nil)
+			seedNamedInstalledMod(t, svc, game, "src", "b", "B", "1.0", true, map[string][]byte{"ModA/b-patch.esp": []byte("B")})
+			seedProfileWithMod(t, svc, game.ID, "default", "src", "b", "1.0")
+			_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+			require.NoError(t, err)
+			writeStock(t, filepath.Join(game.ModPath, "ModA", "b-runtime.ini"), "b's")
+			writeStock(t, filepath.Join(game.ModPath, "ModA", "Sub", "a.log"), "a's")
+			_, err = svc.UninstallMod(ctx, game, "default", "src", "b", core.UninstallOptions{})
+			require.NoError(t, err)
+			require.NoFileExists(t, filepath.Join(game.ModPath, "ModA", "b-patch.esp"))
+
+			got, _ := leftoverPaths(t, svc, game, "a")
+			assert.Equal(t, map[string]string{"ModA/Sub/a.log": core.LeftoverByBaseline}, got,
+				"b once deployed into ModA, so nothing there is a's alone; only a ever deployed under Sub")
+		})
+	}
+}
+
+// #689 re-review 1, across profiles: default has a; p2 has a and b, and b
+// deploys into the folder lmm made for a. While p2 is active nothing there
+// is a's; after switching back - b no longer deployed - nothing still is.
+func TestAttributeLeftovers_AnotherProfilesModInTheCreatorsFolderMarksItShared(t *testing.T) {
+	ctx := context.Background()
+	svc, game := leftoverGame(t, domain.LinkSymlink, map[string][]byte{"ModA/a.esp": []byte("A")}, nil)
+	gameCache := svc.GetGameCache(game)
+	require.NoError(t, gameCache.Store(cache.Key{GameID: game.ID, SourceID: "src", ModID: "b", Version: "1.0"}, "ModA/b-patch.esp", []byte("B")))
+	for _, id := range []string{"a", "b"} {
+		require.NoError(t, svc.SaveInstalledMod(ctx, &domain.InstalledMod{
+			Mod:         domain.Mod{ID: id, SourceID: "src", Name: id, Version: "1.0", GameID: game.ID},
+			ProfileName: "p2", UpdatePolicy: domain.UpdateNotify, Enabled: true,
+		}))
+		seedProfileWithMod(t, svc, game.ID, "p2", "src", id, "1.0")
+	}
+	switchTo := func(name string) {
+		t.Helper()
+		plan, err := svc.PlanProfileSwitch(ctx, game, name)
+		require.NoError(t, err)
+		_, err = svc.ApplyProfileSwitch(ctx, game, plan, nil)
+		require.NoError(t, err)
+	}
+	switchTo("p2")
+	require.FileExists(t, filepath.Join(game.ModPath, "ModA", "b-patch.esp"))
+	writeStock(t, filepath.Join(game.ModPath, "ModA", "b-runtime.ini"), "b's")
+
+	report, err := svc.AttributeLeftovers(ctx, game, "p2", "src", "a")
+	require.NoError(t, err)
+	assert.Empty(t, report.Files, "b deploys into ModA in p2")
+
+	switchTo("default")
+	require.NoFileExists(t, filepath.Join(game.ModPath, "ModA", "b-patch.esp"))
+	got, _ := leftoverPaths(t, svc, game, "a")
+	assert.Empty(t, got, "b deployed into ModA once; it stays shared")
+}
+
+// #689 re-review 1, across games (#445): a game sharing the path deploys
+// into the folder lmm made for g1's a, then uninstalls that mod. The
+// folder was marked shared in g1 too, by its identity.
+func TestAttributeLeftovers_AnotherGamesModMarksTheFolderShared(t *testing.T) {
+	for _, shared := range []string{"same", "link"} {
+		t.Run(shared, func(t *testing.T) {
+			ctx := context.Background()
+			svc := newFlowsTestService(t)
+			dir := t.TempDir()
+			g1 := &domain.Game{ID: "g1", Name: "One", ModPath: dir, LinkMethod: domain.LinkSymlink, LinkMethodExplicit: true}
+			g2path := dir
+			if shared == "link" {
+				g2path = filepath.Join(t.TempDir(), "mods")
+				require.NoError(t, os.Symlink(dir, g2path))
+			}
+			g2 := &domain.Game{ID: "g2", Name: "Two", ModPath: g2path, LinkMethod: domain.LinkSymlink, LinkMethodExplicit: true}
+			require.NoError(t, svc.SaveGame(ctx, g1))
+			require.NoError(t, svc.SaveGame(ctx, g2))
+			seedNamedInstalledMod(t, svc, g1, "src", "a", "A", "1.0", true, map[string][]byte{"ModA/a.esp": []byte("A")})
+			seedProfileWithMod(t, svc, "g1", "default", "src", "a", "1.0")
+			_, err := svc.DeployProfile(ctx, g1, "default", core.DeployOptions{}, nil)
+			require.NoError(t, err)
+			seedNamedInstalledMod(t, svc, g2, "src", "c", "C", "1.0", true, map[string][]byte{"ModA/c.esp": []byte("C")})
+			seedProfileWithMod(t, svc, "g2", "default", "src", "c", "1.0")
+			_, err = svc.DeployProfile(ctx, g2, "default", core.DeployOptions{}, nil)
+			require.NoError(t, err)
+			writeStock(t, filepath.Join(dir, "ModA", "c-runtime.ini"), "c's")
+			_, err = svc.UninstallMod(ctx, g2, "default", "src", "c", core.UninstallOptions{})
+			require.NoError(t, err)
+			require.NoFileExists(t, filepath.Join(dir, "ModA", "c.esp"))
+
+			got, _ := leftoverPaths(t, svc, g1, "a")
+			assert.Empty(t, got, "g2's c deployed into ModA once")
+		})
+	}
+}

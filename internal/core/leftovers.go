@@ -13,7 +13,10 @@
 //   - lmm CREATED D for this mod: D's deploy-time baseline (dir_baseline.go)
 //     is a created one naming this mod as its creator, still installed;
 //   - no other mod, in any profile of any of those games, deploys anywhere
-//     under D;
+//     under D - or ever has: a created directory another mod deployed under
+//     is marked shared at that deploy and stays so (#689 re-review). Each
+//     directory is judged by its own mark: one below a shared directory
+//     that only this mod ever deployed under is still its own;
 //   - D is not a deploy root and not a directory the game's adapter marks
 //     structural.
 //
@@ -357,9 +360,10 @@ func (a *leftoverScan) baselineOf(ctx context.Context, gameID, dir string) *db.D
 }
 
 // createdForMod reports whether b is a baseline lmm took of a directory it
-// created for this mod, which is still installed.
+// created for this mod, which is still installed, and no other mod has
+// deployed under.
 func (a *leftoverScan) createdForMod(b *db.DirBaseline) bool {
-	return b != nil && b.Created && b.CreatorSourceID == a.sourceID && b.CreatorModID == a.modID
+	return b != nil && b.Created && !b.Shared && b.CreatorSourceID == a.sourceID && b.CreatorModID == a.modID
 }
 
 // rootOfDir is the deploy root dir is under, with its wire root: the

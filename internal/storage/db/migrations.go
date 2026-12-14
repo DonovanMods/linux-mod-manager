@@ -997,7 +997,9 @@ func migrateV32(ctx context.Context, d migrationExec) error {
 // A1: only such a directory's leftovers can be that mod's by baseline).
 // The trigger takes the creator away when the mod's last installed row in
 // the game goes, by whichever flow: a directory whose creator is gone is
-// nobody's.
+// nobody's. shared marks a created directory another mod has deployed
+// under, in any profile of any game reaching it (#689 re-review): never
+// cleared, so a folder once shared is never one mod's by baseline again.
 //
 // One row per name rather than a blob, so a Data/ of ten thousand entries
 // is written once and read with one query. The entries go with their
@@ -1014,9 +1016,11 @@ func migrateV33(ctx context.Context, d migrationExec) error {
 			ino INTEGER NOT NULL DEFAULT 0,
 			creator_source TEXT NOT NULL DEFAULT '',
 			creator_mod TEXT NOT NULL DEFAULT '',
+			shared INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (game_id, path)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_dir_baselines_creator ON dir_baselines(game_id, creator_source, creator_mod)`,
+		`CREATE INDEX IF NOT EXISTS idx_dir_baselines_identity ON dir_baselines(dev, ino)`,
 		`CREATE TRIGGER IF NOT EXISTS dir_baselines_creator_gone
 			AFTER DELETE ON installed_mods
 			WHEN NOT EXISTS (SELECT 1 FROM installed_mods
