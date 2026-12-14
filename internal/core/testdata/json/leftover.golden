@@ -1,0 +1,6 @@
+{
+  "path": "SKSE/Plugins/SkyUI.ini",
+  "size": 120,
+  "reason": "adapter:bethesda",
+  "rule": "script-extender-plugin"
+}

@@ -1,0 +1,327 @@
+package core_test
+
+// #689: reinstall and fresh install. A reinstall installs the installed
+// version again; a fresh install also sets aside the files the mod made
+// and answers its installer as a first install does; `update --fresh` is
+// the same for the update's version.
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// updatingSource reports an update for every mod whose served version is
+// not the installed one.
+type updatingSource struct {
+	*perModFileSource
+}
+
+func (s *updatingSource) CheckUpdates(ctx context.Context, installed []domain.InstalledMod) ([]domain.Update, error) {
+	var out []domain.Update
+	for _, m := range installed {
+		served, err := s.GetMod(ctx, m.GameID, m.ID)
+		if err == nil && served.Version != m.Version {
+			out = append(out, domain.Update{InstalledMod: m, NewVersion: served.Version})
+		}
+	}
+	return out, nil
+}
+
+func newReinstallFixture(t *testing.T) *fomodFixture {
+	t.Helper()
+	svc := newFlowsTestService(t)
+	gameDir := t.TempDir()
+	game := &domain.Game{ID: "g1", Name: "Game", ModPath: gameDir, LinkMethod: domain.LinkSymlink}
+	require.NoError(t, svc.SaveGame(context.Background(), game))
+	mock := &perModFileSource{mockSourceWithDownloads: newMockSourceWithDownloads("src")}
+	t.Cleanup(mock.Close)
+	svc.RegisterSource(&updatingSource{perModFileSource: mock})
+	return &fomodFixture{svc: svc, game: game, gameDir: gameDir, mock: mock}
+}
+
+// servePlain serves modID at version as a plain archive under MyMod/.
+func (f *fomodFixture) servePlain(t *testing.T, modID, version, tag string) {
+	t.Helper()
+	f.mock.AddDownload(modID, createTestZipBytes(t, map[string]string{"MyMod/" + modID + ".esp": "ESP-" + tag}))
+	f.mock.AddMod("g1", &domain.Mod{ID: modID, SourceID: "src", Name: "Mod " + modID, Version: version, GameID: "g1"})
+}
+
+func (f *fomodFixture) write(t *testing.T, rel, content string) {
+	t.Helper()
+	writeStock(t, filepath.Join(f.gameDir, filepath.FromSlash(rel)), content)
+}
+
+func (f *fomodFixture) reinstall(t *testing.T, modID string, popts core.ReinstallPlanOptions, opts core.ReinstallOptions) (*core.ReinstallPlan, *core.ReinstallResult, error) {
+	t.Helper()
+	plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", modID, popts)
+	require.NoError(t, err)
+	res, err := f.svc.ApplyReinstall(context.Background(), f.game, plan, opts, nil)
+	return plan, res, err
+}
+
+func TestReinstall_FreshSetsTheModsFilesAsideAndRestoreBringsThemBack(t *testing.T) {
+	ctx := context.Background()
+	f := newReinstallFixture(t)
+	f.servePlain(t, "mod2", "1.0", "v1")
+	_, err := f.install(t, "mod2", nil)
+	require.NoError(t, err)
+	f.write(t, "MyMod/settings.ini", "made at runtime")
+	f.write(t, "MyMod/cache/blob.bin", "cache")
+	f.write(t, "quick.ess", "a save in the deploy root")
+	downloads := f.mock.DownloadCount()
+
+	plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+	require.NoError(t, err)
+	assert.True(t, plan.FromCache, "a plain mod whose cache is whole is installed from it")
+	assert.False(t, plan.AsksInstaller)
+	require.NotNil(t, plan.SetAside)
+	assert.Len(t, plan.SetAside.Files, 2)
+	assert.Contains(t, plan.Note, "sets aside 2 files")
+	assert.Contains(t, plan.Note, "Save games are never touched")
+	assert.Equal(t, downloads, f.mock.DownloadCount(), "nothing downloaded")
+
+	assert.Equal(t, "ESP-v1", f.deployed(t, "MyMod/mod2.esp"))
+	assert.Empty(t, f.deployed(t, "MyMod/settings.ini"), "set aside")
+	assert.Empty(t, f.deployed(t, "MyMod/cache/blob.bin"))
+	assert.NoDirExists(t, filepath.Join(f.gameDir, "MyMod", "cache"), "the folder moving its files emptied goes too")
+	assert.Equal(t, "a save in the deploy root", f.deployed(t, "quick.ess"))
+
+	require.NotNil(t, res.SetAside)
+	assert.Equal(t, "lmm mod restore-set-aside mod2", res.SetAside.Restore)
+	assert.Contains(t, res.SetAside.Note, "`lmm mod restore-set-aside mod2` puts them back")
+	assert.Contains(t, res.SetAside.Dir, filepath.Join(f.svc.DataDirForTest(), "set-aside", "g1")+string(filepath.Separator))
+	kept, err := os.ReadFile(filepath.Join(res.SetAside.Dir, "mod_path", "MyMod", "settings.ini"))
+	require.NoError(t, err)
+	assert.Equal(t, "made at runtime", string(kept))
+	assert.FileExists(t, filepath.Join(res.SetAside.Dir, "manifest.json"))
+	assert.True(t, f.svc.HasSetAside("g1", "src", "mod2"))
+
+	// The manifest alone puts them back.
+	rp, err := f.svc.PlanRestoreSetAside(ctx, f.game, "", "mod2")
+	require.NoError(t, err)
+	assert.Equal(t, core.SetAsidePurposeFreshInstall, rp.SetAside.Purpose)
+	assert.Equal(t, "default", rp.SetAside.Profile)
+	assert.Equal(t, "1.0", rp.SetAside.ModVersion)
+	assert.Len(t, rp.Restore, 2)
+	assert.True(t, rp.HasWork())
+	rr, err := f.svc.ApplyRestoreSetAside(ctx, f.game, rp, nil)
+	require.NoError(t, err)
+	assert.Len(t, rr.Restored, 2)
+	assert.True(t, rr.Removed)
+	assert.Equal(t, "made at runtime", f.deployed(t, "MyMod/settings.ini"))
+	assert.Equal(t, "cache", f.deployed(t, "MyMod/cache/blob.bin"))
+	assert.NoDirExists(t, res.SetAside.Dir)
+	assert.False(t, f.svc.HasSetAside("g1", "src", "mod2"))
+
+	_, err = f.svc.PlanRestoreSetAside(ctx, f.game, "", "mod2")
+	assert.ErrorIs(t, err, core.ErrNoSetAside)
+}
+
+func TestRestoreSetAside_RefusesAFileInTheWay(t *testing.T) {
+	ctx := context.Background()
+	f := newReinstallFixture(t)
+	f.servePlain(t, "mod2", "1.0", "v1")
+	_, err := f.install(t, "mod2", nil)
+	require.NoError(t, err)
+	f.write(t, "MyMod/settings.ini", "old")
+	_, _, err = f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+	require.NoError(t, err)
+	f.write(t, "MyMod/settings.ini", "the new version's")
+
+	rp, err := f.svc.PlanRestoreSetAside(ctx, f.game, "src", "mod2")
+	require.NoError(t, err)
+	assert.False(t, rp.HasWork())
+	require.Len(t, rp.Occupied, 1)
+	assert.Contains(t, rp.Note, "move or delete them")
+	_, err = f.svc.ApplyRestoreSetAside(ctx, f.game, rp, nil)
+	require.Error(t, err)
+	assert.Equal(t, "the new version's", f.deployed(t, "MyMod/settings.ini"), "never overwritten")
+	assert.True(t, f.svc.HasSetAside("g1", "src", "mod2"), "the set-aside is kept")
+}
+
+func TestReinstall_PlainReinstallSetsNothingAside(t *testing.T) {
+	f := newReinstallFixture(t)
+	f.servePlain(t, "mod2", "1.0", "v1")
+	_, err := f.install(t, "mod2", nil)
+	require.NoError(t, err)
+	f.write(t, "MyMod/settings.ini", "kept")
+	require.NoError(t, os.Remove(filepath.Join(f.gameDir, "MyMod", "mod2.esp")))
+	downloads := f.mock.DownloadCount()
+
+	plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{}, core.ReinstallOptions{})
+	require.NoError(t, err)
+	assert.Nil(t, plan.SetAside)
+	assert.Contains(t, plan.Note, "from lmm's cache")
+	assert.Nil(t, res.SetAside)
+	assert.Equal(t, "kept", f.deployed(t, "MyMod/settings.ini"))
+	assert.Equal(t, "ESP-v1", f.deployed(t, "MyMod/mod2.esp"), "its file is put back")
+	assert.Equal(t, downloads, f.mock.DownloadCount())
+}
+
+func TestReinstall_WithoutACompleteCacheItDownloads(t *testing.T) {
+	f := newReinstallFixture(t)
+	f.servePlain(t, "mod2", "1.0", "v1")
+	_, err := f.install(t, "mod2", nil)
+	require.NoError(t, err)
+	row, err := f.svc.GetInstalledMod(context.Background(), "src", "mod2", "g1", "default")
+	require.NoError(t, err)
+	require.NoError(t, f.svc.GetGameCache(f.game).Delete(cacheKeyOf(row)))
+	downloads := f.mock.DownloadCount()
+
+	plan, _, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{}, core.ReinstallOptions{})
+	require.NoError(t, err)
+	assert.False(t, plan.FromCache)
+	assert.Contains(t, plan.Note, "downloads it again")
+	assert.Equal(t, downloads+1, f.mock.DownloadCount())
+	assert.Equal(t, "ESP-v1", f.deployed(t, "MyMod/mod2.esp"))
+}
+
+// A FOMOD mod the user installed is asked again, as on a first install:
+// nothing is set aside until it is answered, and the question does not
+// carry the old answer.
+func TestReinstall_FreshAsksAFomodInstallerAgain(t *testing.T) {
+	ctx := context.Background()
+	f := newReinstallFixture(t)
+	f.serve(t, "mod1", "1.0", "4K", "v1")
+	_, err := f.install(t, "mod1", map[string]domain.FomodChoices{"src:mod1": answer("4K")})
+	require.NoError(t, err)
+	_, err = f.svc.SetModLock(ctx, "src", "mod1", "g1", "default", "")
+	require.NoError(t, err)
+	_, err = f.svc.SetModUpdatePolicy(ctx, "src", "mod1", "g1", "default", domain.UpdatePinned)
+	require.NoError(t, err)
+	f.write(t, "textures/generated.cache", "made")
+
+	plan, err := f.svc.PlanReinstall(ctx, f.game, "default", "src", "mod1", core.ReinstallPlanOptions{Fresh: true})
+	require.NoError(t, err)
+	assert.True(t, plan.AsksInstaller)
+	assert.False(t, plan.FromCache, "the installer is read from the archive")
+	assert.Contains(t, plan.Note, "asks its questions again")
+
+	_, err = f.svc.ApplyReinstall(ctx, f.game, plan, core.ReinstallOptions{}, nil)
+	var q *core.FomodChoicesRequiredError
+	require.True(t, errors.As(err, &q), "got %v", err)
+	require.Len(t, q.Mods, 1)
+	assert.Equal(t, core.FomodReasonUnanswered, q.Mods[0].Reason, "asked as a first install is")
+	assert.False(t, (domain.FomodChoices{Steps: q.Mods[0].Choices}).Equal(answer("4K")), "the old answer is not preselected")
+	assert.Equal(t, "made", f.deployed(t, "textures/generated.cache"), "nothing set aside before the answer")
+	assert.Equal(t, "4K-v1", f.deployed(t, "textures/t.dds"))
+
+	res, err := f.svc.ApplyReinstall(ctx, f.game, plan, core.ReinstallOptions{Fomod: map[string]domain.FomodChoices{"src:mod1": answer("2K")}}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "2K-v1", f.deployed(t, "textures/t.dds"))
+	assert.Empty(t, f.deployed(t, "textures/generated.cache"))
+	require.NotNil(t, res.SetAside)
+	assert.Len(t, res.SetAside.Files, 1)
+
+	ref := f.ref(t, "default", "mod1")
+	require.NotNil(t, ref)
+	assert.Equal(t, "2K", ref.Fomod.Steps[0].Groups[0].Choices[0].Name)
+	assert.True(t, ref.Locked, "the lock is kept")
+	row, err := f.svc.GetInstalledMod(ctx, "src", "mod1", "g1", "default")
+	require.NoError(t, err)
+	assert.Equal(t, domain.UpdatePinned, row.UpdatePolicy, "the update policy is kept")
+	assert.True(t, row.Enabled)
+}
+
+func TestReinstall_FreshReplaysACollectionsAnswers(t *testing.T) {
+	f := installedCollectionMod(t)
+	f.write(t, "textures/generated.cache", "made")
+	plan, res, err := f.reinstall(t, "mod1", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+	require.NoError(t, err)
+	assert.False(t, plan.AsksInstaller, "the curator's answers are the first install's")
+	assert.Equal(t, "4K-v1", f.deployed(t, "textures/t.dds"))
+	assert.Empty(t, f.deployed(t, "textures/generated.cache"))
+	require.NotNil(t, res.SetAside)
+	assert.True(t, f.ref(t, "default", "mod1").FromCollection, "still the collection's")
+}
+
+func TestReinstall_KeepsTheLoadOrderPosition(t *testing.T) {
+	ctx := context.Background()
+	f := newReinstallFixture(t)
+	for _, id := range []string{"a", "b", "c"} {
+		f.servePlain(t, id, "1.0", "v1")
+		_, err := f.install(t, id, nil)
+		require.NoError(t, err)
+	}
+	row, err := f.svc.GetInstalledMod(ctx, "src", "b", "g1", "default")
+	require.NoError(t, err)
+	require.NoError(t, f.svc.GetGameCache(f.game).Delete(cacheKeyOf(row))) // the download path rewrites the ref
+
+	_, _, err = f.reinstall(t, "b", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+	require.NoError(t, err)
+	p, err := f.svc.NewProfileManager().Get(ctx, "g1", "default")
+	require.NoError(t, err)
+	var order []string
+	for _, r := range p.Mods {
+		order = append(order, r.ModID)
+	}
+	assert.Equal(t, []string{"a", "b", "c"}, order)
+}
+
+func TestReinstall_FreshUpdateInstallsTheNewVersionFresh(t *testing.T) {
+	f := newReinstallFixture(t)
+	f.servePlain(t, "mod2", "1.0", "v1")
+	_, err := f.install(t, "mod2", nil)
+	require.NoError(t, err)
+	f.write(t, "MyMod/settings.ini", "1.0's settings")
+	f.servePlain(t, "mod2", "2.0", "v2")
+
+	plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true, Update: true}, core.ReinstallOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, "2.0", plan.Version)
+	require.NotNil(t, plan.Update)
+	assert.Equal(t, "2.0", res.Version)
+	assert.Equal(t, "1.0", res.FromVersion)
+	assert.Equal(t, "ESP-v2", f.deployed(t, "MyMod/mod2.esp"))
+	assert.Empty(t, f.deployed(t, "MyMod/settings.ini"))
+	require.NotNil(t, res.SetAside)
+	row, err := f.svc.GetInstalledMod(context.Background(), "src", "mod2", "g1", "default")
+	require.NoError(t, err)
+	assert.Equal(t, "2.0", row.Version)
+	assert.Equal(t, "1.0", row.PreviousVersion, "the rollback target is the version before")
+}
+
+func TestReinstall_Refusals(t *testing.T) {
+	ctx := context.Background()
+	f := newReinstallFixture(t)
+	f.servePlain(t, "mod2", "1.0", "v1")
+	_, err := f.install(t, "mod2", nil)
+	require.NoError(t, err)
+
+	_, err = f.svc.PlanReinstall(ctx, f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true, Update: true})
+	assert.ErrorContains(t, err, "is up to date")
+	_, err = f.svc.PlanReinstall(ctx, f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Update: true})
+	assert.Error(t, err, "an update is only ever a fresh one here")
+
+	_, err = f.svc.DisableMod(ctx, f.game, "default", "src", "mod2")
+	require.NoError(t, err)
+	_, err = f.svc.PlanReinstall(ctx, f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true})
+	assert.ErrorContains(t, err, "is disabled")
+}
+
+// A plan is a contract: the installed set moving refuses it.
+func TestReinstall_StalePlanIsRefused(t *testing.T) {
+	ctx := context.Background()
+	f := newReinstallFixture(t)
+	f.servePlain(t, "mod2", "1.0", "v1")
+	f.servePlain(t, "mod3", "1.0", "v1")
+	_, err := f.install(t, "mod2", nil)
+	require.NoError(t, err)
+	f.write(t, "MyMod/settings.ini", "x")
+	plan, err := f.svc.PlanReinstall(ctx, f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true})
+	require.NoError(t, err)
+	_, err = f.install(t, "mod3", nil)
+	require.NoError(t, err)
+	_, err = f.svc.ApplyReinstall(ctx, f.game, plan, core.ReinstallOptions{}, nil)
+	assert.ErrorIs(t, err, core.ErrStalePlan)
+	assert.Equal(t, "x", f.deployed(t, "MyMod/settings.ini"), "nothing set aside")
+}

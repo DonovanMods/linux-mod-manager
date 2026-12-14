@@ -860,6 +860,47 @@ func TestJSONGoldens(t *testing.T) {
 				Restored: sampleReplacedFiles()[0].Paths,
 			},
 		},
+		// #689: attribution, the set-aside store, reinstall and restore.
+		{"leftover", goldenLeftovers()[0]},
+		{"leftover_report", core.LeftoverReport{Files: goldenLeftovers(), TrackingSince: &fixedTime,
+			Note: "lmm started tracking files this mod creates on 2026-08-27; files it created before then cannot be identified and are left in place."}},
+		{"set_aside_file", goldenSetAsideFiles()[0]},
+		{"set_aside_manifest", goldenSetAsideManifest()},
+		{"set_aside_summary", goldenSetAsideSummary()},
+		{
+			"reinstall_plan",
+			core.ReinstallPlan{
+				GameID: "skyrim-se", Profile: "default",
+				Mod:   domain.InstalledMod{Mod: domain.Mod{ID: "3863", SourceID: "nexusmods", Name: "SkyUI", Version: "5.2"}, Enabled: true, Deployed: true},
+				Fresh: true, Version: "5.2", AsksInstaller: true,
+				SetAside: &core.LeftoverReport{Files: goldenLeftovers()},
+				Note:     "Installing SkyUI 5.2 fresh removes every file of its installed version and sets aside 2 files it made, so it starts as if it had never been installed. Its installer asks its questions again, as on a first install. Save games are never touched.",
+			},
+		},
+		{
+			"reinstall_result",
+			core.ReinstallResult{
+				Mod:  domain.ModReference{SourceID: "nexusmods", ModID: "3863", Version: "5.2"},
+				Name: "SkyUI", FromVersion: "5.2", Version: "5.2", Fresh: true,
+				SetAside: func() *core.SetAsideSummary { s := goldenSetAsideSummary(); return &s }(),
+			},
+		},
+		{
+			"restore_set_aside_plan",
+			core.RestoreSetAsidePlan{
+				SetAside: goldenSetAsideManifest(), Dir: "/home/user/.local/share/lmm/set-aside/skyrim-se/20260827T120000Z-nexusmods-3863",
+				Restore: goldenSetAsideFiles(),
+				Note:    "Restoring puts 2 files set aside for SkyUI on 2026-08-27 12:00 back where they were.",
+			},
+		},
+		{
+			"restore_set_aside_result",
+			core.RestoreSetAsideResult{
+				Mod:  domain.ModReference{SourceID: "nexusmods", ModID: "3863", Version: "5.2"},
+				Name: "SkyUI", Dir: "/home/user/.local/share/lmm/set-aside/skyrim-se/20260827T120000Z-nexusmods-3863",
+				Removed: true, Restored: goldenSetAsideFiles(),
+			},
+		},
 		{
 			"import_plan_heals",
 			core.ImportPlan{
@@ -5614,4 +5655,39 @@ var goldenUnknownGame = core.UnknownGame{
 var goldenUnknownGameKept = core.UnknownGame{
 	GameID: "old-game", Mods: []core.UnknownGameMod{{SourceID: "nexusmods", ModID: "12", Profile: "default"}},
 	DeployRecords: 1, KeptReason: "1 file lmm deployed is still in /games/old/Data (a.esp), and no game in games.yaml records it: add the game back to games.yaml and run `lmm purge`, or delete that file, then prune again",
+}
+
+// goldenLeftovers are two attributed leftovers: one by the baseline, one by
+// an adapter's convention (#689).
+func goldenLeftovers() []core.Leftover {
+	return []core.Leftover{
+		{Path: "SKSE/Plugins/SkyUI.ini", Size: 120, Reason: core.LeftoverByAdapter("bethesda"), Rule: "script-extender-plugin"},
+		{Path: "SkyUI/cache/state.bin", Size: 4096, Reason: core.LeftoverByBaseline},
+	}
+}
+
+// goldenSetAsideFiles are goldenLeftovers set aside.
+func goldenSetAsideFiles() []core.SetAsideFile {
+	return []core.SetAsideFile{
+		{Path: "SKSE/Plugins/SkyUI.ini", Original: "/games/skyrim/Data/SKSE/Plugins/SkyUI.ini", Stored: "mod_path/SKSE/Plugins/SkyUI.ini",
+			Size: 120, Reason: core.LeftoverByAdapter("bethesda"), Rule: "script-extender-plugin"},
+		{Path: "SkyUI/cache/state.bin", Original: "/games/skyrim/Data/SkyUI/cache/state.bin", Stored: "mod_path/SkyUI/cache/state.bin",
+			Size: 4096, Reason: core.LeftoverByBaseline},
+	}
+}
+
+func goldenSetAsideManifest() core.SetAsideManifest {
+	return core.SetAsideManifest{
+		Format: 1, Purpose: core.SetAsidePurposeFreshInstall, GameID: "skyrim-se", Profile: "default",
+		SourceID: "nexusmods", ModID: "3863", ModName: "SkyUI", ModVersion: "5.2", CreatedAt: fixedTime,
+		Files: goldenSetAsideFiles(),
+	}
+}
+
+func goldenSetAsideSummary() core.SetAsideSummary {
+	return core.SetAsideSummary{
+		Dir: "/home/user/.local/share/lmm/set-aside/skyrim-se/20260827T120000Z-nexusmods-3863", Files: goldenSetAsideFiles(),
+		Restore: "lmm mod restore-set-aside 3863",
+		Note:    "Set aside 2 files SkyUI made in /home/user/.local/share/lmm/set-aside/skyrim-se/20260827T120000Z-nexusmods-3863; `lmm mod restore-set-aside 3863` puts them back.",
+	}
 }

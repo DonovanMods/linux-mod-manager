@@ -1,0 +1,48 @@
+{
+  "game_id": "skyrim-se",
+  "profile": "default",
+  "mod": {
+    "id": "3863",
+    "source_id": "nexusmods",
+    "name": "SkyUI",
+    "version": "5.2",
+    "author": "",
+    "summary": "",
+    "description": "",
+    "game_id": "",
+    "category": "",
+    "downloads": 0,
+    "picture_url": "",
+    "source_url": "",
+    "files": [],
+    "dependencies": [],
+    "profile_name": "",
+    "update_policy": "notify",
+    "installed_at": "0001-01-01T00:00:00Z",
+    "enabled": true,
+    "deployed": true,
+    "link_method": "symlink",
+    "manual_download": false,
+    "convert_paks": false
+  },
+  "fresh": true,
+  "version": "5.2",
+  "from_cache": false,
+  "asks_installer": true,
+  "set_aside": {
+    "files": [
+      {
+        "path": "SKSE/Plugins/SkyUI.ini",
+        "size": 120,
+        "reason": "adapter:bethesda",
+        "rule": "script-extender-plugin"
+      },
+      {
+        "path": "SkyUI/cache/state.bin",
+        "size": 4096,
+        "reason": "baseline"
+      }
+    ]
+  },
+  "note": "Installing SkyUI 5.2 fresh removes every file of its installed version and sets aside 2 files it made, so it starts as if it had never been installed. Its installer asks its questions again, as on a first install. Save games are never touched."
+}

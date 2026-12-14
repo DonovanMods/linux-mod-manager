@@ -114,13 +114,29 @@ func (s *Service) PlanFomodReconfigure(ctx context.Context, game *domain.Game, p
 	if !row.Enabled {
 		return nil, fmt.Errorf("%s is disabled; enable it (lmm mod enable) before changing its installer choices", row.Name)
 	}
+	install, err := s.planInstallOfInstalled(ctx, game, profileName, row)
+	if err != nil {
+		return nil, err
+	}
+	plan := &FomodReconfigurePlan{GameID: game.ID, Profile: profileName, Mod: *row, Choices: choices, install: install}
+	if rec.PerFile() {
+		plan.Choices = domain.FomodChoices{Steps: []domain.FomodStepChoice{}}
+		plan.Installers = installerFiles(rec.Files, install.Files)
+	}
+	return plan, nil
+}
+
+// planInstallOfInstalled plans an install of exactly the version and files
+// row has installed, not the source's latest: what a reconfigure (#615)
+// and a reinstall (#689) install again. Dependencies are not planned.
+func (s *Service) planInstallOfInstalled(ctx context.Context, game *domain.Game, profileName string, row *domain.InstalledMod) (*InstallPlan, error) {
+	sourceID, modID := row.SourceID, row.ID
 	install, err := s.PlanInstall(ctx, game, profileName, sourceID, modID, true)
 	if err != nil {
 		return nil, err
 	}
 	install.SkipDependencies()
-	// The files and version installed, not the source's latest: a
-	// reconfigure changes the choices and nothing else.
+	// The files and version installed, not the source's latest.
 	if len(row.FileIDs) > 0 {
 		pool, err := s.resolveInstallCandidatePool(ctx, game, sourceID, &install.Mod, true, "", row.FileIDs)
 		if err != nil {
@@ -146,12 +162,7 @@ func (s *Service) PlanFomodReconfigure(ctx context.Context, game *domain.Game, p
 		install.Files = files
 	}
 	install.Mod.Version = row.Version
-	plan := &FomodReconfigurePlan{GameID: game.ID, Profile: profileName, Mod: *row, Choices: choices, install: install}
-	if rec.PerFile() {
-		plan.Choices = domain.FomodChoices{Steps: []domain.FomodStepChoice{}}
-		plan.Installers = installerFiles(rec.Files, install.Files)
-	}
-	return plan, nil
+	return install, nil
 }
 
 // installerFiles lists a per-file record's files in the order the install

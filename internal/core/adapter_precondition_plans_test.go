@@ -85,6 +85,10 @@ var gatedPlans = []gatedPlan{
 		_, err := svc.PlanRestoreReplaced(context.Background(), g, "default", "acme", "m1")
 		return err
 	}},
+	{"PlanReinstall", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
+		_, err := svc.PlanReinstall(context.Background(), g, "default", "acme", "m1", core.ReinstallPlanOptions{Fresh: true})
+		return err
+	}},
 	{"PlanCopyMod", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
 		_, err := svc.PlanCopyMod(context.Background(), g, core.CopyModRequest{From: "default", To: "other", SourceID: "acme", ModID: "m1"})
 		return err
@@ -245,6 +249,10 @@ var adapterExemptPlans = map[string]string{
 	// #687 review: removing one profile entry for a mod that is not
 	// installed writes the profile only; nothing is deployed.
 	"PlanRemoveProfileEntry": "TestRemovalPlansIgnoreTheAdapterPrecondition/profile_remove_entry",
+	// #689: restoring set-aside files moves the user's own files back from
+	// lmm's store, from the manifest alone - no mod is deployed, and the
+	// mod need not be installed at all.
+	"PlanRestoreSetAside": "moves set-aside files back; deploys no mod",
 }
 
 // TestFileLoadOrderEditIsNoDeployUnderARefusingAdapter pins

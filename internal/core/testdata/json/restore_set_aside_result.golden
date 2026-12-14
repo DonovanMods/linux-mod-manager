@@ -1,0 +1,28 @@
+{
+  "mod": {
+    "source_id": "nexusmods",
+    "mod_id": "3863",
+    "version": "5.2",
+    "locked": false
+  },
+  "name": "SkyUI",
+  "dir": "/home/user/.local/share/lmm/set-aside/skyrim-se/20260827T120000Z-nexusmods-3863",
+  "removed": true,
+  "restored": [
+    {
+      "path": "SKSE/Plugins/SkyUI.ini",
+      "original": "/games/skyrim/Data/SKSE/Plugins/SkyUI.ini",
+      "stored": "mod_path/SKSE/Plugins/SkyUI.ini",
+      "size": 120,
+      "reason": "adapter:bethesda",
+      "rule": "script-extender-plugin"
+    },
+    {
+      "path": "SkyUI/cache/state.bin",
+      "original": "/games/skyrim/Data/SkyUI/cache/state.bin",
+      "stored": "mod_path/SkyUI/cache/state.bin",
+      "size": 4096,
+      "reason": "baseline"
+    }
+  ]
+}
