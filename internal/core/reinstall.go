@@ -707,7 +707,12 @@ func reinstallNote(p *ReinstallPlan) string {
 	}
 	switch {
 	case p.Reacquires:
-		what += " lmm can't confirm its copy of the files is unmodified, so it downloads it again, as on a first install."
+		// #689 final review: an edit through a link (a symlink, a hard
+		// link with no recorded checksum) changed the cache itself, so it
+		// is found only at apply, against the download - after this plan's
+		// set-aside count.
+		what += " lmm can't confirm its copy of the files is unmodified, so it downloads it again, as on a first install." +
+			" Files you edited through lmm's links are kept as copies in the set-aside."
 	case p.CacheUnverified != "":
 		what += " " + p.CacheUnverified
 	}
@@ -803,11 +808,16 @@ func (s *Service) ApplyReinstall(ctx context.Context, game *domain.Game, plan *R
 		if len(row.FileIDs) > 0 {
 			fileIDs = row.FileIDs
 		}
+		installSink, hold := sink, (*downloadFailureHold)(nil)
+		if plan.Reacquires && sink != nil {
+			hold = &downloadFailureHold{sink: sink}
+			installSink = hold.emit
+		}
 		in, err = s.applyInstall(ctx, game, plan.install, InstallOptions{
 			TargetFileIDs: fileIDs, Fomod: opts.Fomod, AcceptConflicts: opts.AcceptConflicts,
 			Force: opts.Force, SkipHooks: opts.SkipHooks, SkipVerify: opts.SkipVerify,
 			fresh: fresh, reinstall: true,
-		}, sink)
+		}, installSink)
 		if in != nil {
 			result.Warnings = append(result.Warnings, in.Warnings...)
 			result.Notes = append(result.Notes, in.Notes...)
@@ -823,11 +833,13 @@ func (s *Service) ApplyReinstall(ctx context.Context, game *domain.Game, plan *R
 			// source refused it or failed, so go on from the cache, saying so.
 			s.logger().Warn("a fresh install's download failed; installing from the cache", "mod", row.ID, "err", err)
 			result.CacheUnverified = cacheUnverifiedNote(row.Name, plan.cacheChanged, dl.cause.Error())
+			hold.fellBack(result.CacheUnverified)
 			files = slices.DeleteFunc(slices.Clone(files), func(l Leftover) bool { return plan.reacquireOnly[l.DeployPath()] })
 			fresh.staged = nil
 			result.FromCache = true
 			err = s.applyReinstallFromCache(ctx, game, plan, opts, fresh, result, sink)
 		}
+		hold.release()
 	}
 	if err == nil && fresh.committed {
 		err = fresh.at("committed")
@@ -969,4 +981,76 @@ func (s *Service) applyReinstallFromCache(ctx context.Context, game *domain.Game
 		emit(WarningEvent{Scope: scope, Phase: InstallWarning, Message: msg})
 	}
 	return nil
+}
+
+// downloadFailureHold is the sink a fresh install's download (#689) runs
+// under while going on from the cache is still possible: a failed
+// download's InstallDownloadDone and InstallDownloadFailed are held back,
+// so a job that succeeds through the fallback reads as the fallback
+// (InstallCacheFallback), never as a failure. Each InstallDownloadDone
+// waits for the next event to say whether it was a failure's; everything
+// after a failure waits for the decision. A nil hold does nothing.
+type downloadFailureHold struct {
+	sink EventSink
+	held []Event
+	// failed is set once a download failed: everything after it is held
+	// for the decision.
+	failed bool
+}
+
+// emit is the hold's EventSink.
+func (h *downloadFailureHold) emit(e Event) {
+	if h.failed {
+		h.held = append(h.held, e)
+		return
+	}
+	fe, ok := e.(FlowEvent)
+	if ok && fe.FlowPhase() == InstallDownloadFailed {
+		h.held, h.failed = append(h.held, e), true
+		return
+	}
+	h.flush()
+	if ok && fe.FlowPhase() == InstallDownloadDone {
+		h.held = append(h.held, e)
+		return
+	}
+	h.sink(e)
+}
+
+// flush sends what the hold has back, in order.
+func (h *downloadFailureHold) flush() {
+	for _, e := range h.held {
+		h.sink(e)
+	}
+	h.held = nil
+}
+
+// fellBack puts the fallback notice, detail the result's CacheUnverified
+// sentence, in the place of the failed download's InstallDownloadFailed,
+// drops its InstallDownloadDone, and sends the rest held, in order.
+func (h *downloadFailureHold) fellBack(detail string) {
+	if h == nil || !h.failed {
+		return
+	}
+	held := h.held
+	h.held, h.failed = nil, false
+	for _, e := range held {
+		fe, ok := e.(FlowEvent)
+		switch {
+		case ok && fe.FlowPhase() == InstallDownloadDone:
+		case ok && fe.FlowPhase() == InstallDownloadFailed:
+			h.sink(ModEvent{Scope: fe.EventScope(), Phase: InstallCacheFallback, Detail: detail})
+		default:
+			h.sink(e)
+		}
+	}
+}
+
+// release sends anything still held: the install did not fall back.
+func (h *downloadFailureHold) release() {
+	if h == nil {
+		return
+	}
+	h.failed = false
+	h.flush()
 }

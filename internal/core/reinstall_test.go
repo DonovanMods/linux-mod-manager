@@ -808,6 +808,11 @@ func TestReinstall_FreshDownloadsASymlinkedModEditedThroughItsLink(t *testing.T)
 	assert.True(t, plan.Reacquires, "the download decision is in the plan")
 	assert.Empty(t, plan.CacheUnverified)
 	assert.Contains(t, plan.Note, "downloads it again")
+	// #689 final review: an edit through a link is found only at apply,
+	// after the download, so the plan's set-aside count cannot show it -
+	// the plan says it is kept.
+	assert.Empty(t, plan.SetAside.Files)
+	assert.Contains(t, plan.Note, "Files you edited through lmm's links are kept as copies in the set-aside.")
 	res, err := f.svc.ApplyReinstall(context.Background(), f.game, plan, core.ReinstallOptions{}, nil)
 	require.NoError(t, err)
 	assert.Greater(t, f.mock.DownloadCount(), downloads)
@@ -864,6 +869,50 @@ func TestReinstall_FreshGoesOnFromTheCacheWhenTheSourceRefusesTheDownload(t *tes
 		assert.Contains(t, res.CacheUnverified, unverifiedSentence)
 		assert.Contains(t, res.CacheUnverified, "Premium")
 		assert.Equal(t, "my edit", f.deployed(t, "MyMod/mod2.esp"), "no claim of a reset that did not happen")
+	})
+	t.Run("its events read as the fallback", func(t *testing.T) {
+		// #689 final review: a job that succeeds through the fallback
+		// never shows the download's failure - the fallback notice
+		// stands in for it.
+		f, src := newFreeAccountFixture(t)
+		symlinkedAndEditedThroughTheLink(t, f)
+		plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true})
+		require.NoError(t, err)
+		src.refuse = true
+		var phases []string
+		var fallback string
+		res, err := f.svc.ApplyReinstall(context.Background(), f.game, plan, core.ReinstallOptions{}, func(e core.Event) {
+			if fe, ok := e.(core.FlowEvent); ok {
+				phases = append(phases, fe.FlowPhase().String())
+				if me, ok := e.(core.ModEvent); ok && me.Phase == core.InstallCacheFallback {
+					fallback = me.Detail
+				}
+			}
+		})
+		require.NoError(t, err)
+		assert.NotContains(t, phases, core.InstallDownloadFailed.String())
+		assert.NotContains(t, phases, core.InstallDownloadDone.String(), "nothing was downloaded")
+		assert.Contains(t, phases, core.InstallCacheFallback.String())
+		assert.Equal(t, res.CacheUnverified, fallback)
+	})
+	t.Run("a failure with no fallback still reports the download", func(t *testing.T) {
+		f, src := newFreeAccountFixture(t)
+		symlinkedAndEditedThroughTheLink(t, f)
+		plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true})
+		require.NoError(t, err)
+		src.refuse = true
+		row, err := f.svc.GetInstalledMod(context.Background(), "src", "mod2", f.game.ID, "default")
+		require.NoError(t, err)
+		require.NoError(t, f.svc.GetGameCache(f.game).Delete(cacheKeyOf(row)), "nothing to fall back on")
+		var phases []string
+		_, err = f.svc.ApplyReinstall(context.Background(), f.game, plan, core.ReinstallOptions{}, func(e core.Event) {
+			if fe, ok := e.(core.FlowEvent); ok {
+				phases = append(phases, fe.FlowPhase().String())
+			}
+		})
+		require.Error(t, err)
+		assert.Contains(t, phases, core.InstallDownloadFailed.String())
+		assert.NotContains(t, phases, core.InstallCacheFallback.String())
 	})
 	t.Run("known up front", func(t *testing.T) {
 		f, src := newFreeAccountFixture(t)

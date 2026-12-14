@@ -885,7 +885,7 @@ func TestJSONGoldens(t *testing.T) {
 				Mod:   domain.InstalledMod{Mod: domain.Mod{ID: "3863", SourceID: "nexusmods", Name: "SkyUI", Version: "5.2"}, Enabled: true, Deployed: true, LinkMethod: domain.LinkHardlink},
 				Fresh: true, Version: "5.2", Reacquires: true,
 				SetAside: &core.LeftoverReport{Files: []core.Leftover{{Path: "SkyUI_SE.esp", Size: 15, Reason: core.LeftoverEdited}}},
-				Note:     "Installing SkyUI 5.2 fresh removes every file of its installed version and sets aside 1 file you changed, putting its own copy back; lmm found no files it made to set aside. lmm can't confirm its copy of the files is unmodified, so it downloads it again, as on a first install. Save games are never touched.",
+				Note:     "Installing SkyUI 5.2 fresh removes every file of its installed version and sets aside 1 file you changed, putting its own copy back; lmm found no files it made to set aside. lmm can't confirm its copy of the files is unmodified, so it downloads it again, as on a first install. Files you edited through lmm's links are kept as copies in the set-aside. Save games are never touched.",
 			},
 		},
 		{
