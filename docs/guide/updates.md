@@ -292,6 +292,91 @@ before it, plus any version a profile, a lock or a snapshot still needs.
 Older ones are removed after an update. See
 [Disk space and the mod cache](cache.md) to keep more, or fewer.
 
+## Reinstalling a mod, or starting it over
+
+When a mod misbehaves, putting its files back is often enough. In the
+browser, choose **Reinstall…** from the mod's row menu or its side panel.
+In the terminal:
+
+```bash
+lmm mod reinstall <mod-id>
+```
+
+A reinstall puts the installed version's files from the cache back in the
+game folder, downloading only what the cache is missing. Nothing else
+changes.
+
+### Fresh install
+
+A **fresh install** goes further: the mod starts as if it had never been
+installed. Choose **Fresh install…** from the row menu or the side panel,
+or run:
+
+```bash
+lmm mod reinstall <mod-id> --fresh --dry-run
+lmm mod reinstall <mod-id> --fresh
+```
+
+A fresh install:
+
+- removes every file the installed version deployed;
+- sets aside the files the mod made while the game ran, such as its
+  settings, logs and caches: lmm moves them to its set-aside folder and
+  never deletes them;
+- asks the mod's FOMOD installer its questions again, as on a first
+  install. A mod that a collection installed replays the curator's
+  answers instead;
+- installs the version again. The mod keeps its place in the load order,
+  its lock, its update setting and the profile's overrides.
+
+To take an update fresh, tick **Fresh install** in the update
+confirmation for a single mod, or run `lmm update <mod-id> --fresh`. The
+new version then starts clean.
+
+**lmm never touches save games.** If a mod's author says to start a new
+save after an update, do that yourself.
+
+#### Which files are set aside
+
+lmm sets a file aside only when it can tell the file belongs to the mod:
+
+- the file appeared after lmm first deployed into a folder that only this
+  mod deploys into; a new folder made there goes whole;
+- or the game's adapter recognises the file's name, even in a folder
+  other mods share: a script extender plugin's `.ini`, `.toml`, `.json` or
+  `.log`, an MCM settings file, or a BepInEx plugin's `.cfg`.
+
+Everything else stays where it is, including the game's own files and
+files that were already in a folder before lmm first deployed there. The
+plan lists every file it will set aside, and why. lmm only began recording
+what a folder held before its first deploy in this release, so for a mod
+deployed earlier the plan says once: "lmm started tracking files this mod
+creates on <date>; files it created before then cannot be identified".
+Those older files stay in place.
+
+#### Getting set-aside files back
+
+The result names the folder the files went to, under
+`~/.local/share/lmm/set-aside/<game>/`, where each fresh install gets a
+folder of its own with a `manifest.json` that lists every file and where
+it came from. To put the files back, open the mod's page and choose
+**Restore set-aside files…**, or run:
+
+```bash
+lmm mod restore-set-aside <mod-id> --dry-run
+lmm mod restore-set-aside <mod-id>
+```
+
+Restore puts back the newest set-aside of the mod; run it again for an
+older one. It never overwrites anything. If the mod has made a new file
+at one of the original places, restore lists it and puts nothing back
+until you move or delete that file. The mod doesn't have to be installed
+any more.
+
+`lmm mod restore` is a different command: it puts back a mod's own
+deployed files after something else replaced them (see
+[Troubleshooting](troubleshooting.md)).
+
 ## Choosing how each mod updates
 
 Each mod has an update setting:

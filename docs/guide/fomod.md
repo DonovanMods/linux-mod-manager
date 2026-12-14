@@ -185,6 +185,10 @@ active. For other games, a file that is there counts as active.
 
 lmm records what the installer checked with your answers, so reinstalling
 the mod later gives the same files even if the profile changed since.
+A fresh install (`lmm mod reinstall <mod-id> --fresh`, or **Fresh
+install…** in the web interface) is the exception: it asks the installer's
+questions again, as on a first install, with nothing preselected from your
+earlier answers. See [Fresh install](updates.md#fresh-install).
 
 ## Changing your choices later
 
