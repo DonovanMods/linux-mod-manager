@@ -106,6 +106,10 @@ type setAside struct {
 	// moved records, for undo, whether each file was renamed (true) or
 	// copied (false).
 	moved []bool
+	// ownCopyAt, when set, reports whether a file's original path holds
+	// lmm's own deployed copy of the mod (#689 re-review 2): there the
+	// undo puts an edited file back over it, as it was before.
+	ownCopyAt func(SetAsideFile) bool
 }
 
 // setAsideFiles moves files - each an absolute original path with the
@@ -201,7 +205,11 @@ func (sa *setAside) undo() error {
 	var errs []error
 	kept := []SetAsideFile{}
 	for _, f := range sa.manifest.Files {
-		if err := restoreSetAsideFile(sa.dir, f); err != nil {
+		err := restoreSetAsideFile(sa.dir, f)
+		if errors.Is(err, errSetAsideOccupied) && f.Reason == LeftoverEdited && sa.ownCopyAt != nil && sa.ownCopyAt(f) {
+			err = restoreSetAsideFileOver(sa.dir, f)
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", f, err))
 			kept = append(kept, f)
 		}
@@ -260,7 +268,7 @@ func readSetAsideManifest(dir string) (*SetAsideManifest, error) {
 // folders on the way.
 func restoreSetAsideFile(dir string, f SetAsideFile) error {
 	if _, err := os.Lstat(f.Original); err == nil {
-		return errors.New("something is there now")
+		return errSetAsideOccupied
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -269,6 +277,40 @@ func restoreSetAsideFile(dir string, f SetAsideFile) error {
 	}
 	_, err := moveFile(filepath.Join(dir, filepath.FromSlash(f.Stored)), f.Original)
 	return err
+}
+
+// errSetAsideOccupied is a set-aside file whose original path holds
+// something now.
+var errSetAsideOccupied = errors.New("something is there now")
+
+// restoreSetAsideFileOver puts f back over what is at its original path -
+// for an edited file whose path holds lmm's own copy of the mod, which the
+// caller has judged (#689 re-review 2). The file is moved to a new name
+// beside the original first (moveFile: across filesystems a verified
+// copy), then renamed over it in one step, so the path never lacks a
+// file; a failure puts it back in the store.
+func restoreSetAsideFileOver(dir string, f SetAsideFile) error {
+	stored := filepath.Join(dir, filepath.FromSlash(f.Stored))
+	tmpFile, err := os.CreateTemp(filepath.Dir(f.Original), ".lmm-restore-*")
+	if err != nil {
+		return err
+	}
+	tmp := tmpFile.Name()
+	_ = tmpFile.Close()
+	if err := os.Remove(tmp); err != nil {
+		return err
+	}
+	if _, err := moveFile(stored, tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, f.Original); err != nil {
+		if _, berr := moveFile(tmp, stored); berr != nil {
+			return errors.Join(err, fmt.Errorf("it is at %s: %w", tmp, berr))
+		}
+		return err
+	}
+	syncDir(filepath.Dir(f.Original))
+	return nil
 }
 
 // moveFile moves the regular file src to dst, creating dst's folder and

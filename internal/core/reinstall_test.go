@@ -572,3 +572,107 @@ func TestModDetail_SaysASetAsideIsKeptForAModNoLongerInstalled(t *testing.T) {
 	assert.Nil(t, detail.Installed)
 	assert.True(t, detail.HasSetAside, "the set-aside is still there to restore")
 }
+
+// #689 re-review 2: a fresh install that fails after its Replace placed
+// the mod's own copy over the path of a file the user edited - from the
+// cache, by download, or as an update - puts the edited copy back over
+// lmm's, as it was before. Nothing stays set aside.
+func TestReinstall_AFailureAfterTheReplacePutsTheEditedFileBack(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		popts core.ReinstallPlanOptions
+		setup func(t *testing.T, f *fomodFixture)
+	}{
+		{"from the cache", core.ReinstallPlanOptions{Fresh: true}, nil},
+		{"by download", core.ReinstallPlanOptions{Fresh: true}, func(t *testing.T, f *fomodFixture) {
+			row, err := f.svc.GetInstalledMod(context.Background(), "src", "mod2", "g1", "default")
+			require.NoError(t, err)
+			require.NoError(t, f.svc.GetGameCache(f.game).Delete(cacheKeyOf(row)))
+		}},
+		{"as an update", core.ReinstallPlanOptions{Fresh: true, Update: true}, func(t *testing.T, f *fomodFixture) {
+			f.servePlain(t, "mod2", "2.0", "v2")
+		}},
+	} {
+		for _, method := range []domain.LinkMethod{domain.LinkCopy, domain.LinkSymlink, domain.LinkHardlink} {
+			t.Run(tc.name+"/"+method.String(), func(t *testing.T) {
+				f := newReinstallFixture(t)
+				f.game.LinkMethod, f.game.LinkMethodExplicit = method, true
+				require.NoError(t, f.svc.SaveGame(context.Background(), f.game))
+				f.servePlain(t, "mod2", "1.0", "v1")
+				_, err := f.install(t, "mod2", nil)
+				require.NoError(t, err)
+				esp := filepath.Join(f.gameDir, "MyMod", "mod2.esp")
+				require.NoError(t, os.Remove(esp)) // a new file, so a hard link's cache stays the mod's
+				f.write(t, "MyMod/mod2.esp", "my edit")
+				if tc.setup != nil {
+					tc.setup(t, f)
+				}
+				plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", tc.popts)
+				require.NoError(t, err)
+				require.Len(t, plan.SetAside.Files, 1)
+
+				ctx, cancel := context.WithCancel(context.Background())
+				t.Cleanup(cancel)
+				placed := false
+				f.svc.SetAfterDeployLinkForTest(func(file string) {
+					if file == "MyMod/mod2.esp" {
+						placed = true
+						cancel()
+					}
+				})
+				t.Cleanup(func() { f.svc.SetAfterDeployLinkForTest(nil) })
+				res, err := f.svc.ApplyReinstall(ctx, f.game, plan, core.ReinstallOptions{}, nil)
+				require.Error(t, err)
+				require.True(t, placed, "the Replace placed the mod's copy before it failed")
+				assert.NotErrorAs(t, err, new(*core.SetAsideKeptError), "nothing stays set aside: %v", err)
+				assert.Nil(t, res.SetAside)
+				info, lerr := os.Lstat(esp)
+				require.NoError(t, lerr)
+				assert.True(t, info.Mode().IsRegular(), "the user's own file, not lmm's link")
+				assert.Equal(t, "my edit", f.deployed(t, "MyMod/mod2.esp"), "the user's edit is back")
+				assert.False(t, f.svc.HasSetAside("g1", "src", "mod2"))
+			})
+		}
+	}
+}
+
+// #689 re-review 2: the undo puts an edited file back over lmm's own copy
+// only - never over anything else at its path.
+func TestReinstall_TheUndoNeverPutsAnEditOverAFileLmmDidNotDeploy(t *testing.T) {
+	f := newReinstallFixture(t)
+	f.game.LinkMethod, f.game.LinkMethodExplicit = domain.LinkCopy, true
+	require.NoError(t, f.svc.SaveGame(context.Background(), f.game))
+	f.servePlain(t, "mod2", "1.0", "v1")
+	_, err := f.install(t, "mod2", nil)
+	require.NoError(t, err)
+	f.write(t, "MyMod/mod2.esp", "my edit")
+	plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true})
+	require.NoError(t, err)
+	require.Len(t, plan.SetAside.Files, 1)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	f.svc.SetAfterDeployLinkForTest(func(file string) {
+		if file == "MyMod/mod2.esp" {
+			cancel()
+		}
+	})
+	t.Cleanup(func() { f.svc.SetAfterDeployLinkForTest(nil) })
+	f.svc.SetFreshInstallHookForTest(func(stage string) error {
+		if stage == "undo" {
+			// Something else is at the path by the time the undo runs.
+			esp := filepath.Join(f.gameDir, "MyMod", "mod2.esp")
+			_ = os.Remove(esp)
+			writeStock(t, esp, "another program wrote this")
+		}
+		return nil
+	})
+	res, err := f.svc.ApplyReinstall(ctx, f.game, plan, core.ReinstallOptions{}, nil)
+	var kept *core.SetAsideKeptError
+	require.ErrorAs(t, err, &kept, "the edit stays set aside")
+	require.NotNil(t, res.SetAside)
+	assert.Equal(t, "another program wrote this", f.deployed(t, "MyMod/mod2.esp"))
+	stored, err := os.ReadFile(filepath.Join(res.SetAside.Dir, "mod_path", "MyMod", "mod2.esp"))
+	require.NoError(t, err)
+	assert.Equal(t, "my edit", string(stored))
+}

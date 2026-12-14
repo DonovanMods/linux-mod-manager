@@ -33,6 +33,7 @@ import (
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/source"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/db"
 )
 
 // VerbReinstall is the reinstall flow's active-profile refusal wording.
@@ -390,6 +391,43 @@ func (s *Service) editedFiles(ctx context.Context, game *domain.Game, profileNam
 	return out, nil
 }
 
+// modsOwnCopyAt reports whether the deployed path p of game holds lmm's
+// own deployed file for sourceID/modID (#689 re-review 2): every current
+// record of p names that mod, and the deployed-content judgement verify
+// makes finds the file lmm's. Anything else - another mod's file, one
+// lmm has no record of, one that cannot be judged - is not.
+func (s *Service) modsOwnCopyAt(ctx context.Context, game *domain.Game, profileName, sourceID, modID string, p domain.DeployPath) bool {
+	if s.db == nil {
+		return false
+	}
+	states, err := currentStates(ctx, s.db, game, p)
+	if err != nil || len(states) == 0 {
+		return false
+	}
+	for _, st := range states {
+		if st.SourceID != sourceID || st.ModID != modID {
+			return false
+		}
+	}
+	others, err := s.getInstaller(game).otherGamesFor(ctx, game)
+	if err != nil {
+		return false
+	}
+	dst := deployTarget(game, p)
+	if _, held := heldElsewhere(others, p, dst); held {
+		return false
+	}
+	var cached *cachedMod
+	if row, err := s.GetInstalledMod(ctx, sourceID, modID, game.ID, profileName); err == nil {
+		cached = &cachedMod{cache: s.GetGameCache(game), game: game, mod: &row.Mod, method: row.LinkMethod}
+	}
+	jd := deployedJudge{
+		db: s.db, game: game, profile: profileName, cacheRoots: s.cacheRoots(game), others: others,
+		cached: func(st db.DeployedFileState, rel domain.DeployPath) string { return cached.fileFor(st, rel) },
+	}
+	return jd.judge(ctx, p, dst).verdict == deployedOurs
+}
+
 // isFomodInstall reports whether row was installed through a FOMOD
 // installer, as PlanFomodReconfigure judges it.
 func (s *Service) isFomodInstall(game *domain.Game, row *domain.InstalledMod, ref *domain.ModReference) bool {
@@ -494,6 +532,11 @@ func (s *Service) ApplyReinstall(ctx context.Context, game *domain.Game, plan *R
 				}
 				if err != nil {
 					return errors.Join(fmt.Errorf("setting files aside: %w", err), moved.undo())
+				}
+				if moved != nil {
+					moved.ownCopyAt = func(f SetAsideFile) bool {
+						return s.modsOwnCopyAt(context.WithoutCancel(ctx), game, plan.Profile, row.SourceID, row.ID, f.DeployPath())
+					}
 				}
 				sa = moved
 				return nil

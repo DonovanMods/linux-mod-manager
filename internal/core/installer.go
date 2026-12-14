@@ -1249,6 +1249,9 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 		}
 		replacedOrAdded = append(replacedOrAdded, file)
 		fingerprints[file] = i.placedFingerprint(file, dstPath)
+		if i.afterLink != nil {
+			i.afterLink(file.String())
+		}
 	}
 
 	if i.db != nil {
