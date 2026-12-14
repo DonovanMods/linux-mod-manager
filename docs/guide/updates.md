@@ -325,7 +325,12 @@ A fresh install:
   never deletes them;
 - puts the mod's own copy back over any of its files you changed, and
   sets your changed copy aside too (an ordinary reinstall, deploy or
-  update keeps your changes);
+  update keeps your changes). With the hard link method, editing a
+  deployed file in place also changes lmm's cached copy, so when the
+  cache no longer matches what lmm deployed (or lmm cannot check it),
+  the fresh install downloads the mod again and the plan says so. A mod
+  imported from an archive on disk can't be downloaded again: lmm refuses
+  its fresh install and asks you to import the archive again;
 - asks the mod's FOMOD installer its questions again, as on a first
   install. A mod that a collection installed replays the answers the
   collection installed it with instead (a fresh update keeps the answers
@@ -348,9 +353,11 @@ the game's folders are found only where lmm knows the mod's naming
 convention.
 
 - **The mod's own folders.** A folder lmm created when it first deployed
-  this mod, and that no other mod deploys into, in any profile: anything
-  that appeared there since is the mod's, and a new folder made inside it
-  goes whole.
+  this mod, and that no other mod has ever deployed into, in any profile:
+  anything that appeared there since is the mod's, and a new folder made
+  inside it goes whole. Once another mod deploys into the folder, it stays
+  shared even after that mod is gone, because that mod may have left its
+  own files there.
 - **The game's folders.** A folder that was there before lmm deployed
   into it, or that other mods share: only a file whose name the game's
   adapter recognises is the mod's - a script extender plugin's `.ini`,
@@ -390,7 +397,9 @@ you want yours back. The mod doesn't have to be installed any more: its
 search result offers **Restore set-aside files…** too.
 
 If a fresh install fails before the new version is in place, lmm puts
-every set-aside file back itself. If it fails after, the files stay set
+every set-aside file back itself, including a file you changed: your copy
+goes back over the mod's own copy, but only where that is still the
+file lmm deployed. If it fails after, the files stay set
 aside and the error names the folder and the restore command.
 
 `lmm mod restore` is a different command: it puts back a mod's own

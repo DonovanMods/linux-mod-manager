@@ -101,7 +101,13 @@ directory lmm **created for M**:
   created by M's deploy (the baseline's creator is M);
 - no other mod deploys anywhere under that directory - in any profile of
   the game, and in any other game whose deploy roots resolve to the same
-  physical paths (#445);
+  physical paths (#445) - or ever has: the deploy that first puts another
+  mod's file under a created directory marks its baseline `shared`, in
+  every game whose baseline names that directory (by path, or by device
+  and inode for a game reaching it through a link), and the mark is never
+  cleared. That mod may have left runtime files there that outlive its
+  records (#689 re-review 1). Each directory is judged by its own mark: a
+  subdirectory that only M ever deployed under stays M's;
 - E's name is not in D's baseline, and D is not a deploy root or a
   directory the adapter marks structural.
 
@@ -203,6 +209,18 @@ installed, and the game's paths need not be the same.
   update keeps them as the user's (#466). Restoring such a set-aside
   refuses while the fresh copy is in the way, as for any occupied path:
   the user decides which copy to keep.
+- A fresh install that does not update checks the cache entry against
+  the checksums lmm recorded when it deployed the mod's files
+  (`cacheChangedSinceDeploy`). A hard-linked file edited in place changes
+  its cache entry too, so a fresh install from that cache would link the
+  edit again. When a cached member differs, or a hard-link deployment
+  recorded no checksum, the plan's `reacquires` is set and it says so: the
+  install of the installed version goes through the same-version
+  reinstall's cache transaction, which always downloads (or re-ingests a
+  directory source), and such a hard link counts as `edited`
+  (`isEditedForReacquire`). A mod imported from a local archive cannot be
+  acquired again, so its fresh install is refused, naming the reason
+  (#689 re-review 3).
 - For a collection's FOMOD mod, a fresh install replays the collection's
   own answers, read back from the recipe of the profile's collection
   origin (`collectionRecipeFor`: cached since the import, else fetched
@@ -220,7 +238,11 @@ installed, and the game's paths need not be the same.
   engine, which answers FOMOD as on a first install (`answerFirst`), sets
   aside just before the old files are replaced (`setAsideNow`), and
   commits once the new row is saved. A failure or cancellation before
-  that puts every set-aside file back, still inside the op. A failure
+  that puts every set-aside file back, still inside the op. An `edited`
+  file whose path the failed Replace (or its rollback) left holding lmm's
+  own copy goes back over that copy in one rename: only when every record
+  of the path names the mod and verify's judgement finds the file lmm's,
+  never over anything else (#689 re-review 2). A failure
   after it, or a file that could not be put back, is
   `*SetAsideKeptError`: its sentence names the set-aside folder and the
   restore command, its `Details()` is the set-aside (the `--json`
