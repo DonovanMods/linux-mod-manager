@@ -914,3 +914,53 @@ func TestReinstall_FreshOfALocalModGoesOnFromTheCacheSayingSo(t *testing.T) {
 		})
 	}
 }
+
+// #689 review: a file the profile overrides (#630) records the override's
+// fingerprint, never the cache's, so it is no proof the cache changed -
+// the override goes back on after the install anyway.
+func TestReinstall_FreshDoesNotTakeAnOverrideForAnEdit(t *testing.T) {
+	for _, method := range []domain.LinkMethod{domain.LinkCopy, domain.LinkHardlink, domain.LinkSymlink} {
+		t.Run(method.String(), func(t *testing.T) {
+			f := overriddenFixture(t, method)
+			f.deploy(t, "default", core.DeployOptions{})
+			require.Equal(t, "tweaked\n", readLive(t, f.iniPath()))
+
+			plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "local", "k", core.ReinstallPlanOptions{Fresh: true})
+			require.NoError(t, err)
+			assert.True(t, plan.FromCache)
+			assert.NotContains(t, plan.CacheUnverified, "k.ini", "the override is not an edit")
+			if method != domain.LinkSymlink {
+				assert.Empty(t, plan.CacheUnverified, "every other file verifies")
+			}
+			_, err = f.svc.ApplyReinstall(context.Background(), f.game, plan, core.ReinstallOptions{}, nil)
+			require.NoError(t, err)
+			assert.Equal(t, "tweaked\n", readLive(t, f.iniPath()), "the override is back")
+		})
+	}
+}
+
+// #689 review: a path another game sharing the directory holds records
+// that game's fingerprint (#445), which says nothing about this mod's
+// cache.
+func TestReinstall_FreshDoesNotTakeAnotherGamesFileForAnEdit(t *testing.T) {
+	ctx := context.Background()
+	svc := newFlowsTestService(t)
+	dir := t.TempDir()
+	g1 := &domain.Game{ID: "g1", Name: "One", ModPath: dir, LinkMethod: domain.LinkCopy, LinkMethodExplicit: true}
+	g2 := &domain.Game{ID: "g2", Name: "Two", ModPath: dir, LinkMethod: domain.LinkCopy, LinkMethodExplicit: true}
+	require.NoError(t, svc.SaveGame(ctx, g1))
+	require.NoError(t, svc.SaveGame(ctx, g2))
+	seedNamedInstalledMod(t, svc, g2, "src", "c", "C", "1.0", true, map[string][]byte{"MyMod/x.esp": []byte("C")})
+	seedProfileWithMod(t, svc, "g2", "default", "src", "c", "1.0")
+	_, err := svc.DeployProfile(ctx, g2, "default", core.DeployOptions{}, nil)
+	require.NoError(t, err)
+	seedNamedInstalledMod(t, svc, g1, domain.SourceLocal, "a", "A", "1.0", true, map[string][]byte{"MyMod/x.esp": []byte("A"), "MyMod/a.esp": []byte("A")})
+	seedProfileWithMod(t, svc, "g1", "default", domain.SourceLocal, "a", "1.0")
+	_, err = svc.DeployProfile(ctx, g1, "default", core.DeployOptions{}, nil)
+	require.NoError(t, err)
+
+	plan, err := svc.PlanReinstall(ctx, g1, "default", domain.SourceLocal, "a", core.ReinstallPlanOptions{Fresh: true})
+	require.NoError(t, err)
+	assert.True(t, plan.FromCache)
+	assert.Empty(t, plan.CacheUnverified, "x.esp is g2's file; a.esp verifies")
+}

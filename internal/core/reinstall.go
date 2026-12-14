@@ -579,7 +579,10 @@ func (s *Service) modsOwnCopyAt(ctx context.Context, game *domain.Game, profileN
 // only when every deployed file has one and its cached copy matches it.
 // changed is every file whose cached copy differs. A symlink deployment
 // records no checksum, so its cache is never proven: an edit through the
-// link changes the cache itself.
+// link changes the cache itself. A path the profile overrides (#630)
+// records the override's fingerprint, and one another game holds (#445)
+// that game's: neither says anything about the cache, so both are passed
+// over - the override goes back on after the install.
 func (s *Service) verifyCachedCopy(ctx context.Context, game *domain.Game, profileName string, row *domain.InstalledMod) (changed []domain.DeployPath, proven bool, err error) {
 	if s.db == nil {
 		return nil, true, nil
@@ -588,9 +591,20 @@ func (s *Service) verifyCachedCopy(ctx context.Context, game *domain.Game, profi
 	if err != nil {
 		return nil, false, fmt.Errorf("reading %s's deployed files: %w", row.Name, err)
 	}
+	others, err := s.getInstaller(game).otherGamesFor(ctx, game)
+	if err != nil {
+		return nil, false, err
+	}
+	overridden := s.overriddenModFiles(game, profileName)
 	c, key := s.GetGameCache(game), modCacheKey(game.ID, row.Mod)
 	proven = true
 	for _, p := range paths {
+		if _, ok := overridden.content(p); ok {
+			continue
+		}
+		if _, held := heldElsewhere(others, p, deployTarget(game, p)); held {
+			continue
+		}
 		states, err := currentStates(ctx, s.db, game, p)
 		if err != nil {
 			return nil, false, fmt.Errorf("reading the record of %s: %w", p, err)
