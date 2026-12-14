@@ -221,6 +221,24 @@ func (b *baseliner) markShared(ctx context.Context, game *domain.Game, mod *doma
 	}
 }
 
+// recordedWithout marks shared, for mod, each existing directory on the
+// way to dstPath when a deploy records the path for mod without placing a
+// file there - another game holds it, or the user's file is kept (#466):
+// mod deploys under those directories all the same (#689 review).
+func (b *baseliner) recordedWithout(ctx context.Context, game *domain.Game, mod *domain.Mod, file domain.DeployPath, dstPath string) {
+	if b == nil || file.Root == domain.RootPrefix || dstPath == "" {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	for _, dir := range baselineChain(deployRootDir(game, file), filepath.Dir(dstPath)) {
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() {
+			return
+		}
+		b.markShared(ctx, game, mod, dir, info)
+	}
+}
+
 // take records dir's current names as its baseline - late when the game's
 // records already name a file in it, or this Installer just removed one of
 // lmm's from it: either means lmm deployed there before it kept baselines.

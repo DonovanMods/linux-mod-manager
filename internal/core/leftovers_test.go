@@ -478,3 +478,28 @@ func TestAttributeLeftovers_AnotherGamesModMarksTheFolderShared(t *testing.T) {
 		})
 	}
 }
+
+// #689 review: a mod recorded in the creator's folder without placing a
+// file there - the path holds the creator's file the user edited (#466),
+// so it is kept - still deploys there: the folder is marked shared.
+func TestAttributeLeftovers_AModKeptOffTheCreatorsFolderStillSharesIt(t *testing.T) {
+	ctx := context.Background()
+	svc, game := leftoverGame(t, domain.LinkCopy, map[string][]byte{"ModA/a.esp": []byte("A"), "ModA/a2.esp": []byte("A")}, nil)
+	writeStock(t, filepath.Join(game.ModPath, "ModA", "a.esp"), "the user's edit")
+	seedNamedInstalledMod(t, svc, game, "src", "b", "B", "1.0", true, map[string][]byte{"ModA/a.esp": []byte("B")})
+	seedProfileWithMod(t, svc, game.ID, "default", "src", "b", "1.0")
+	_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+	require.NoError(t, err)
+	b, err := os.ReadFile(filepath.Join(game.ModPath, "ModA", "a.esp"))
+	require.NoError(t, err)
+	require.Equal(t, "the user's edit", string(b), "kept as the user's")
+	rows, err := svc.GetDeployedFilesForMod(ctx, game.ID, "default", "src", "b")
+	require.NoError(t, err)
+	require.Equal(t, []string{"ModA/a.esp"}, rows, "b is recorded there")
+	writeStock(t, filepath.Join(game.ModPath, "ModA", "b-runtime.ini"), "b's")
+	_, err = svc.UninstallMod(ctx, game, "default", "src", "b", core.UninstallOptions{})
+	require.NoError(t, err)
+
+	got, _ := leftoverPaths(t, svc, game, "a")
+	assert.Empty(t, got, "b deployed under ModA, if only on paper")
+}

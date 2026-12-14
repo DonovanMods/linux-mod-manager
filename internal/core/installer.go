@@ -882,6 +882,7 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 		if held, ok := heldElsewhere(others, file, dstPath); ok {
 			i.noteHeld(held.overwriteNote())
 			i.lastSkipped++
+			i.baselines().recordedWithout(ctx, game, mod, file, dstPath)
 			if i.db != nil {
 				if err := i.recordDeployed(ctx, game, profileName, file, mod, i.heldFingerprint(ctx, others, file, dstPath)); err != nil {
 					return fmt.Errorf("tracking deployed file %s: %w", file, err)
@@ -893,6 +894,7 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 		check := i.keepOnDeploy(ctx, i.judgeFor(game, profileName, others, nil), file, dstPath, mod)
 		if check.keep {
 			i.lastSkipped++
+			i.baselines().recordedWithout(ctx, game, mod, file, dstPath)
 			if check.restore != nil {
 				if err := i.recordDeployed(ctx, game, profileName, file, mod, check.restore.Fingerprint); err != nil {
 					return fmt.Errorf("tracking deployed file %s: %w", file, err)
@@ -1214,11 +1216,13 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 		if held, ok := heldElsewhere(others, file, dstPath); ok {
 			i.noteHeld(held.overwriteNote())
 			fingerprints[file] = i.heldFingerprint(ctx, others, file, dstPath)
+			i.baselines().recordedWithout(ctx, game, newMod, file, dstPath)
 			continue
 		}
 		// #466: nor the user's.
 		check := i.keepOnDeploy(ctx, newJudge, file, dstPath, newMod)
 		if check.keep {
+			i.baselines().recordedWithout(ctx, game, newMod, file, dstPath)
 			if check.restore != nil {
 				kept[file] = check.restore
 			} else {
