@@ -331,12 +331,17 @@ A fresh install:
   mod again, as a first install does. That is always the case with the
   symlink method (the default), where an edit through the link changes
   lmm's copy and no checksum is kept. Any file you changed that way is
-  set aside too. The plan says which it is ("Files from: a new download"
-  or "Files from: lmm's cache"). If the mod can't be downloaded again (it
-  was imported from an archive on disk, your account can't download
-  through the source's API, or the source is gone or not answering), the
-  fresh install goes on from the cache and says plainly that files you
-  edited may come back as edited, naming them when lmm knows which;
+  set aside too, as a copy. lmm finds such an edit only when it compares
+  the download, so the plan cannot count it yet and says it is kept
+  instead. The plan says where the files come from ("Files from: a new
+  download" or "Files from: lmm's cache"). If the mod can't be downloaded
+  again (it was imported from an archive on disk, your account can't
+  download through the source's API, its source only serves it by hand,
+  or the source is gone or not answering), the fresh install goes on from
+  the cache and says plainly that files you edited may come back as
+  edited, naming them when lmm knows which. When a download it planned is
+  refused at the time, the activity tray reads "Installing from lmm's
+  cache" with that sentence, never a failed download;
 - asks the mod's FOMOD installer its questions again, as on a first
   install. A mod that a collection installed replays the answers the
   collection installed it with instead (a fresh update keeps the answers

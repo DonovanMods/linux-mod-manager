@@ -112,9 +112,13 @@ directory lmm **created for M**:
   structural directory: one the adapter names as where mods install
   (`adapter.StructuralDirs` - Cyberpunk 2077's `archive/pc/mod`,
   `r6/scripts`, `r6/tweaks`, `red4ext/plugins` and the CET mods folder; a
-  script extender's plugin folder; `BepInEx/plugins`; Witcher 3's `Mods/`
-  and `dlc/`; Baldur's Gate 3's loose Data/ folders), or a file load
-  order's directory. Such a folder is shared by nature, whoever created
+  script extender's plugin folder; `BepInEx/plugins`; Witcher 3's `mods/`,
+  `dlc/` and `bin/config/r4game/user_config_matrix/pc`; Baldur's Gate
+  3's loose Data/ folders), or a file load order's directory. An adapter
+  names each folder relative to the root it lives under: core asks for
+  a directory under the mod_path and for one under the install_path
+  (#629's game-root deploys), each relative to that root, so Witcher 3's
+  game-root `dlc/` is found with the catalog's mod_path of `mods/`. Such a folder is shared by nature, whoever created
   it, so the first mod lmm deployed there never owns it (#689 review).
   Icarus and D2R need no entry: their mod_path is the install folder,
   and a deploy root is never read;
@@ -240,14 +244,24 @@ installed, and the game's paths need not be the same.
   Replace, every deployed path that is a link to the old cached copy
   (symlink or hard link) and whose content differs from the download is
   set aside as `edited`, as a copy of the old cached file
-  (`editedThroughLinks`; an undo only drops the copy). A hard link whose
+  (`editedThroughLinks`; an undo only drops the copy). Such an edit is
+  found only against the download, after the plan's set-aside count, so
+  a plan that downloads says instead that files edited through lmm's
+  links are kept as copies in the set-aside (#689 final review). A hard link whose
   edit reached the cache also counts as `edited` at plan time
   (`isEditedForReacquire`).
 - When the files cannot be acquired again, the fresh install does not
   refuse. That covers a mod imported from an archive on disk, a source no
-  longer registered, an account the source reports it serves no downloads
-  to (#601), a plan that cannot reach the source, and a download refused
-  or failed at Apply (`downloadFailedError`). It goes on from the cache,
+  longer registered, a mod lmm recorded as manual-download-only (#543,
+  known at plan time), an account the source reports it serves no
+  downloads to (#601), a plan that cannot reach the source, and a
+  download refused or failed at Apply (`downloadFailedError`). A download
+  that fails at Apply has its `install_download_done` and
+  `install_download_failed` events held back while the fallback is still
+  possible (`downloadFailureHold`): a job that falls back emits
+  `install_cache_fallback` with the sentence below in their place, so
+  neither frontend shows a failure for a job that succeeded; one that
+  cannot fall back sends them as they were. It goes on from the cache,
   and the plan or the result carries `cache_unverified`: "lmm couldn't
   confirm its copy of <mod>'s files is unmodified, so files you edited may
   come back as edited", naming the files instead when lmm knows which

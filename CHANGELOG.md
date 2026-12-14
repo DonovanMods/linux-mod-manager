@@ -18,10 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   files come from a copy lmm can prove is the mod's own: its cache when
   every file matches the checksum recorded at deploy, otherwise a new
   download, as on a first install, which is always the case for the
-  default symlink method. The plan shows which. When the mod can't be
-  downloaded again (an archive imported from disk, a free account, a
-  source that is gone), it goes on from the cache and says that edits may
-  come back. Its
+  default symlink method. The plan shows which, and that files edited
+  through lmm's links are kept as copies. When the mod can't be
+  downloaded again (an archive imported from disk, a free account, a mod
+  its source only serves by hand, a source that is gone), it goes on from
+  the cache and says that edits may come back; a download refused at the
+  time reads as that fallback in the activity tray, not as a failure. Its
   FOMOD installer asks again as on a first install (a collection's mod
   replays the answers the collection installed it with), and the version
   is installed again. `lmm update <mod-id> --fresh` takes an update the

@@ -169,7 +169,7 @@ adapter.
 | `FileLoadOrderer` | `FileLoadOrders(g) []FileLoadOrderSpec` | `cyberpunk2077`, `baldurs-gate-3` | the load-order sync beside the plugin list (`syncMergedPak`), purge's restore, `lmm load-order` and the reorder modal's load-order tab, and the collection gate's `file_load_order:<id>` (#620); a `FileListModSettings` order (#646) is written by `internal/core/modsettings_sync.go`, and a `CollectionLoadOrder` one is what a Vortex collection's top-level `loadOrder` fills |
 | `LayoutNeutral` | `LayoutNeutral()` (a marker) | `generic-files`, `cyberpunk2077`, `witcher3` | treats a switch between two layout-neutral adapters as moving nothing: no reinstall warning on `lmm game edit --adapter`, the game page or verify's `adapter_suggested` note (#635) |
 | `PrefixConsumer` | `UsesPrefix(g) bool` | `bethesda`, `baldurs-gate-3` | reports a prefix it cannot resolve as a `prefix_unresolved` finding (`lmm verify`, `lmm game show`) |
-| `StructuralDirs` | `StructuralDir(g, rel) bool` | `bethesda`, `bepinex`, `cyberpunk2077`, `witcher3`, `baldurs-gate-3` | where the game's mods install (#689): a folder there is never one mod's own for attribution, whoever created it; core adds every file load order's directories |
+| `StructuralDirs` | `StructuralDir(g, root, rel) bool` | `bethesda`, `bepinex`, `cyberpunk2077`, `witcher3`, `baldurs-gate-3` | where the game's mods install (#689): a folder there is never one mod's own for attribution, whoever created it; core adds every file load order's directories |
 | `LeftoverAttributor` | `StructuralDirs` + `AttributeLeftovers(g, req) []LeftoverClaim` | `bethesda`, `bepinex` | attribution of a mod's leftover files (`internal/core/leftovers.go`, #689): a baseline attributes only inside a folder lmm created for the mod, so a claim by the game's naming convention is the only way a leftover in a shared or stock folder is found; core still judges every claim |
 
 ### FileRouter
@@ -412,7 +412,14 @@ capability, which an adapter with no naming conventions may declare on its
 own) names the folders every mod of a kind deploys into
 (`Data/SKSE/Plugins`, `BepInEx/plugins`, Cyberpunk 2077's
 `archive/pc/mod` and `r6/scripts`); a leftover there is never a mod's by
-its baseline, even when lmm created the folder for the first mod. Core
+its baseline, even when lmm created the folder for the first mod. `rel`
+is relative to `root`: core asks for a directory under the mod_path with
+`RootModPath` and for one under the install_path with `RootInstallPath`
+(game-root deploys, #629), both for a mod_path inside the install_path,
+so an adapter names each folder under the root it knows it by (Witcher
+3's `dlc/` under the game folder, with the catalog's mod_path `mods/`);
+`adapter.GameFolder` says whether a root is the game folder, for a
+table relative to it (Cyberpunk 2077's, BepInEx's). Core
 treats every file load order's directories the same way, and never takes
 mod content for a leftover: a file with the extension of one any mod
 deploys into the same folder (a new `.archive` beside deployed ones) or a
