@@ -52,6 +52,10 @@ export const CONFIRM_DESCRIPTIONS = {
     "Reinstalls the mod with the installer choices above (lmm mod fomod).",
   mod_relink:
     "Points the mod at the source and page above, keeping its files (lmm mod edit).",
+  mod_reinstall:
+    "Installs the mod again, as listed above - fresh, it first sets aside the files listed (lmm mod reinstall).",
+  mod_restore_set_aside:
+    "Moves the set-aside files listed above back where they were (lmm mod restore-set-aside).",
   mod_restore:
     "Puts the mod's own files back, as listed above (lmm mod restore).",
   profile_apply:

@@ -41,6 +41,7 @@ import { ManualBadge, UpdateFromFileButton } from "./updatefromfile.js";
 import { ListedOffList, listedOffRefs } from "./listedoff.js";
 import { InlineJob } from "./jobprogress.js";
 import { copyTargets, openCopyToProfile } from "./plan_mod_copy.js";
+import { openReinstall } from "./plan_mod_reinstall.js";
 import { managedAgainToast } from "./managedelsewheremodal.js";
 
 const FILTER_LABELS = {
@@ -736,6 +737,46 @@ export function Library({
             locked=${row.locked}
             onOpen=${() => setMenuKey(null)}
           />`
+        }
+        ${
+          // issue 689: install the mod's version again - from the cache,
+          // or fresh, setting aside the files it made. Core refuses an
+          // external or disabled row, so the menu does not offer it.
+          !row.external &&
+          row.enabled &&
+          html`<button
+              type="button"
+              class="menu-item row-menu__item"
+              data-action="reinstall"
+              ...${describe("Shows a plan to install this mod's version again from lmm's cache, then does it on Confirm (lmm mod reinstall).")}
+              onClick=${() => {
+                setMenuKey(null);
+                openReinstall({
+                  actions,
+                  mod: row,
+                  origin: origin("reinstall"),
+                });
+              }}
+            >
+              Reinstall…
+            </button>
+            <button
+              type="button"
+              class="menu-item row-menu__item"
+              data-action="fresh-install"
+              ...${describe("Shows a plan to install this mod as if it had never been installed - its old files removed, the files it made set aside, its installer asked again - then does it on Confirm (lmm mod reinstall --fresh).")}
+              onClick=${() => {
+                setMenuKey(null);
+                openReinstall({
+                  actions,
+                  mod: row,
+                  fresh: true,
+                  origin: origin("reinstall"),
+                });
+              }}
+            >
+              Fresh install…
+            </button>`
         }
         ${
           // issue 365 (b): an EXTERNAL row has no link to move - Steam owns

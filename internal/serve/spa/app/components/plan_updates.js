@@ -31,6 +31,7 @@ import { displayVersion, displayUpdateTarget } from "../version.js";
 import { PlanAdvanced, ApplyOption } from "./planoptions.js";
 import { PlanCachePrune } from "./planprune.js";
 import { ReplacedFilesNotes } from "./planwarnings.js";
+import { openReinstall } from "./plan_mod_reinstall.js";
 
 /** rowKey identifies one UpdateBatchPlan row - the same "source:id" key
  * the plan's own request/mods took, and NotFound already reports in. */
@@ -63,6 +64,16 @@ export function UpdatesBatchPlanView({ plan, modal, actions }) {
   const manualCount = updates.filter(
     (u) => !u.locked && !u.installed_mod.external && isManualOnly(u),
   ).length;
+
+  // Issue 689: ONE update the batch will apply can be installed fresh
+  // instead - a plan of its own (kind mod_reinstall), so the option
+  // re-plans rather than patching this one.
+  const only = updates.length === 1 ? updates[0] : null;
+  const canGoFresh =
+    only !== null &&
+    !only.locked &&
+    !only.installed_mod.external &&
+    !isManualOnly(only);
 
   /** drop re-plans with every CURRENTLY planned row except `key`. A no-op
    * when it is the only row left - nothing meaningful for Confirm to apply
@@ -117,53 +128,55 @@ export function UpdatesBatchPlanView({ plan, modal, actions }) {
       ${
         updates.length > 0 &&
         html`
-          <ul class="plan__paths" data-testid="updates-batch-rows">
-            ${updates.map((u) => {
-              const key = rowKey(u);
-              // ONE string per row rather than adjacent interpolations: htm
-              // collapses the whitespace between those, and at this indent
-              // Prettier is free to break the line in the middle of the arrow,
-              // which puts a real newline into the rendered text (the trap
-              // cards.js#conflictLabel documents).
-              //
-              // Locked is tested first because a row can be BOTH, and core
-              // gives the LOCKED wording precedence when it is
-              // (internal/core/update.go#planUpdateBase) - the two surfaces
-              // must agree on which reason they name.
-              const skipped =
-                u.locked ||
-                Boolean(u.installed_mod.external) ||
-                isManualOnly(u);
-              const detail = u.locked
-                ? `will be skipped — ${lockedNote(u)}`
-                : u.installed_mod.external
-                  ? `will be skipped — ${EXTERNAL_UPDATE_NOTE}`
-                  : isManualOnly(u)
-                    ? `will be skipped — ${MANUAL_UPDATE_NOTE}`
-                    : `${displayVersion(u.installed_mod)} → ${displayUpdateTarget(u)}`;
-              return html`
-                <li key=${key} class="plan__mod">
-                  <label class="form-check">
-                    <input
-                      type="checkbox"
-                      checked
-                      disabled=${updates.length === 1}
-                      aria-label=${`Drop ${u.installed_mod.name} from this batch`}
-                      onChange=${() => drop(key)}
-                    />
-                    <span
-                      ><span class="plan__mod-name"
-                        >${u.installed_mod.name}</span
-                      >${" "}
-                      <span class="plan__mod-detail ${skipped ? "" : "mono"}"
-                        >${detail}</span
-                      ></span
-                    >
-                  </label>
-                </li>
-              `;
-            })}
-          </ul>
+          <section class="plan__section">
+            <ul class="plan__paths" data-testid="updates-batch-rows">
+              ${updates.map((u) => {
+                const key = rowKey(u);
+                // ONE string per row rather than adjacent interpolations: htm
+                // collapses the whitespace between those, and at this indent
+                // Prettier is free to break the line in the middle of the arrow,
+                // which puts a real newline into the rendered text (the trap
+                // cards.js#conflictLabel documents).
+                //
+                // Locked is tested first because a row can be BOTH, and core
+                // gives the LOCKED wording precedence when it is
+                // (internal/core/update.go#planUpdateBase) - the two surfaces
+                // must agree on which reason they name.
+                const skipped =
+                  u.locked ||
+                  Boolean(u.installed_mod.external) ||
+                  isManualOnly(u);
+                const detail = u.locked
+                  ? `will be skipped — ${lockedNote(u)}`
+                  : u.installed_mod.external
+                    ? `will be skipped — ${EXTERNAL_UPDATE_NOTE}`
+                    : isManualOnly(u)
+                      ? `will be skipped — ${MANUAL_UPDATE_NOTE}`
+                      : `${displayVersion(u.installed_mod)} → ${displayUpdateTarget(u)}`;
+                return html`
+                  <li key=${key} class="plan__mod">
+                    <label class="form-check">
+                      <input
+                        type="checkbox"
+                        checked
+                        disabled=${updates.length === 1}
+                        aria-label=${`Drop ${u.installed_mod.name} from this batch`}
+                        onChange=${() => drop(key)}
+                      />
+                      <span
+                        ><span class="plan__mod-name"
+                          >${u.installed_mod.name}</span
+                        >${" "}
+                        <span class="plan__mod-detail ${skipped ? "" : "mono"}"
+                          >${detail}</span
+                        ></span
+                      >
+                    </label>
+                  </li>
+                `;
+              })}
+            </ul>
+          </section>
         `
       }
       ${
@@ -185,6 +198,40 @@ export function UpdatesBatchPlanView({ plan, modal, actions }) {
         summary=${plan.cache_prune}
         testID="updates-cache-prune"
       />
+      ${
+        canGoFresh &&
+        html`<div class="form-section" data-testid="fresh-option">
+          <label class="form-check">
+            <input
+              type="checkbox"
+              name="fresh"
+              data-testid="updates-fresh"
+              disabled=${modal?.status !== "ready"}
+              onChange=${() =>
+                openReinstall({
+                  actions,
+                  mod: {
+                    source_id: only.installed_mod.source_id,
+                    id: only.installed_mod.id,
+                    name: only.installed_mod.name,
+                  },
+                  fresh: true,
+                  update: true,
+                  origin: modal.origin,
+                  openerSelector: modal.openerSelector,
+                })}
+            />
+            <span class="plan__option-label">
+              Fresh install
+              <span class="form-hint plan__option-hint"
+                >lmm update --fresh. Remove the old version's files and set
+                aside the files the mod made, as if it had never been
+                installed.</span
+              >
+            </span>
+          </label>
+        </div>`
+      }
 
       <${PlanAdvanced}>
         <${ApplyOption}

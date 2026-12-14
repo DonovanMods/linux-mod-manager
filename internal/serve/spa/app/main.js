@@ -2069,7 +2069,12 @@ const fromFileKinds = new Set(["update_from_archive", "import_archive"]);
 // file's own conflictKinds. install and import_archive (issue 333) both
 // take the identical "accept_conflicts" apply-time field, so one retry path
 // serves both.
-const overwriteRetryKinds = new Set(["install", "import_archive"]);
+const overwriteRetryKinds = new Set([
+  "install",
+  "import_archive",
+  // Issue 689: a reinstall deploys as an install does.
+  "mod_reinstall",
+]);
 
 // installRequests remembers the exact (kind, plan-time, apply-time) request
 // behind each ORIGIN that has successfully STARTED a job whose kind is in
@@ -2181,6 +2186,7 @@ const fomodKinds = new Set([
   "profile_import",
   "update_from_archive",
   "mod_fomod",
+  "mod_reinstall",
   "updates",
   "profile_fill",
 ]);

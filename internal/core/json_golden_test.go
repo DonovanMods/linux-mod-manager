@@ -1872,6 +1872,11 @@ func TestJSONGoldens(t *testing.T) {
 			core.InstalledDetail{Version: "1.2.3", Profile: "default", UpdatePolicy: domain.UpdateNotify, FomodNotRun: true},
 		},
 		{
+			// #689: files a fresh install set aside are still in the store.
+			"installed_detail_has_set_aside",
+			core.InstalledDetail{Version: "1.2.3", Profile: "default", UpdatePolicy: domain.UpdateNotify, HasSetAside: true},
+		},
+		{
 			// #592: the category on the installed block of `lmm mod show`.
 			"installed_detail_category",
 			core.InstalledDetail{

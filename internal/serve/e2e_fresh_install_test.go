@@ -1,0 +1,95 @@
+package serve_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/chromedp/chromedp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestE2E_FreshInstall_SetsAsideAndTheModPageRestores is #689 in the
+// browser: the mod panel's "Fresh install…" opens a plan listing the file
+// the mod made, Confirm moves it to the set-aside store, and the full mod
+// page's "Restore set-aside files…" puts it back.
+func TestE2E_FreshInstall_SetsAsideAndTheModPageRestores(t *testing.T) {
+	f, made := newE2EFreshInstallFixture(t)
+	svc, game := f.Svc, f.Game
+
+	const fresh = `.slide-over__actions [data-action="fresh-install"]`
+	const modal = `.modal[data-kind="mod_reinstall"]`
+	var listed int
+	var listText, confirmLabel string
+	f.runInBrowser(t,
+		chromedp.Navigate(f.SlideOverPath("fake", "ui")),
+		chromedp.WaitVisible(fresh, chromedp.ByQuery),
+		clickWhenSettled(fresh),
+		planOpen("mod_reinstall"),
+		chromedp.Evaluate(`document.querySelectorAll('`+modal+` [data-testid="reinstall-set-aside"] li').length`, &listed),
+		textContent(modal+` [data-testid="reinstall-set-aside"]`, &listText),
+		textContent(modal+` [data-action="confirm"]`, &confirmLabel),
+	)
+	assert.Equal(t, 1, listed, "the plan lists the file it sets aside")
+	assert.Contains(t, listText, "FancyUI/settings.ini")
+	assert.Contains(t, confirmLabel, "Install fresh")
+	assert.FileExists(t, made, "nothing moves before Confirm")
+
+	f.runInBrowser(t, clickWhenSettled(modal+` [data-action="confirm"]`))
+	waitFor(t, func() bool { _, err := os.Stat(made); return os.IsNotExist(err) }, "the file to be set aside")
+	assert.True(t, svc.HasSetAside(game.ID, "fake", "ui"))
+
+	const restore = `[data-action="restore-set-aside"]`
+	const restoreModal = `.modal[data-kind="mod_restore_set_aside"]`
+	var restoreListed int
+	f.runInBrowser(t,
+		chromedp.Navigate(f.ModPagePath("fake", "ui")),
+		chromedp.WaitVisible(restore, chromedp.ByQuery),
+		clickWhenSettled(restore),
+		planOpen("mod_restore_set_aside"),
+		chromedp.Evaluate(`document.querySelectorAll('`+restoreModal+` [data-testid="restore-set-aside-paths"] li').length`, &restoreListed),
+		clickWhenSettled(restoreModal+` [data-action="confirm"]`),
+	)
+	assert.Equal(t, 1, restoreListed)
+	waitFor(t, func() bool { b, err := os.ReadFile(made); return err == nil && string(b) == "the mod's own" }, "the file to be put back")
+	assert.Empty(t, f.BrowserErrors())
+}
+
+// newE2EFreshInstallFixture is a profile whose one mod, "Fancy UI",
+// deploys FancyUI/ui.esp and has since made FancyUI/settings.ini - the
+// path it returns.
+func newE2EFreshInstallFixture(t *testing.T) (e2eFixture, string) {
+	t.Helper()
+	ctx := context.Background()
+	src := newFakeSource("fake")
+	svc, game := newFixtureServiceWithSource(t, src)
+	mod := domain.Mod{ID: "ui", SourceID: "fake", Name: "Fancy UI", Version: "1.0", GameID: game.ID}
+	src.addMod(fakeSourceMod{Mod: mod})
+	seedInstalledMod(t, svc, game, mod, true, map[string][]byte{"FancyUI/ui.esp": []byte("esp")})
+	require.NoError(t, svc.NewProfileManager().AddMod(ctx, game.ID, "default", domain.ModReference{SourceID: "fake", ModID: "ui", Version: "1.0"}))
+	_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+	require.NoError(t, err)
+	made := filepath.Join(game.ModPath, "FancyUI", "settings.ini")
+	require.NoError(t, os.WriteFile(made, []byte("the mod's own"), 0o644))
+
+	baseURL := startE2EServer(t, svc)
+	bctx, browserErrors := newE2EBrowser(t)
+	return e2eFixture{Ctx: bctx, BaseURL: baseURL, Svc: svc, Game: game, Profile: "default", BrowserErrors: browserErrors}, made
+}
+
+// waitFor polls cond for up to ten seconds.
+func waitFor(t *testing.T, cond func() bool, what string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}

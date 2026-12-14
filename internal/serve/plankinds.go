@@ -6,13 +6,13 @@
 //
 // One entry describes one mutation flow end to end - how its request body
 // decodes, how its Plan is computed, what is stored server-side between
-// Plan and Apply, and how its Apply runs. Twenty-four kinds are registered
-// today: the twenty-two plan kinds - deploy, install, uninstall, updates,
+// Plan and Apply, and how its Apply runs. Twenty-six kinds are registered
+// today: the twenty-four plan kinds - deploy, install, uninstall, updates,
 // rollback, switch, profile_apply, profile_import, profile_fill,
-// profile_sync, purge, mod_relink, mod_copy, mod_fomod, mod_restore, verify_fix,
-// import_archive, update_from_archive, adopt, workshop_adopt,
-// snapshot_restore and cache_prune - here, plus the two
-// plan-free toggles in kind_toggle.go.
+// profile_sync, purge, mod_relink, mod_copy, mod_fomod, mod_restore,
+// mod_reinstall, mod_restore_set_aside, verify_fix, import_archive,
+// update_from_archive, adopt, workshop_adopt, snapshot_restore and
+// cache_prune - here, plus the two plan-free toggles in kind_toggle.go.
 //
 // The table used to carry a browser-form half as well (planKind.Form, the
 // confirm-page decoders and display types). That went with the

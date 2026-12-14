@@ -116,6 +116,10 @@ type InstalledDetail struct {
 	// working as it always did; reconfiguring it runs its installer.
 	// omitzero.
 	FomodNotRun bool `json:"fomod_not_run,omitzero"`
+	// HasSetAside reports that a fresh install set aside files of this mod
+	// that are still in lmm's set-aside store (#689), so the web UI offers
+	// "Restore set-aside files…" (`lmm mod restore-set-aside`). omitzero.
+	HasSetAside bool `json:"has_set_aside,omitzero"`
 }
 
 // ModDetail fetches modID from sourceID and joins whatever local install
@@ -232,6 +236,7 @@ func (s *Service) ModDetail(ctx context.Context, game *domain.Game, profile, sou
 		info.Fomod = &domain.FomodChoices{Steps: []domain.FomodStepChoice{}}
 	}
 	info.EffectiveCategory, info.CategorySource = effectiveCategory(userCategory, installed.CategoryName)
+	info.HasSetAside = s.HasSetAside(game.ID, sourceID, modID)
 	detail.Installed = info
 	return detail, nil
 }

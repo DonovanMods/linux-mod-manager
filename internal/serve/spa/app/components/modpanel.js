@@ -31,6 +31,7 @@ import { displayVersion } from "../version.js";
 import { authorTitle, displayAuthor } from "../author.js";
 import { InlineJob } from "./jobprogress.js";
 import { copyTargets, openCopyToProfile } from "./plan_mod_copy.js";
+import { openReinstall } from "./plan_mod_reinstall.js";
 import { managedAgainToast } from "./managedelsewheremodal.js";
 import { ModPageLink } from "./modpagelink.js";
 import {
@@ -557,6 +558,47 @@ export function ModPanel({
                 actions=${actions}
                 locked=${row.locked}
               />
+            <//>`
+          }
+          ${
+            // issue 689: the library row menu's "Reinstall…" and "Fresh
+            // install…", here too - the same plans, the same origin.
+            !row.external &&
+            row.enabled &&
+            html`<${InlineJob}
+              origin=${origin("reinstall")}
+              state=${state}
+              actions=${actions}
+            >
+              <button
+                ...${describe("Shows a plan to install this mod's version again from lmm's cache, then does it on Confirm (lmm mod reinstall).")}
+                type="button"
+                class="button"
+                data-action="reinstall"
+                onClick=${() =>
+                  openReinstall({
+                    actions,
+                    mod: row,
+                    origin: origin("reinstall"),
+                  })}
+              >
+                Reinstall…
+              </button>
+              <button
+                ...${describe("Shows a plan to install this mod as if it had never been installed - its old files removed, the files it made set aside, its installer asked again - then does it on Confirm (lmm mod reinstall --fresh).")}
+                type="button"
+                class="button"
+                data-action="fresh-install"
+                onClick=${() =>
+                  openReinstall({
+                    actions,
+                    mod: row,
+                    fresh: true,
+                    origin: origin("reinstall"),
+                  })}
+              >
+                Fresh install…
+              </button>
             <//>`
           }
           ${
