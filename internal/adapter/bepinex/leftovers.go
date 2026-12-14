@@ -1,7 +1,6 @@
 package bepinex
 
 import (
-	"path"
 	"strings"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter"
@@ -25,52 +24,50 @@ func (*Adapter) StructuralDir(_ *domain.Game, rel string) bool {
 	return adapter.FoldDir(rel, structuralDirs)
 }
 
-// AttributeLeftovers claims a leftover BepInEx/config/<name>.cfg for the
-// mod (#689) when <name> occurs as a byte string in exactly one deployed
-// plugin DLL of the game, across every mod, and that DLL is this mod's.
-//
-// BepInEx names a plugin's configuration after the GUID its
-// [BepInPlugin(GUID, ...)] attribute declares, and an attribute's string
-// argument is stored in the assembly as UTF-8 bytes. Searching the DLLs
-// for the name approximates reading that attribute: a name more than one
-// DLL carries (BepInEx.cfg - every plugin references BepInEx - or a
-// library's name) is nobody's, and so is one no DLL carries.
+// AttributeLeftovers claims a leftover BepInEx/config/<GUID>.cfg for the
+// mod (#689) when GUID is what one of the mod's own plugin DLLs declares
+// in its [BepInPlugin(GUID, name, version)] attribute: BepInEx names a
+// plugin's configuration after it. The attribute is read from the DLL's
+// metadata (req.AttributeStrings), so a dependency's GUID
+// ([BepInDependency]) or any other string the DLL carries never claims a
+// file (#689 review A3) - and the loader's own configuration is never a
+// plugin's, whatever an attribute says.
 func (*Adapter) AttributeLeftovers(_ *domain.Game, req adapter.LeftoverRequest) []adapter.LeftoverClaim {
-	if req.List == nil || req.Contains == nil {
+	if req.List == nil || req.AttributeStrings == nil {
 		return nil
 	}
 	mine := pluginDLLs(req.Mod)
 	if len(mine) == 0 {
 		return nil
 	}
-	all := append(append([]string(nil), mine...), pluginDLLs(req.Others)...)
-	isMine := map[string]bool{}
-	for _, d := range mine {
-		isMine[d] = true
+	entries := map[string]bool{}
+	for _, e := range req.List(configDir) {
+		entries[e] = true
 	}
 	var out []adapter.LeftoverClaim
-	for _, entry := range req.List(configDir) {
-		if !strings.EqualFold(path.Ext(entry), ".cfg") {
-			continue
-		}
-		name := strings.TrimSuffix(entry, path.Ext(entry))
-		if name == "" {
-			continue
-		}
-		var carriers []string
-		for _, dll := range all {
-			if req.Contains(dll, []byte(name)) {
-				carriers = append(carriers, dll)
-				if len(carriers) > 1 {
-					break
-				}
+	claimed := map[string]bool{}
+	for _, dll := range mine {
+		for _, guid := range req.AttributeStrings(dll, "BepInEx", "BepInPlugin") {
+			cfg := guid + ".cfg"
+			if !pluginGUID(guid) || claimed[cfg] || !entries[cfg] {
+				continue
 			}
-		}
-		if len(carriers) == 1 && isMine[carriers[0]] {
-			out = append(out, adapter.LeftoverClaim{Path: configDir + "/" + entry, Rule: "bepinex-plugin-config"})
+			claimed[cfg] = true
+			out = append(out, adapter.LeftoverClaim{Path: configDir + "/" + cfg, Rule: "bepinex-plugin-config"})
 		}
 	}
 	return out
+}
+
+// pluginGUID reports whether guid can name a plugin's own configuration:
+// one path segment, and not the loader's - BepInEx.cfg and any
+// BepInEx.<part>.cfg are BepInEx's own.
+func pluginGUID(guid string) bool {
+	if guid == "" || guid == "." || guid == ".." || strings.ContainsAny(guid, "/\\\x00") {
+		return false
+	}
+	lower := strings.ToLower(guid)
+	return lower != "bepinex" && !strings.HasPrefix(lower, "bepinex.")
 }
 
 // pluginDLLs is the files among files that are BepInEx plugin DLLs: .dll

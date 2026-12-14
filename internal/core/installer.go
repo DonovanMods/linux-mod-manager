@@ -857,7 +857,7 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 	if err != nil {
 		return err
 	}
-	if err := seedCopyOnceFiles(i.cache, i.adapter, game, modCacheKey(game.ID, *mod)); err != nil {
+	if err := seedCopyOnceFiles(i.cache, i.adapter, game, modCacheKey(game.ID, *mod), &seedBaseline{ctx: ctx, b: i.baselines(), mod: mod}); err != nil {
 		return err
 	}
 
@@ -907,7 +907,7 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 			continue
 		}
 
-		if err := i.placeBaselined(ctx, game, file, srcPath, dstPath); err != nil {
+		if err := i.placeBaselined(ctx, game, mod, file, srcPath, dstPath); err != nil {
 			rollbackErr := i.rollbackDeploy(game, deployed)
 			// A rolled-back install must leave no hole either: every file
 			// it removed on the way out gets its original back, including
@@ -1179,7 +1179,7 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 	// obsolete-file loop above skips it - a regular file with no
 	// deployed_files row, which foreignFile answers for), and copyOnce
 	// never overwrites the user's edit with a new version's default.
-	if err := seedCopyOnceFiles(newCache, i.adapter, game, modCacheKey(game.ID, *newMod)); err != nil {
+	if err := seedCopyOnceFiles(newCache, i.adapter, game, modCacheKey(game.ID, *newMod), &seedBaseline{ctx: ctx, b: i.baselines(), mod: newMod}); err != nil {
 		if rollbackErr := i.restoreOldFiles(oldCache, game, oldMod, removedOld, nil, oldSet); rollbackErr != nil {
 			return &domain.DeployError{Op: "seeding adapter files", Primary: err, Rollback: rollbackErr}
 		}
@@ -1238,7 +1238,7 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 			skipped[file] = true
 			continue
 		}
-		if err := i.placeBaselined(ctx, game, file, srcPath, dstPath); err != nil {
+		if err := i.placeBaselined(ctx, game, newMod, file, srcPath, dstPath); err != nil {
 			cleanupErr := i.unplace(game, file, dstPath)
 			rollbackFiles := append(append([]domain.DeployPath(nil), replacedOrAdded...), file)
 			rollbackErr := i.restoreOldFiles(oldCache, game, oldMod, removedOld, rollbackFiles, oldSet)
@@ -1642,7 +1642,7 @@ func (i *Installer) uninstallReporting(ctx context.Context, game *domain.Game, m
 	}
 	// Pruned even on failure: the paths in removed are gone either way, so
 	// the directories they emptied are lmm's to tidy either way.
-	forgetBaselines(ctx, i.db, i.log, game.ID, cleanupRemoved(game, removed))
+	cleanupRemoved(ctx, i.db, i.log, game, removed)
 	return err
 }
 

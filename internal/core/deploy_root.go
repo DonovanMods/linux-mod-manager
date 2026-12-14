@@ -333,31 +333,6 @@ func linkerFor(lnk linker.Linker, game *domain.Game, p domain.DeployPath) linker
 	return lnk
 }
 
-// cleanupRemoved prunes the directories that became empty because lmm
-// removed the deployed paths in removed (linker.CleanupEmptyDirs), each
-// under its own root: game-root paths under the install_path, mod_path
-// ones under the mod_path. A prefix path's directories (#636) are the
-// game's own folders in the user's tree, and are never pruned. It returns
-// the directories it removed (#689: their baselines go with them).
-func cleanupRemoved(game *domain.Game, removed []domain.DeployPath) (dirs []string) {
-	var mod, root []string
-	for _, p := range removed {
-		switch p.Root {
-		case domain.RootInstallPath:
-			root = append(root, filepath.FromSlash(p.Rel))
-		case domain.RootModPath:
-			mod = append(mod, filepath.FromSlash(p.Rel))
-		}
-	}
-	if len(mod) > 0 {
-		dirs = append(dirs, linker.CleanupEmptyDirs(game.ModPath, mod)...)
-	}
-	if len(root) > 0 && game.InstallPath != "" {
-		dirs = append(dirs, linker.CleanupEmptyDirs(game.InstallPath, root)...)
-	}
-	return dirs
-}
-
 // errOutsideInstallPath refuses a game-root file whose destination is not
 // beneath the game's install_path.
 var errOutsideInstallPath = errors.New("it is not beneath the game's install_path")

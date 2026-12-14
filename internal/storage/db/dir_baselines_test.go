@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/db"
 
 	"github.com/stretchr/testify/assert"
@@ -82,9 +83,11 @@ func TestDirBaseline_ForgetGameDropsThem(t *testing.T) {
 	database := newBaselineDB(t)
 	require.NoError(t, database.RecordDirBaseline(ctx, db.DirBaseline{GameID: "gone", Path: "/x", TakenAt: time.Now(), Names: []string{"a"}}))
 
+	// #689 review B7: a baseline is bookkeeping about a directory, not a
+	// record of the game's mods - alone it never lists a game for a prune.
 	ids, err := database.RecordedGameIDs(ctx)
 	require.NoError(t, err)
-	assert.Contains(t, ids, "gone", "a baseline is a record lmm keeps for the game")
+	assert.NotContains(t, ids, "gone", "a game with only baselines is no ghost in `lmm game prune`")
 
 	_, err = database.ForgetGame(ctx, "gone")
 	require.NoError(t, err)
@@ -104,4 +107,39 @@ func TestDirBaseline_ManyNames(t *testing.T) {
 	got, err := database.DirBaseline(ctx, "g", "/Data")
 	require.NoError(t, err)
 	assert.Len(t, got.Names, 10000)
+}
+
+// #689 review A1: a created baseline names the mod whose deploy made the
+// directory, and the mod's last installed row in the game going takes that
+// away - whatever flow deletes it.
+func TestDirBaseline_CreatorIsRecordedAndGoesWithTheModsLastRow(t *testing.T) {
+	ctx := context.Background()
+	database := newBaselineDB(t)
+	save := func(profile string) {
+		require.NoError(t, database.SaveInstalledMod(ctx, &domain.InstalledMod{
+			Mod:         domain.Mod{ID: "a", SourceID: "src", Name: "A", Version: "1", GameID: "g1"},
+			ProfileName: profile, UpdatePolicy: domain.UpdateNotify, Enabled: true,
+		}))
+	}
+	save("p1")
+	save("p2")
+	require.NoError(t, database.RecordDirBaseline(ctx, db.DirBaseline{
+		GameID: "g1", Path: "/d/A", TakenAt: time.Now(), Created: true, CreatorSourceID: "src", CreatorModID: "a",
+	}))
+	require.NoError(t, database.RecordDirBaseline(ctx, db.DirBaseline{
+		GameID: "g2", Path: "/d/A", TakenAt: time.Now(), Created: true, CreatorSourceID: "src", CreatorModID: "a",
+	}))
+	creator := func(game string) string {
+		b, err := database.DirBaseline(ctx, game, "/d/A")
+		require.NoError(t, err)
+		require.NotNil(t, b)
+		return b.CreatorSourceID + "/" + b.CreatorModID
+	}
+	assert.Equal(t, "src/a", creator("g1"))
+
+	require.NoError(t, database.DeleteInstalledMod(ctx, "src", "a", "g1", "p1"))
+	assert.Equal(t, "src/a", creator("g1"), "still installed in p2")
+	require.NoError(t, database.DeleteInstalledMod(ctx, "src", "a", "g1", "p2"))
+	assert.Equal(t, "/", creator("g1"), "the creator is gone: nobody's")
+	assert.Equal(t, "src/a", creator("g2"), "another game's baseline is its own")
 }

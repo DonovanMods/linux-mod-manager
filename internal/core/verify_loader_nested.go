@@ -25,7 +25,6 @@ import (
 	"strings"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
-	"github.com/DonovanMods/linux-mod-manager/v2/internal/linker"
 )
 
 // loaderForeignNestedRefusal is the reason a nested tree lmm cannot prove
@@ -406,7 +405,7 @@ func (r *verifyRun) removeNestedLeftovers(tree nestedLoaderTree) {
 			removed = append(removed, path)
 		}
 	}
-	linker.CleanupEmptyDirs(plugins, removed)
+	removeEmptyDirs(context.Background(), r.svc.db, r.svc.logger(), r.game.ID, plugins, removed)
 
 	if err := errors.Join(errs...); err != nil {
 		last := &r.result.Findings[len(r.result.Findings)-1]

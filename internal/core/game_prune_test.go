@@ -364,3 +364,35 @@ func TestGamePrune_KeptSourceGameIDSaysSo(t *testing.T) {
 		assert.Contains(t, g.KeptReason, "lmm deploys only for a game games.yaml lists")
 	}
 }
+
+// TestGamePrune_ForgetsAnUnknownGamesBaselines (#689 review B7): a
+// deploy-time baseline is lmm's bookkeeping, not a record that keeps a
+// game - so it neither lists a game as unknown on its own nor outlives a
+// prune: a prune of every unknown game drops the baselines of each game id
+// games.yaml does not list, the ones with nothing else recorded included.
+func TestGamePrune_ForgetsAnUnknownGamesBaselines(t *testing.T) {
+	svc, game := newAdoptTestService(t)
+	ctx := context.Background()
+	seedStrayRow(t, svc, "1", "26886", "TradeSkillMaster")
+	require.NoError(t, svc.RecordDirBaselineForTest(ctx, "1", filepath.Join(game.ModPath, "TradeSkillMaster")))
+	require.NoError(t, svc.RecordDirBaselineForTest(ctx, "gone", "/somewhere/Mods"))
+	require.NoError(t, svc.RecordDirBaselineForTest(ctx, game.ID, filepath.Join(game.ModPath, "Mine")))
+
+	unknown, err := svc.UnknownGames(ctx)
+	require.NoError(t, err)
+	require.Len(t, unknown, 1, "baselines alone name no unknown game")
+	assert.Equal(t, "1", unknown[0].GameID)
+
+	plan, err := svc.PlanGamePrune(ctx, nil)
+	require.NoError(t, err)
+	_, err = svc.ApplyGamePrune(ctx, plan)
+	require.NoError(t, err)
+	for _, id := range []string{"1", "gone"} {
+		paths, err := svc.DirBaselinePathsForTest(ctx, id)
+		require.NoError(t, err)
+		assert.Empty(t, paths, "game %s is not configured", id)
+	}
+	paths, err := svc.DirBaselinePathsForTest(ctx, game.ID)
+	require.NoError(t, err)
+	assert.Len(t, paths, 1, "a configured game's baselines stay")
+}

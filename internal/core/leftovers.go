@@ -6,22 +6,32 @@
 // (docs/plans/2026-12-14-fresh-install-design.md, "Future callers").
 //
 // A leftover E - a regular file or a directory that no deployed-file record
-// of the game names, no profile override wrote, and the originals store
-// does not keep - in a directory D is the mod's when:
+// names, no profile override wrote, and the originals store does not keep,
+// in this game or any game whose directories overlap it (#445) - in a
+// directory D is the mod's by baseline only when (#689 review A1):
 //
-//   - D has a deploy-time baseline (dir_baseline.go) that does not hold E's
-//     name;
-//   - the mod is the only one, in any profile of the game, with deployed
-//     files directly in D; a directory E holds no deployed file of any
-//     mod and no override write;
+//   - lmm CREATED D for this mod: D's deploy-time baseline (dir_baseline.go)
+//     is a created one naming this mod as its creator, still installed;
+//   - no other mod, in any profile of any of those games, deploys anywhere
+//     under D;
 //   - D is not a deploy root and not a directory the game's adapter marks
 //     structural.
 //
-// In a shared or structural directory, the adapter's naming conventions may
-// still claim a leftover (adapter.LeftoverAttributor), judged by the same
-// rules against the nearest baseline above it. A directory E goes whole,
-// file by file. A link, a save game and anything outside the game's mod_path
-// and install_path - the prefix included - are never attributed.
+// D is each directory the mod deploys into, and each directory above it
+// up to the first that fails those rules. A directory lmm did not create -
+// a stock one, one that was there before lmm deployed into it (a late
+// baseline included), or one whose creator is gone - attributes nothing by
+// baseline: new since the baseline is no proof the mod made a file, when a
+// game patch, the user or another tool writes there too. There only the
+// adapter's naming conventions may claim a leftover
+// (adapter.LeftoverAttributor), and only one that is new since the nearest
+// baseline above it in every overlapping game.
+//
+// A directory E goes whole, file by file - except a directory below it
+// lmm deployed into for anyone else, which is left. A link, a save game
+// and anything outside the game's mod_path and install_path - the prefix
+// included - are never attributed. Every path is compared resolved, so a
+// game whose mod_path is another's through a link is the same directory.
 //
 // What it cannot attribute it does not list: a directory with no baseline,
 // or a late one, makes the report say once that files made before lmm began
@@ -39,6 +49,7 @@ import (
 	"time"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/clrmeta"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/db"
 )
@@ -121,26 +132,68 @@ func (s *Service) AttributeLeftovers(ctx context.Context, game *domain.Game, pro
 	return a.report, nil
 }
 
-// leftoverScan is one AttributeLeftovers call's state.
+// leftoverScan is one AttributeLeftovers call's state. Paths named
+// "phys" are resolved (physPath): what every set of records is kept in, so
+// overlapping games compare as the same directories.
 type leftoverScan struct {
-	svc              *Service
-	game             *domain.Game
-	sourceID, modID  string
-	report           *LeftoverReport
-	now              func() time.Time
-	since            *time.Time
-	mine             []domain.DeployPath // the mod's records in the profile
-	recorded         map[string]bool     // every record's target, any mod, any profile
-	othersDirs       map[string]bool     // directories another mod has a file directly in
-	othersFiles      []string            // every other mod's target, sorted
-	allFiles         []string            // every record's target, sorted
-	protected        map[string]bool     // originals, override writes and copies
-	protectedSorted  []string
-	added            map[string]bool
-	baselines        map[string]*db.DirBaseline
-	attributor       adapter.LeftoverAttributor
-	adapterID        string
-	modRel, otherRel []string // mod_path-relative records, for the adapter
+	svc             *Service
+	game            *domain.Game
+	sourceID, modID string
+	report          *LeftoverReport
+	now             func() time.Time
+	since           *time.Time
+	mine            []domain.DeployPath // the mod's records in the profile
+	// modDir and installDir are the game's roots as configured, modPhys
+	// and installPhys resolved.
+	modDir, modPhys, installDir, installPhys string
+	recorded                                 map[string]bool // every record's phys target, any mod, any game
+	othersFiles                              []string        // every other mod's (and other game's) phys target, sorted
+	allFiles                                 []string        // every record's phys target, sorted
+	protected                                map[string]bool // originals, override writes and copies, phys
+	protectedSorted                          []string
+	added                                    map[string]bool
+	baselines                                map[string]*db.DirBaseline
+	siblings                                 []leftoverSibling
+	attributor                               adapter.LeftoverAttributor
+	adapterID                                string
+	modRel, otherRel                         []string // mod_path-relative records, for the adapter
+}
+
+// leftoverSibling is another configured game whose directories overlap the
+// game's (#445): its records count, and so do its baselines.
+type leftoverSibling struct {
+	game                 *domain.Game
+	modPhys, installPhys string
+}
+
+// path is g's own (configured) path of the resolved phys, when phys is
+// under one of its roots.
+func (g leftoverSibling) path(phys string) (string, bool) {
+	if rel, ok := relWithin(g.modPhys, phys); ok {
+		return filepath.Join(filepath.Clean(g.game.ModPath), rel), true
+	}
+	if g.installPhys != "" {
+		if rel, ok := relWithin(g.installPhys, phys); ok {
+			return filepath.Join(filepath.Clean(g.game.InstallPath), rel), true
+		}
+	}
+	return "", false
+}
+
+// physPath is p, a path under the game's roots as configured, resolved: the
+// root's links resolved and the rest as it is (a deploy never goes
+// through a link below its root). A path outside both is only cleaned.
+func (a *leftoverScan) physPath(p string) string {
+	p = filepath.Clean(p)
+	if rel, ok := relWithin(a.modDir, p); ok {
+		return filepath.Join(a.modPhys, rel)
+	}
+	if a.installDir != "" {
+		if rel, ok := relWithin(a.installDir, p); ok {
+			return filepath.Join(a.installPhys, rel)
+		}
+	}
+	return p
 }
 
 // load reads the records attribution judges by.
@@ -151,7 +204,21 @@ func (a *leftoverScan) load(ctx context.Context, profileName string) error {
 		return fmt.Errorf("reading the mod's deployed files: %w", err)
 	}
 	a.mine = mine
-	a.recorded, a.othersDirs, a.added, a.baselines = map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]*db.DirBaseline{}
+	a.modDir, a.modPhys = filepath.Clean(game.ModPath), resolvedDir(game.ModPath)
+	if game.InstallPath != "" {
+		a.installDir, a.installPhys = filepath.Clean(game.InstallPath), resolvedDir(game.InstallPath)
+	}
+	a.recorded, a.added, a.baselines, a.protected = map[string]bool{}, map[string]bool{}, map[string]*db.DirBaseline{}, map[string]bool{}
+	note := func(phys string, other bool) {
+		a.recorded[phys] = true
+		a.allFiles = append(a.allFiles, phys)
+		if other {
+			a.othersFiles = append(a.othersFiles, phys)
+			if rel, ok := relWithin(a.modPhys, phys); ok {
+				a.otherRel = append(a.otherRel, filepath.ToSlash(rel))
+			}
+		}
+	}
 	for _, read := range []func(context.Context, string) (map[domain.DeployPath][]db.PathRecord, error){
 		s.db.DeployedPathRecords, s.db.ManagedElsewherePathRecords,
 	} {
@@ -164,37 +231,71 @@ func (a *leftoverScan) load(ctx context.Context, profileName string) error {
 			if t == "" {
 				continue
 			}
-			t = filepath.Clean(t)
-			a.recorded[t] = true
-			a.allFiles = append(a.allFiles, t)
 			other := false
 			for _, r := range recs {
 				if r.SourceID != a.sourceID || r.ModID != a.modID {
 					other = true
 				}
 			}
-			if other {
-				a.othersDirs[filepath.Dir(t)] = true
-				a.othersFiles = append(a.othersFiles, t)
+			note(a.physPath(t), other)
+		}
+	}
+	for _, p := range mine {
+		// Every record under the mod_path, whichever root it names: a game
+		// whose mod_path is its install path (BepInEx's) records the game
+		// root's.
+		if t := deployTarget(game, p); t != "" {
+			if rel, ok := relWithin(a.modDir, filepath.Clean(t)); ok && rel != "." {
+				a.modRel = append(a.modRel, filepath.ToSlash(rel))
 			}
-			if p.Root == domain.RootModPath {
-				if other {
-					a.otherRel = append(a.otherRel, filepath.ToSlash(p.Rel))
+		}
+	}
+	if err := a.addProtected(game); err != nil {
+		return err
+	}
+	// #445: every game whose directories overlap this one's - the same
+	// mod_path, one inside the other, or either through a link. Whatever
+	// it records, holds or keeps is another's, whichever mod it names.
+	others, err := s.otherGamesRecording(ctx, game)
+	if err != nil {
+		return err
+	}
+	byID := map[string]*domain.Game{}
+	for _, g := range s.ListGames() {
+		byID[g.ID] = g
+	}
+	for _, og := range others.games {
+		g := byID[og.id]
+		if g == nil {
+			continue
+		}
+		sib := leftoverSibling{game: g, modPhys: og.root}
+		if g.InstallPath != "" {
+			sib.installPhys = resolvedDir(g.InstallPath)
+		}
+		a.siblings = append(a.siblings, sib)
+		held, err := s.db.ManagedElsewherePathRecords(ctx, g.ID)
+		if err != nil {
+			return fmt.Errorf("reading %s's held files: %w", g.ID, err)
+		}
+		for _, paths := range []map[domain.DeployPath][]db.PathRecord{og.paths, held} {
+			for p := range paths {
+				switch {
+				case p.IsPrefix():
+					continue
+				case p.IsGameRoot() && og.installRoot != "":
+					note(filepath.Join(og.installRoot, p.Rel), true)
+				default:
+					note(filepath.Join(og.root, p.Rel), true)
 				}
 			}
+		}
+		if err := a.addProtected(g); err != nil {
+			return err
 		}
 	}
 	slices.Sort(a.allFiles)
 	slices.Sort(a.othersFiles)
-	for _, p := range mine {
-		if p.Root == domain.RootModPath {
-			a.modRel = append(a.modRel, filepath.ToSlash(p.Rel))
-		}
-	}
-	a.protected, err = s.originalsStoreFor(game.ID).protectedTargets(game)
-	if err != nil {
-		return err
-	}
 	for p := range a.protected {
 		a.protectedSorted = append(a.protectedSorted, p)
 	}
@@ -203,6 +304,18 @@ func (a *leftoverScan) load(ctx context.Context, profileName string) error {
 		if la, ok := ad.(adapter.LeftoverAttributor); ok {
 			a.attributor, a.adapterID = la, ad.ID()
 		}
+	}
+	return nil
+}
+
+// addProtected adds what g's originals store speaks for to a.protected.
+func (a *leftoverScan) addProtected(g *domain.Game) error {
+	protected, err := a.svc.originalsStoreFor(g.ID).protectedTargets(g)
+	if err != nil {
+		return err
+	}
+	for p := range protected {
+		a.protected[p] = true
 	}
 	return nil
 }
@@ -218,10 +331,16 @@ func (a *leftoverScan) noteSince(t time.Time) {
 // baseline is game's current baseline of dir, read once: nil when it has
 // none, or the one it has names another directory (identity).
 func (a *leftoverScan) baseline(ctx context.Context, dir string) *db.DirBaseline {
-	if b, ok := a.baselines[dir]; ok {
+	return a.baselineOf(ctx, a.game.ID, dir)
+}
+
+// baselineOf is gameID's current baseline of dir, read once.
+func (a *leftoverScan) baselineOf(ctx context.Context, gameID, dir string) *db.DirBaseline {
+	key := gameID + "\x00" + dir
+	if b, ok := a.baselines[key]; ok {
 		return b
 	}
-	b, err := a.svc.db.DirBaseline(ctx, a.game.ID, dir)
+	b, err := a.svc.db.DirBaseline(ctx, gameID, dir)
 	if err != nil {
 		a.svc.logger().Warn("could not read a directory's baseline", "dir", dir, "err", err)
 		b = nil
@@ -229,12 +348,18 @@ func (a *leftoverScan) baseline(ctx context.Context, dir string) *db.DirBaseline
 	if b != nil && b.Dev != 0 {
 		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
 			b = nil
-		} else if dev, ino := dirIdentity(info); dev != 0 && (dev != b.Dev || ino != b.Ino) {
+		} else if dev, ino := dirIdentityOf(info); dev != 0 && (dev != b.Dev || ino != b.Ino) {
 			b = nil
 		}
 	}
-	a.baselines[dir] = b
+	a.baselines[key] = b
 	return b
+}
+
+// createdForMod reports whether b is a baseline lmm took of a directory it
+// created for this mod, which is still installed.
+func (a *leftoverScan) createdForMod(b *db.DirBaseline) bool {
+	return b != nil && b.Created && b.CreatorSourceID == a.sourceID && b.CreatorModID == a.modID
 }
 
 // rootOfDir is the deploy root dir is under, with its wire root: the
@@ -283,7 +408,19 @@ func (a *leftoverScan) structural(dir string) bool {
 	return a.attributor.StructuralDir(a.game, filepath.ToSlash(rel))
 }
 
-// scanDirs attributes by baseline: every directory the mod deploys into.
+// modsOwn reports whether dir is the mod's own by baseline (this file's
+// doc comment): lmm created it for the mod, and nothing anyone else
+// deploys is under it, in any overlapping game.
+func (a *leftoverScan) modsOwn(ctx context.Context, dir string) bool {
+	root, _, ok := a.rootOfDir(dir)
+	if !ok || dir == root || a.structural(dir) || !a.createdForMod(a.baseline(ctx, dir)) {
+		return false
+	}
+	return !anyUnder(a.othersFiles, a.physPath(dir))
+}
+
+// scanDirs attributes by baseline: every directory the mod deploys into,
+// and each one above it, while it is the mod's own.
 func (a *leftoverScan) scanDirs(ctx context.Context) {
 	dirs := map[string]bool{}
 	for _, p := range a.mine {
@@ -299,6 +436,7 @@ func (a *leftoverScan) scanDirs(ctx context.Context) {
 		sorted = append(sorted, d)
 	}
 	slices.Sort(sorted)
+	scanned := map[string]bool{}
 	for _, dir := range sorted {
 		root, _, ok := a.rootOfDir(dir)
 		if !ok || dir == root || a.structural(dir) {
@@ -312,19 +450,26 @@ func (a *leftoverScan) scanDirs(ctx context.Context) {
 		if b.Late {
 			a.noteSince(b.TakenAt)
 		}
-		if a.othersDirs[dir] {
+		for d := dir; !scanned[d] && a.modsOwn(ctx, d); d = filepath.Dir(d) {
+			scanned[d] = true
+			a.scanEntries(ctx, d)
+		}
+	}
+}
+
+// scanEntries attributes every entry of dir, one of the mod's own
+// directories, that its baseline does not hold.
+func (a *leftoverScan) scanEntries(ctx context.Context, dir string) {
+	b := a.baseline(ctx, dir)
+	entries, err := os.ReadDir(dir)
+	if err != nil || b == nil {
+		return
+	}
+	for _, e := range entries {
+		if _, stock := slices.BinarySearch(b.Names, e.Name()); stock {
 			continue
 		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if _, stock := slices.BinarySearch(b.Names, e.Name()); stock {
-				continue
-			}
-			a.attribute(filepath.Join(dir, e.Name()), LeftoverByBaseline, "")
-		}
+		a.attribute(ctx, filepath.Join(dir, e.Name()), LeftoverByBaseline, "")
 	}
 }
 
@@ -334,7 +479,6 @@ func (a *leftoverScan) scanClaims(ctx context.Context) {
 		return
 	}
 	modRoot := filepath.Clean(a.game.ModPath)
-	reads := map[string][]byte{}
 	claims := a.attributor.AttributeLeftovers(a.game, adapter.LeftoverRequest{
 		Mod:    a.modRel,
 		Others: a.otherRel,
@@ -349,13 +493,8 @@ func (a *leftoverScan) scanClaims(ctx context.Context) {
 			}
 			return names
 		},
-		Contains: func(rel string, needle []byte) bool {
-			data, ok := reads[rel]
-			if !ok {
-				data, _ = os.ReadFile(filepath.Join(modRoot, filepath.FromSlash(rel)))
-				reads[rel] = data
-			}
-			return len(needle) > 0 && strings.Contains(string(data), string(needle))
+		AttributeStrings: func(rel, namespace, name string) []string {
+			return assemblyAttributeStrings(filepath.Join(modRoot, filepath.FromSlash(rel)), namespace, name)
 		},
 	})
 	for _, c := range claims {
@@ -363,29 +502,50 @@ func (a *leftoverScan) scanClaims(ctx context.Context) {
 		if !under(abs, modRoot) || abs == modRoot || !a.newSinceBaseline(ctx, abs, modRoot) {
 			continue
 		}
-		a.attribute(abs, LeftoverByAdapter(a.adapterID), c.Rule)
+		a.attribute(ctx, abs, LeftoverByAdapter(a.adapterID), c.Rule)
 	}
 }
 
 // newSinceBaseline reports whether abs appeared after lmm began deploying
 // near it: the nearest directory above it, inside root, with a baseline
-// does not hold the name on abs's path below it. With no such directory
-// nothing proves it, and it is not.
+// does not hold the name on abs's path below it - nor does any overlapping
+// game's baseline of that same directory. With no such directory nothing
+// proves it, and it is not.
 func (a *leftoverScan) newSinceBaseline(ctx context.Context, abs, root string) bool {
 	child := abs
 	for dir := filepath.Dir(abs); under(dir, root) && dir != root; dir = filepath.Dir(dir) {
 		if b := a.baseline(ctx, dir); b != nil {
-			_, stock := slices.BinarySearch(b.Names, filepath.Base(child))
-			return !stock
+			name := filepath.Base(child)
+			if _, stock := slices.BinarySearch(b.Names, name); stock {
+				return false
+			}
+			phys := a.physPath(dir)
+			for _, sib := range a.siblings {
+				if theirs, ok := sib.path(phys); ok {
+					if sb := a.baselineOf(ctx, sib.game.ID, theirs); sb != nil {
+						if _, stock := slices.BinarySearch(sb.Names, name); stock {
+							return false
+						}
+					}
+				}
+			}
+			return true
 		}
 		child = dir
 	}
 	return false
 }
 
+// ownSubtree reports whether dir, a directory below one being attributed,
+// may go with it: lmm never deployed into it, or did only for this mod.
+func (a *leftoverScan) ownSubtree(ctx context.Context, dir string) bool {
+	b := a.baseline(ctx, dir)
+	return b == nil || a.createdForMod(b)
+}
+
 // attribute adds the leftover at abs - a file, or every file of a
 // directory - unless a rule keeps it.
-func (a *leftoverScan) attribute(abs, reason, rule string) {
+func (a *leftoverScan) attribute(ctx context.Context, abs, reason, rule string) {
 	info, err := os.Lstat(abs)
 	if err != nil {
 		return
@@ -394,11 +554,18 @@ func (a *leftoverScan) attribute(abs, reason, rule string) {
 	case info.Mode().IsRegular():
 		a.addFile(abs, info, reason, rule)
 	case info.IsDir():
-		if a.recorded[abs] || anyUnder(a.allFiles, abs) || a.protected[abs] || anyUnder(a.protectedSorted, abs) {
+		phys := a.physPath(abs)
+		if a.recorded[phys] || anyUnder(a.allFiles, phys) || a.protected[phys] || anyUnder(a.protectedSorted, phys) || !a.ownSubtree(ctx, abs) {
 			return
 		}
 		_ = filepath.WalkDir(abs, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				if p != abs && !a.ownSubtree(ctx, p) {
+					return filepath.SkipDir
+				}
 				return nil
 			}
 			if fi, err := d.Info(); err == nil && fi.Mode().IsRegular() {
@@ -412,7 +579,8 @@ func (a *leftoverScan) attribute(abs, reason, rule string) {
 // addFile adds the regular file at abs unless it is a record's, an
 // override's, an original, a save, or already added.
 func (a *leftoverScan) addFile(abs string, info fs.FileInfo, reason, rule string) {
-	if a.added[abs] || a.recorded[abs] || a.protected[abs] || isSaveGame(abs) {
+	phys := a.physPath(abs)
+	if a.added[abs] || a.recorded[phys] || a.protected[phys] || isSaveGame(abs) {
 		return
 	}
 	root, wire, ok := a.rootOfDir(filepath.Dir(abs))
@@ -450,7 +618,7 @@ func isSaveGame(path string) bool {
 }
 
 // protectedTargets is every path in game's directories the originals store
-// speaks for, absolute: the files it keeps originals of, the files and
+// speaks for, absolute and resolved: the files it keeps originals of, the files and
 // folders a profile override wrote, and the overridden copies (#350,
 // #630, #631). Attribution never moves one. A store that cannot be read
 // is an error: nothing could be attributed safely.
@@ -476,7 +644,8 @@ func (s *originalsStore) protectedTargets(game *domain.Game) (map[string]bool, e
 			return
 		}
 		if base != "" && rel != "" {
-			out[filepath.Join(filepath.Clean(base), filepath.FromSlash(rel))] = true
+			// Resolved, as attribution compares every path (#445).
+			out[filepath.Join(resolvedDir(base), filepath.FromSlash(rel))] = true
 		}
 	}
 	for _, o := range m.Originals {
@@ -495,4 +664,24 @@ func (s *originalsStore) protectedTargets(game *domain.Game) (map[string]bool, e
 		add(OriginalRootInstallPath, rel)
 	}
 	return out, nil
+}
+
+// assemblyAttributeStrings is clrmeta.AttributeStrings for the deployed
+// file at path - the mod's own, reached through its link under the
+// symlink method - nil when it is not a regular file or no assembly.
+func assemblyAttributeStrings(path, namespace, name string) []string {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	out, err := clrmeta.AttributeStrings(f, info.Size(), namespace, name)
+	if err != nil {
+		return nil
+	}
+	return out
 }

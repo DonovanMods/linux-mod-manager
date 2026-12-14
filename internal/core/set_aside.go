@@ -363,7 +363,7 @@ func (s *Service) pruneEmptyLeftoverDirs(game *domain.Game, files []SetAsideFile
 			if b, err := s.db.DirBaseline(ctx, game.ID, dir); err != nil || b != nil {
 				break
 			}
-			if err := os.Remove(dir); err != nil {
+			if err := removeEmptyDir(ctx, s.db, s.logger(), game.ID, dir); err != nil {
 				break
 			}
 		}

@@ -15,8 +15,9 @@
 //     created.
 //   - A baseline is taken once. A later deploy does not extend it: what
 //     appears afterwards is not stock.
-//   - A directory lmm removes (linker.CleanupEmptyDirs) loses its
-//     baseline (forgetBaselines). One removed and made again outside lmm
+//   - A directory lmm removes loses its baseline: every such removal goes
+//     through removeEmptyDirs or removeEmptyDir, which forget it
+//     (dir_baseline_ratchet_test.go holds package core to that). One removed and made again outside lmm
 //     is caught by its identity (device and inode): a baseline that names
 //     another directory is taken again.
 //   - A directory deployed into before baselines existed gets a LATE one at
@@ -42,6 +43,7 @@ import (
 	"time"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/linker"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/db"
 )
 
@@ -63,6 +65,11 @@ type baseliner struct {
 	now     func() time.Time
 }
 
+// dirIdentityOf is a directory's identity: its device and inode, (0, 0)
+// when the platform does not say. A variable so a test can stand in for a
+// filesystem that reuses inode numbers (#689 review B3).
+var dirIdentityOf = dirIdentity
+
 // dirIdentity is a directory's device and inode, (0, 0) when the platform
 // does not say.
 func dirIdentity(info fs.FileInfo) (dev, ino uint64) {
@@ -79,21 +86,53 @@ func (i *Installer) baselines() *baseliner {
 		return nil
 	}
 	if i.baseline == nil {
-		i.baseline = &baseliner{db: i.db, log: i.log, seen: map[string]bool{}, removed: map[string]bool{}, now: time.Now}
+		i.baseline = newBaseliner(i.db, i.log)
 	}
 	return i.baseline
 }
 
+// newBaseliner is a baseliner over database; nil when there is none.
+func newBaseliner(database *db.DB, log *slog.Logger) *baseliner {
+	if database == nil {
+		return nil
+	}
+	return &baseliner{db: database, log: log, seen: map[string]bool{}, removed: map[string]bool{}, now: time.Now}
+}
+
+// seedBaseline baselines a copy-once seed (seedCopyOnceFiles) as a deploy's
+// write is: a seeded default is the mod's file in the game directory, and
+// the directory it creates - BepInEx/config - is one lmm made, so a
+// plugin's config written there later is new since the baseline (#689).
+type seedBaseline struct {
+	ctx context.Context
+	b   *baseliner
+	mod *domain.Mod
+}
+
+// write runs write, the seed of rel at dest, with the baseline around it.
+func (sb *seedBaseline) write(game *domain.Game, rel, dest string, write func() error) error {
+	if sb == nil || sb.b == nil {
+		return write()
+	}
+	created := sb.b.before(sb.ctx, game, domain.ModPathFile(rel), dest)
+	if err := write(); err != nil {
+		return err
+	}
+	sb.b.after(sb.ctx, game, sb.mod, created)
+	return nil
+}
+
 // placeBaselined is place with the deploy-time baseline around it: every
 // directory between file's root and its parent is baselined before the
-// write, and the ones the write created are recorded as created after it.
-func (i *Installer) placeBaselined(ctx context.Context, game *domain.Game, file domain.DeployPath, srcPath, dstPath string) error {
+// write, and the ones the write created are recorded as created for mod
+// after it.
+func (i *Installer) placeBaselined(ctx context.Context, game *domain.Game, mod *domain.Mod, file domain.DeployPath, srcPath, dstPath string) error {
 	b := i.baselines()
 	created := b.before(ctx, game, file, dstPath)
 	if err := i.place(game, file, srcPath, dstPath); err != nil {
 		return err
 	}
-	b.after(ctx, game, created)
+	b.after(ctx, game, mod, created)
 	return nil
 }
 
@@ -139,7 +178,7 @@ func (b *baseliner) before(ctx context.Context, game *domain.Game, file domain.D
 			continue
 		}
 		b.seen[dir] = true
-		dev, ino := dirIdentity(info)
+		dev, ino := dirIdentityOf(info)
 		have, err := b.db.DirBaseline(ctx, game.ID, dir)
 		if err != nil {
 			b.log.Warn("could not read a directory's baseline; its leftovers cannot be attributed", "dir", dir, "err", err)
@@ -194,8 +233,8 @@ func (b *baseliner) noteRemoved(game *domain.Game, removed []domain.DeployPath) 
 }
 
 // after records each directory in created that the write made as an
-// empty, created baseline.
-func (b *baseliner) after(ctx context.Context, game *domain.Game, created []string) {
+// empty baseline, created for mod.
+func (b *baseliner) after(ctx context.Context, game *domain.Game, mod *domain.Mod, created []string) {
 	if b == nil {
 		return
 	}
@@ -206,8 +245,12 @@ func (b *baseliner) after(ctx context.Context, game *domain.Game, created []stri
 			continue
 		}
 		b.seen[dir] = true
-		dev, ino := dirIdentity(info)
-		if err := b.db.RecordDirBaseline(ctx, db.DirBaseline{GameID: game.ID, Path: dir, TakenAt: b.now().UTC(), Created: true, Dev: dev, Ino: ino}); err != nil {
+		dev, ino := dirIdentityOf(info)
+		rec := db.DirBaseline{GameID: game.ID, Path: dir, TakenAt: b.now().UTC(), Created: true, Dev: dev, Ino: ino}
+		if mod != nil {
+			rec.CreatorSourceID, rec.CreatorModID = mod.SourceID, mod.ID
+		}
+		if err := b.db.RecordDirBaseline(ctx, rec); err != nil {
 			b.log.Warn("could not record a created directory's baseline; its leftovers cannot be attributed", "dir", dir, "err", err)
 		}
 	}
@@ -256,4 +299,81 @@ func forgetBaselines(ctx context.Context, database *db.DB, log *slog.Logger, gam
 	if err := database.ForgetDirBaselines(context.WithoutCancel(ctx), gameID, dirs); err != nil {
 		log.Warn("could not forget removed directories' baselines", "game", gameID, "err", err)
 	}
+}
+
+// removeEmptyDirs is how lmm removes the directories a removal emptied
+// beneath root: linker.CleanupEmptyDirs over the removed paths (relative to
+// root), then each removed directory's baseline forgotten. It returns the
+// directories removed.
+func removeEmptyDirs(ctx context.Context, database *db.DB, log *slog.Logger, gameID, root string, removed []string) []string {
+	if len(removed) == 0 {
+		return nil
+	}
+	dirs := linker.CleanupEmptyDirs(root, removed)
+	forgetBaselines(ctx, database, log, gameID, dirs)
+	return dirs
+}
+
+// removeEmptyDir removes the one empty directory dir (os.Remove: a
+// directory with anything in it stays) and forgets its baseline.
+func removeEmptyDir(ctx context.Context, database *db.DB, log *slog.Logger, gameID, dir string) error {
+	if err := os.Remove(dir); err != nil {
+		return err
+	}
+	forgetBaselines(ctx, database, log, gameID, []string{dir})
+	return nil
+}
+
+// cleanupRemoved removes the directories game's removal of the deployed
+// paths in removed emptied, under whichever root each path deploys to, and
+// forgets their baselines; it returns the directories removed.
+func cleanupRemoved(ctx context.Context, database *db.DB, log *slog.Logger, game *domain.Game, removed []domain.DeployPath) (dirs []string) {
+	var mod, root []string
+	for _, p := range removed {
+		switch p.Root {
+		case domain.RootInstallPath:
+			root = append(root, filepath.FromSlash(p.Rel))
+		case domain.RootModPath:
+			mod = append(mod, filepath.FromSlash(p.Rel))
+		}
+	}
+	dirs = append(dirs, removeEmptyDirs(ctx, database, log, game.ID, game.ModPath, mod)...)
+	if game.InstallPath != "" {
+		dirs = append(dirs, removeEmptyDirs(ctx, database, log, game.ID, game.InstallPath, root)...)
+	}
+	return dirs
+}
+
+// forgetUnusedBaselines drops game's baselines of the directories nothing
+// the game's records name is in or beneath any more (#689 review B7): what
+// a purge leaves. A directory a leftover keeps is no longer one lmm deploys
+// into, and the next deploy into it takes a new baseline - whatever is
+// there then counts as the game's, which errs toward keeping files.
+func (s *Service) forgetUnusedBaselines(ctx context.Context, game *domain.Game) {
+	ctx = context.WithoutCancel(ctx)
+	dirs, err := s.db.DirBaselinePaths(ctx, game.ID)
+	if err != nil {
+		s.logger().Warn("could not read the game's baselines", "game", game.ID, "err", err)
+		return
+	}
+	if len(dirs) == 0 {
+		return
+	}
+	targets := recordedTargets(ctx, s.db, game, s.logger())
+	used := map[string]bool{}
+	for t := range targets {
+		for d := filepath.Dir(t); !used[d]; d = filepath.Dir(d) {
+			used[d] = true
+			if d == filepath.Dir(d) {
+				break
+			}
+		}
+	}
+	var unused []string
+	for _, d := range dirs {
+		if !used[filepath.Clean(d)] {
+			unused = append(unused, d)
+		}
+	}
+	forgetBaselines(ctx, s.db, s.logger(), game.ID, unused)
 }

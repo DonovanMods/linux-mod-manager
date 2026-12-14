@@ -20,7 +20,8 @@ import (
 //   - which leftovers in such a shared directory are one mod's by name.
 //
 // It is pure, like every adapter: core lists directories and reads the
-// deployed files it is asked about (LeftoverRequest.List, .Contains), and
+// deployed files it is asked about (LeftoverRequest.List,
+// .AttributeStrings), and
 // then judges every claim itself - a claimed path that is another mod's
 // deployed file, a profile override, a captured original, a save, a link,
 // or a name the directory's baseline holds is never moved.
@@ -45,9 +46,12 @@ type LeftoverRequest struct {
 	// List returns the names directly in a directory, nil when it does not
 	// exist or cannot be read.
 	List func(dir string) []string
-	// Contains reports whether the deployed file rel holds needle as a
-	// byte string; false when it cannot be read.
-	Contains func(rel string, needle []byte) bool
+	// AttributeStrings returns, for the deployed .NET assembly rel, the
+	// first argument of each custom attribute whose type is
+	// namespace.name and whose constructor takes a string first (#689
+	// review A3: read from the assembly's CLI metadata, internal/clrmeta);
+	// nil when rel is no assembly or cannot be read.
+	AttributeStrings func(rel, namespace, name string) []string
 }
 
 // LeftoverClaim is one leftover an adapter attributes to a mod: a file, or

@@ -239,7 +239,7 @@ func (s *Service) purgeMods(ctx context.Context, game *domain.Game, profileName 
 		spec.emit(w)
 	}
 
-	forgetBaselines(ctx, s.db, s.logger(), game.ID, cleanupRemoved(game, removed))
+	cleanupRemoved(ctx, s.db, s.logger(), game, removed)
 	spec.emit(StepEvent{Scope: Scope{Op: spec.op}, Phase: PurgeComplete})
 	return nil
 }
@@ -600,6 +600,7 @@ func (s *Service) ApplyPurge(ctx context.Context, game *domain.Game, plan *Purge
 		return &PurgeResult{}, err
 	}
 	defer release()
+	defer s.forgetUnusedBaselines(ctx, game)
 	if plan == nil {
 		return &PurgeResult{}, errors.New("purge plan is nil: call PlanPurge first")
 	}
@@ -1707,7 +1708,7 @@ func (s *Service) removeRecordedPaths(ctx context.Context, game *domain.Game, pr
 		}
 	}
 	for _, root := range roots {
-		forgetBaselines(ctx, s.db, s.logger(), rootGames[root].ID, cleanupRemoved(rootGames[root], removed[root]))
+		cleanupRemoved(ctx, s.db, s.logger(), rootGames[root], removed[root])
 	}
 	return left, nil
 
@@ -1801,6 +1802,7 @@ func (s *Service) PurgeProfile(ctx context.Context, game *domain.Game, profileNa
 		return &PurgeResult{}, err
 	}
 	defer release()
+	defer s.forgetUnusedBaselines(ctx, game)
 	// A profile that is not live gets the recorded-only purge PlanPurge
 	// would plan for it (#445), whatever mods says.
 	live, err := s.liveProfile(ctx, game.ID)

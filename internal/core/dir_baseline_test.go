@@ -6,6 +6,7 @@ package core_test
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,6 +44,7 @@ func TestBaseline_FirstDeployRecordsWhatWasThere(t *testing.T) {
 	assert.Equal(t, []string{"stock.txt"}, shared.Names, "taken before the mod's file went in")
 	assert.False(t, shared.Late)
 	assert.False(t, shared.Created)
+	assert.Empty(t, shared.CreatorModID, "lmm made no stock directory")
 
 	for _, dir := range []string{"New", "New/Deeper"} {
 		b, err := svc.DirBaselineForTest(ctx, "g1", filepath.Join(game.ModPath, filepath.FromSlash(dir)))
@@ -50,6 +52,8 @@ func TestBaseline_FirstDeployRecordsWhatWasThere(t *testing.T) {
 		require.NotNil(t, b, dir)
 		assert.True(t, b.Created, "%s: lmm made it", dir)
 		assert.Empty(t, b.Names, dir)
+		assert.Equal(t, "src", b.CreatorSourceID, dir)
+		assert.Equal(t, "a", b.CreatorModID, "%s: made for a", dir)
 	}
 
 	root, err := svc.DirBaselineForTest(ctx, "g1", game.ModPath)
@@ -134,11 +138,19 @@ func TestBaseline_ADirectoryMadeAgainOutsideLmmIsBaselinedAgain(t *testing.T) {
 	dir := filepath.Join(game.ModPath, "Mod")
 
 	// Removed by hand (lmm's baseline stays) and made again, with a file of
-	// the game's, in a directory of another identity.
-	keep := filepath.Join(t.TempDir(), "hold")
-	require.NoError(t, os.Mkdir(keep, 0o755)) // holds the old inode's number busy
+	// the game's. Whether the new directory gets the old inode number is
+	// the filesystem's choice (ext4 reuses it at once), so the identity is
+	// injected: the directory made again is another one.
 	require.NoError(t, os.RemoveAll(dir))
 	writeStock(t, filepath.Join(dir, "verified.txt"), "steam put this back")
+	restore := core.SetDirIdentityForTest(func(info fs.FileInfo) (uint64, uint64) {
+		dev, ino := core.DirIdentityForTest(info)
+		if info.Name() == "Mod" {
+			ino += 1 << 40
+		}
+		return dev, ino
+	})
+	defer restore()
 
 	_, err = svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
 	require.NoError(t, err)
@@ -147,4 +159,36 @@ func TestBaseline_ADirectoryMadeAgainOutsideLmmIsBaselinedAgain(t *testing.T) {
 	require.NotNil(t, b)
 	assert.Contains(t, b.Names, "verified.txt", "another directory's baseline is never used")
 	assert.False(t, b.Created)
+}
+
+// TestBaseline_APurgeDropsTheBaselinesOfWhatItEmptied (#689 review B7): a
+// purge leaves no deployment of the game in a directory - a stock one, or
+// one lmm created that a leftover keeps - so lmm no longer holds a
+// baseline for it. The next deploy takes a new one.
+func TestBaseline_APurgeDropsTheBaselinesOfWhatItEmptied(t *testing.T) {
+	ctx := context.Background()
+	svc := newFlowsTestService(t)
+	game := &domain.Game{ID: "g1", Name: "Game", ModPath: t.TempDir(), LinkMethod: domain.LinkCopy}
+	writeStock(t, filepath.Join(game.ModPath, "Shared", "stock.txt"), "the game's")
+	seedNamedInstalledMod(t, svc, game, "src", "a", "A", "1.0", true, map[string][]byte{
+		"Shared/a.esp": []byte("A"),
+		"Mod/a.esp":    []byte("A"),
+	})
+	seedProfileWithMod(t, svc, "g1", "default", "src", "a", "1.0")
+	_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+	require.NoError(t, err)
+	paths, err := svc.DirBaselinePathsForTest(ctx, "g1")
+	require.NoError(t, err)
+	require.Len(t, paths, 2)
+	writeStock(t, filepath.Join(game.ModPath, "Mod", "settings.ini"), "the mod wrote this")
+
+	mods, err := svc.GetInstalledMods(ctx, "g1", "default")
+	require.NoError(t, err)
+	_, err = svc.PurgeProfile(ctx, game, "default", mods, core.PurgeOptions{}, nil)
+	require.NoError(t, err)
+	require.DirExists(t, filepath.Join(game.ModPath, "Shared"))
+	require.DirExists(t, filepath.Join(game.ModPath, "Mod"), "the leftover keeps it")
+	paths, err = svc.DirBaselinePathsForTest(ctx, "g1")
+	require.NoError(t, err)
+	assert.Empty(t, paths, "nothing of the game's is deployed under either")
 }

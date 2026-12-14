@@ -45,6 +45,9 @@ func TestVerify_ANestedBepInExTreeLmmLeftBehindIsRepaired(t *testing.T) {
 
 	nested := filepath.Join(game.InstallPath, "BepInEx", "plugins", "BepInEx")
 	require.DirExists(t, nested, "the v1 copy of the rooted archive is still there")
+	b, err := svc.DirBaselineForTest(ctx, game.ID, nested)
+	require.NoError(t, err)
+	require.NotNil(t, b, "the v1 deploy baselined the directory it created")
 
 	report, err := svc.VerifyReport(ctx, game, "default", core.VerifyOptions{Force: true}, nil)
 	require.NoError(t, err)
@@ -62,6 +65,9 @@ func TestVerify_ANestedBepInExTreeLmmLeftBehindIsRepaired(t *testing.T) {
 	assert.Equal(t, "removed 2 untracked link(s) from BepInEx/plugins/BepInEx/", row.Note)
 	assert.False(t, row.Fixable)
 	assert.NoDirExists(t, nested)
+	b, err = svc.DirBaselineForTest(ctx, game.ID, nested)
+	require.NoError(t, err)
+	assert.Nil(t, b, "a directory --fix removed loses its baseline (#689)")
 
 	clean, err := svc.VerifyReport(ctx, game, "default", core.VerifyOptions{Force: true}, nil)
 	require.NoError(t, err)

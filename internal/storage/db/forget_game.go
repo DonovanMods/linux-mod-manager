@@ -115,8 +115,10 @@ func (d *DB) ForgetGame(ctx context.Context, gameID string) (int, error) {
 
 // RecordedGameIDs returns every game id lmm holds a row for, sorted
 // (#687): an installed row, a deploy record, a manual-only mark or a
-// cached file list or a directory baseline (#689) - every table
-// ForgetGame clears.
+// cached file list. A directory baseline (#689) is not among them: it is
+// bookkeeping about a directory, which ForgetGame clears with the rest but
+// which alone never lists a game (#689 review B7) - a purge drops the
+// baselines of what it removed.
 func (d *DB) RecordedGameIDs(ctx context.Context) (out []string, err error) {
 	rows, err := d.QueryContext(ctx, `
 		SELECT game_id FROM installed_mods
@@ -124,7 +126,6 @@ func (d *DB) RecordedGameIDs(ctx context.Context) (out []string, err error) {
 		UNION SELECT game_id FROM managed_elsewhere_files
 		UNION SELECT game_id FROM manual_only_mods
 		UNION SELECT game_id FROM mod_file_lists
-		UNION SELECT game_id FROM dir_baselines
 		ORDER BY game_id
 	`)
 	if err != nil {

@@ -992,7 +992,12 @@ func migrateV32(ctx context.Context, d migrationExec) error {
 // again outside lmm is never judged by its predecessor's baseline. late
 // marks a baseline taken where lmm had deployed before the record existed
 // (whatever was there then, old leftovers included, counts as the game's);
-// created marks a directory lmm itself made on the way to a file.
+// created marks a directory lmm itself made on the way to a file, and
+// creator_source/creator_mod name the mod whose deploy made it (#689 review
+// A1: only such a directory's leftovers can be that mod's by baseline).
+// The trigger takes the creator away when the mod's last installed row in
+// the game goes, by whichever flow: a directory whose creator is gone is
+// nobody's.
 //
 // One row per name rather than a blob, so a Data/ of ten thousand entries
 // is written once and read with one query. The entries go with their
@@ -1007,8 +1012,19 @@ func migrateV33(ctx context.Context, d migrationExec) error {
 			created INTEGER NOT NULL DEFAULT 0,
 			dev INTEGER NOT NULL DEFAULT 0,
 			ino INTEGER NOT NULL DEFAULT 0,
+			creator_source TEXT NOT NULL DEFAULT '',
+			creator_mod TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (game_id, path)
 		)`,
+		`CREATE INDEX IF NOT EXISTS idx_dir_baselines_creator ON dir_baselines(game_id, creator_source, creator_mod)`,
+		`CREATE TRIGGER IF NOT EXISTS dir_baselines_creator_gone
+			AFTER DELETE ON installed_mods
+			WHEN NOT EXISTS (SELECT 1 FROM installed_mods
+				WHERE game_id = OLD.game_id AND source_id = OLD.source_id AND mod_id = OLD.mod_id)
+			BEGIN
+				UPDATE dir_baselines SET creator_source = '', creator_mod = ''
+				WHERE game_id = OLD.game_id AND creator_source = OLD.source_id AND creator_mod = OLD.mod_id;
+			END`,
 		`CREATE TABLE IF NOT EXISTS dir_baseline_entries (
 			game_id TEXT NOT NULL,
 			path TEXT NOT NULL,

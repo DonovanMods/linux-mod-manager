@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"database/sql"
+	"io/fs"
 	"net/http"
 	"path/filepath"
 	"time"
@@ -609,4 +610,29 @@ func (s *Service) DirBaselineForTest(ctx context.Context, gameID, dir string) (*
 // deployed into before baselines existed (#689).
 func (s *Service) ForgetDirBaselinesForTest(ctx context.Context, gameID string, dirs ...string) error {
 	return s.db.ForgetDirBaselines(ctx, gameID, dirs)
+}
+
+// SetDirIdentityForTest replaces how a directory's identity (device,
+// inode) is read, for a test that must not depend on whether the
+// filesystem reuses an inode number (#689 review B3). The returned func
+// puts the real one back.
+func SetDirIdentityForTest(f func(info fs.FileInfo) (dev, ino uint64)) (restore func()) {
+	old := dirIdentityOf
+	dirIdentityOf = f
+	return func() { dirIdentityOf = old }
+}
+
+// DirIdentityForTest is the real identity reader.
+func DirIdentityForTest(info fs.FileInfo) (dev, ino uint64) { return dirIdentity(info) }
+
+// DirBaselinePathsForTest lists the directories gameID holds a baseline
+// for (#689).
+func (s *Service) DirBaselinePathsForTest(ctx context.Context, gameID string) ([]string, error) {
+	return s.db.DirBaselinePaths(ctx, gameID)
+}
+
+// RecordDirBaselineForTest records an empty baseline of dir for gameID
+// (#689).
+func (s *Service) RecordDirBaselineForTest(ctx context.Context, gameID, dir string) error {
+	return s.db.RecordDirBaseline(ctx, db.DirBaseline{GameID: gameID, Path: dir, TakenAt: time.Now()})
 }
