@@ -109,7 +109,22 @@ directory lmm **created for M**:
   records (#689 re-review 1). Each directory is judged by its own mark: a
   subdirectory that only M ever deployed under stays M's;
 - E's name is not in D's baseline, and D is not a deploy root or a
-  directory the adapter marks structural.
+  structural directory: one the adapter names as where mods install
+  (`adapter.StructuralDirs` - Cyberpunk 2077's `archive/pc/mod`,
+  `r6/scripts`, `r6/tweaks`, `red4ext/plugins` and the CET mods folder; a
+  script extender's plugin folder; `BepInEx/plugins`; Witcher 3's `Mods/`
+  and `dlc/`; Baldur's Gate 3's loose Data/ folders), or a file load
+  order's directory. Such a folder is shared by nature, whoever created
+  it, so the first mod lmm deployed there never owns it (#689 review).
+  Icarus and D2R need no entry: their mod_path is the install folder,
+  and a deploy root is never read;
+- E is not mod content (#689 review): an E whose extension is that of a
+  file any record deploys into D - a new `.archive` beside deployed ones,
+  a `.dll` beside a `.dll` - or a new folder holding such a file anywhere
+  below it is something a user added, not output the mod made. The kinds
+  mods generate (`.ini`, `.json`, `.log`, `.cfg`, `.toml`, `.yaml`,
+  `.txt`, `.bak`, `.tmp`, `.cache`) are exempt, so a mod's runtime
+  settings are still found when it ships a default of the same kind.
 
 In a directory lmm did not create - a stock folder, one that existed
 before lmm deployed into it, or one with a late baseline - **nothing** is
@@ -209,18 +224,34 @@ installed, and the game's paths need not be the same.
   update keeps them as the user's (#466). Restoring such a set-aside
   refuses while the fresh copy is in the way, as for any occupied path:
   the user decides which copy to keep.
-- A fresh install that does not update checks the cache entry against
-  the checksums lmm recorded when it deployed the mod's files
-  (`cacheChangedSinceDeploy`). A hard-linked file edited in place changes
-  its cache entry too, so a fresh install from that cache would link the
-  edit again. When a cached member differs, or a hard-link deployment
-  recorded no checksum, the plan's `reacquires` is set and it says so: the
-  install of the installed version goes through the same-version
-  reinstall's cache transaction, which always downloads (or re-ingests a
-  directory source), and such a hard link counts as `edited`
-  (`isEditedForReacquire`). A mod imported from a local archive cannot be
-  acquired again, so its fresh install is refused, naming the reason
-  (#689 re-review 3).
+- A fresh install's files come from a copy lmm can prove pristine, as a
+  first install's do (#689 ruling). A fresh install that does not update
+  checks the cache entry against the checksums lmm recorded when it
+  deployed the mod's files (`verifyCachedCopy`), passing over a path the
+  profile overrides (its record holds the override's fingerprint, #630)
+  and one another game holds (that game's, #445). Only when every other
+  deployed file has a checksum and its cached copy matches is the cache
+  used. Otherwise the plan's `reacquires` is set, both frontends show
+  "Files from: a new download", and the install of the installed version
+  goes through the same-version reinstall's cache transaction, which
+  always downloads (or re-ingests a directory source). That is always the
+  case for a symlink deployment, lmm's default, which records no checksum
+  and whose cache an edit through the link changes. Just before the
+  Replace, every deployed path that is a link to the old cached copy
+  (symlink or hard link) and whose content differs from the download is
+  set aside as `edited`, as a copy of the old cached file
+  (`editedThroughLinks`; an undo only drops the copy). A hard link whose
+  edit reached the cache also counts as `edited` at plan time
+  (`isEditedForReacquire`).
+- When the files cannot be acquired again, the fresh install does not
+  refuse. That covers a mod imported from an archive on disk, a source no
+  longer registered, an account the source reports it serves no downloads
+  to (#601), a plan that cannot reach the source, and a download refused
+  or failed at Apply (`downloadFailedError`). It goes on from the cache,
+  and the plan or the result carries `cache_unverified`: "lmm couldn't
+  confirm its copy of <mod>'s files is unmodified, so files you edited may
+  come back as edited", naming the files instead when lmm knows which
+  changed, and why it can't download.
 - For a collection's FOMOD mod, a fresh install replays the collection's
   own answers, read back from the recipe of the profile's collection
   origin (`collectionRecipeFor`: cached since the import, else fetched
@@ -311,6 +342,14 @@ can prove they are the mod's, reversibly.
   purpose.
 - Restore takes only the newest set-aside; there is no listing, no
   choice and no pruning of old set-asides.
+- Follow-up: record a checksum per cached file at extraction, so a fresh
+  install of a symlinked mod can prove its cache pristine without a
+  download. Not done here: extraction runs through system tools for
+  .7z/.rar, so it would mean reading every extracted file back, which is
+  not cheap for a large mod.
+- A database migrated by a branch build at 100e8bc8 or b6840b86 lacks
+  v33's later columns, and nothing repairs it; only branch builds were
+  affected, and it fails safe.
 - **Restore set-aside files…** appears on the mod page, not in the row
   menu.
 

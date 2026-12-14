@@ -325,12 +325,18 @@ A fresh install:
   never deletes them;
 - puts the mod's own copy back over any of its files you changed, and
   sets your changed copy aside too (an ordinary reinstall, deploy or
-  update keeps your changes). With the hard link method, editing a
-  deployed file in place also changes lmm's cached copy, so when the
-  cache no longer matches what lmm deployed (or lmm cannot check it),
-  the fresh install downloads the mod again and the plan says so. A mod
-  imported from an archive on disk can't be downloaded again: lmm refuses
-  its fresh install and asks you to import the archive again;
+  update keeps your changes). The files come from a copy lmm can prove
+  is the mod's own: its cache, when every file matches the checksum lmm
+  recorded when it deployed it. Otherwise the fresh install downloads the
+  mod again, as a first install does. That is always the case with the
+  symlink method (the default), where an edit through the link changes
+  lmm's copy and no checksum is kept. Any file you changed that way is
+  set aside too. The plan says which it is ("Files from: a new download"
+  or "Files from: lmm's cache"). If the mod can't be downloaded again (it
+  was imported from an archive on disk, your account can't download
+  through the source's API, or the source is gone or not answering), the
+  fresh install goes on from the cache and says plainly that files you
+  edited may come back as edited, naming them when lmm knows which;
 - asks the mod's FOMOD installer its questions again, as on a first
   install. A mod that a collection installed replays the answers the
   collection installed it with instead (a fresh update keeps the answers
@@ -357,7 +363,15 @@ convention.
   anything that appeared there since is the mod's, and a new folder made
   inside it goes whole. Once another mod deploys into the folder, it stays
   shared even after that mod is gone, because that mod may have left its
-  own files there.
+  own files there. Two things are never counted, even there. A folder
+  where the game's mods install (Cyberpunk 2077's `archive/pc/mod` or
+  `r6/scripts`, a script extender's plugin folder, `BepInEx/plugins`) is
+  shared by nature, even when lmm created it for the first mod. And mod
+  content isn't something a mod made: a file of the same kind as one lmm
+  deployed into that folder (an `.archive` you dropped in beside the
+  mod's, a `.dll` beside its `.dll`), or a new folder holding one, stays.
+  Settings, logs and caches (`.ini`, `.json`, `.log`, `.cfg`, `.toml` and
+  the like) are still found.
 - **The game's folders.** A folder that was there before lmm deployed
   into it, or that other mods share: only a file whose name the game's
   adapter recognises is the mod's - a script extender plugin's `.ini`,

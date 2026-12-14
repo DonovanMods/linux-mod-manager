@@ -14,16 +14,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--fresh`, the mod starts as if it had never been installed: every file
   its installed version deployed is removed, the files it made while the
   game ran (settings, logs, caches) are set aside, any of its files you
-  changed get the mod's own copy back (your copy is set aside too; when a
-  hard-linked file edited in place changed lmm's cache, the mod is
-  downloaded again, and a mod imported from an archive is refused), its
+  changed get the mod's own copy back (your copy is set aside too). The
+  files come from a copy lmm can prove is the mod's own: its cache when
+  every file matches the checksum recorded at deploy, otherwise a new
+  download, as on a first install, which is always the case for the
+  default symlink method. The plan shows which. When the mod can't be
+  downloaded again (an archive imported from disk, a free account, a
+  source that is gone), it goes on from the cache and says that edits may
+  come back. Its
   FOMOD installer asks again as on a first install (a collection's mod
   replays the answers the collection installed it with), and the version
   is installed again. `lmm update <mod-id> --fresh` takes an update the
   same way. lmm never touches save games. A file is set aside only when
   lmm can tell it is the mod's: files a mod creates in its own folders -
   folders lmm created for that mod, which no other mod has ever deployed
-  into - are found; files it writes into the game's folders are found only where lmm
+  into, other than the folders where the game's mods install - are found,
+  except mod content (a file of a kind lmm deployed there, such as an
+  `.archive` you added by hand); files it writes into the game's folders are found only where lmm
   knows the mod's naming convention (a script extender plugin's
   ini/toml/json/log, an MCM settings file, a BepInEx plugin's
   `<GUID>.cfg`, the GUID read from the plugin DLL's own `[BepInPlugin]`
