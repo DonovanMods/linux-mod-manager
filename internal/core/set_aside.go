@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"golang.org/x/sys/unix"
 )
 
 // SetAsidePurposeFreshInstall is a fresh install's set-aside: the files a
@@ -272,75 +273,128 @@ func restoreSetAsideFile(dir string, f SetAsideFile) error {
 
 // moveFile moves the regular file src to dst, creating dst's folder and
 // refusing to replace anything at dst. A rename does it within one
-// filesystem; across two, the file is copied, the copy checked against
-// the original, and only then the original removed. renamed reports which.
+// filesystem; across two, the file is copied to a temporary name beside
+// dst, the copy checked against the original and synced, renamed into
+// place, and only then the original removed - so a crash at any point
+// leaves the original whole, and never a partial file under dst's name.
+// renamed reports which.
 func moveFile(src, dst string) (renamed bool, err error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return false, err
 	}
-	if _, err := os.Lstat(dst); err == nil {
-		return false, fmt.Errorf("%s already exists", dst)
-	}
-	// os.Rename replaces an existing dst; the Lstat above is the refusal,
-	// and the window between them is lmm's own folder or a path the plan
-	// found empty.
-	err = os.Rename(src, dst)
+	err = renameNoReplace(src, dst)
 	if err == nil {
+		syncDir(filepath.Dir(dst))
 		return true, nil
+	}
+	if errors.Is(err, fs.ErrExist) {
+		return false, fmt.Errorf("%s already exists", dst)
 	}
 	if !errors.Is(err, syscall.EXDEV) {
 		return false, err
 	}
-	if err := copyVerified(src, dst); err != nil {
-		_ = os.Remove(dst)
+	tmp, err := copyToTemp(src, filepath.Dir(dst))
+	if err != nil {
 		return false, err
 	}
+	if err := renameNoReplace(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		if errors.Is(err, fs.ErrExist) {
+			return false, fmt.Errorf("%s already exists", dst)
+		}
+		return false, err
+	}
+	syncDir(filepath.Dir(dst))
 	if err := os.Remove(src); err != nil {
+		// The original stays where it was; the verified copy goes.
 		_ = os.Remove(dst)
 		return false, err
 	}
 	return false, nil
 }
 
-// copyVerified copies the regular file src to a new file dst - mode and
-// modification time kept, synced - and checks the copy's content against
-// the original.
-func copyVerified(src, dst string) error {
+// renameNoReplace renames src to dst unless something is at dst: the
+// kernel's renameat2(RENAME_NOREPLACE), so nothing that appears at dst
+// between a check and the rename is ever replaced. A filesystem without
+// it gets a hard link and an unlink, which refuse an existing dst the
+// same way. A variable, so a test can stand in a rename across
+// filesystems.
+var renameNoReplace = func(src, dst string) error {
+	err := unix.Renameat2(unix.AT_FDCWD, src, unix.AT_FDCWD, dst, unix.RENAME_NOREPLACE)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EOPNOTSUPP) {
+		return &os.LinkError{Op: "rename", Old: src, New: dst, Err: err}
+	}
+	if err := os.Link(src, dst); err != nil {
+		return err
+	}
+	if err := os.Remove(src); err != nil {
+		_ = os.Remove(dst)
+		return err
+	}
+	return nil
+}
+
+// syncDir flushes dir's entries to disk, so a rename into it survives a
+// crash; best effort.
+func syncDir(dir string) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	_ = d.Sync()
+	_ = d.Close()
+}
+
+// copyToTemp copies the regular file src to a new temporary file in dir -
+// mode and modification time kept, synced - checks the copy's content
+// against the original, and returns its path. On any failure nothing is
+// left in dir.
+func copyToTemp(src, dir string) (tmp string, err error) {
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = in.Close() }()
 	info, err := in.Stat()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", src)
+		return "", fmt.Errorf("%s is not a regular file", src)
 	}
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+	out, err := os.CreateTemp(dir, ".lmm-move-*")
 	if err != nil {
-		return err
+		return "", err
 	}
+	tmp = out.Name()
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp)
+		}
+	}()
 	_, cerr := io.Copy(out, in)
+	merr := out.Chmod(info.Mode().Perm())
 	serr := out.Sync()
 	clerr := out.Close()
-	if err := errors.Join(cerr, serr, clerr); err != nil {
-		return err
+	if err := errors.Join(cerr, merr, serr, clerr); err != nil {
+		return "", err
 	}
-	_ = os.Chtimes(dst, info.ModTime(), info.ModTime())
+	_ = os.Chtimes(tmp, info.ModTime(), info.ModTime())
 	want, wantSize, err := hashFile(src)
 	if err != nil {
-		return err
+		return "", err
 	}
-	got, gotSize, err := hashFile(dst)
+	got, gotSize, err := hashFile(tmp)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if want != got || wantSize != gotSize {
-		return fmt.Errorf("the copy of %s does not match the original", src)
+		return "", fmt.Errorf("the copy of %s does not match the original", src)
 	}
-	return nil
+	return tmp, nil
 }
 
 // pruneEmptyLeftoverDirs removes the folders moving files emptied: each
