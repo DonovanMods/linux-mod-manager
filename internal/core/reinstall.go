@@ -576,6 +576,8 @@ type SetAsideKeptError struct {
 	SetAside *SetAsideSummary
 }
 
+// Error is the failure, then where the files are and how to put them
+// back.
 func (e *SetAsideKeptError) Error() string {
 	return fmt.Sprintf("%v - %s", e.Err, e.SetAside.Note)
 }
