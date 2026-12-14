@@ -143,6 +143,8 @@ type freshInstall struct {
 	// committed marks the new install in place: a failure after it keeps
 	// the leftovers set aside.
 	committed bool
+	// hook is the Service's freshInstallHook: nil in production.
+	hook func(stage string) error
 }
 
 // answerFirst drops the recorded choices from fx, so the installer is
@@ -166,7 +168,18 @@ func (f *freshInstall) setAsideNow(ctx context.Context) error {
 		return nil
 	}
 	f.ran = true
-	return f.setAside(ctx)
+	if err := f.setAside(ctx); err != nil {
+		return err
+	}
+	return f.at("set-aside")
+}
+
+// at calls the test hook, if any, at stage.
+func (f *freshInstall) at(stage string) error {
+	if f == nil || f.hook == nil {
+		return nil
+	}
+	return f.hook(stage)
 }
 
 // commit marks the new install in place.
@@ -297,20 +310,28 @@ func reinstallNote(p *ReinstallPlan) string {
 // *FomodChoicesRequiredError until opts.Fomod answers it, and a conflict
 // with *ConflictError until opts.AcceptConflicts - both having written
 // nothing. A failure before the new install is in place puts the files it
-// set aside back.
+// set aside back; one after it, or a set-aside file that could not be put
+// back, is a *SetAsideKeptError naming where they are - and the result's
+// SetAside says so too. One mutation slot covers it all: the install, the
+// set-aside, and the putting back.
 //
 // sink may be nil.
 func (s *Service) ApplyReinstall(ctx context.Context, game *domain.Game, plan *ReinstallPlan, opts ReinstallOptions, sink EventSink) (*ReinstallResult, error) {
 	if plan == nil {
 		return &ReinstallResult{}, errors.New("reinstall plan is nil: call PlanReinstall first")
 	}
+	release, err := s.beginOp(ctx)
+	if err != nil {
+		return &ReinstallResult{}, err
+	}
+	defer release()
 	row := plan.Mod
 	result := &ReinstallResult{
 		Mod:  domain.ModReference{SourceID: row.SourceID, ModID: row.ID, Version: row.Version},
 		Name: row.Name, FromVersion: row.Version, Version: row.Version,
 		Fresh: plan.Fresh, FromCache: plan.FromCache,
 	}
-	fresh := &freshInstall{firstFomod: plan.AsksInstaller}
+	fresh := &freshInstall{firstFomod: plan.AsksInstaller, hook: s.freshInstallHook}
 	var sa *setAside
 	if plan.Fresh && plan.SetAside != nil {
 		result.Note = plan.SetAside.Note
@@ -332,11 +353,10 @@ func (s *Service) ApplyReinstall(ctx context.Context, game *domain.Game, plan *R
 		}
 	}
 
-	var err error
 	switch {
 	case plan.Update != nil:
 		var up *UpdateApplyResult
-		up, err = s.ApplyUpdate(ctx, game, plan.Update, UpdateOptions{Force: opts.Force, SkipHooks: opts.SkipHooks, Fomod: opts.Fomod, fresh: fresh}, sink)
+		up, err = s.applyUpdate(ctx, game, plan.Update, UpdateOptions{Force: opts.Force, SkipHooks: opts.SkipHooks, Fomod: opts.Fomod, fresh: fresh}, sink)
 		if up != nil {
 			result.Warnings = append(result.Warnings, up.Warnings...)
 			result.Notes = append(result.Notes, up.Notes...)
@@ -353,7 +373,7 @@ func (s *Service) ApplyReinstall(ctx context.Context, game *domain.Game, plan *R
 		if len(row.FileIDs) > 0 {
 			fileIDs = row.FileIDs
 		}
-		in, err = s.ApplyInstall(ctx, game, plan.install, InstallOptions{
+		in, err = s.applyInstall(ctx, game, plan.install, InstallOptions{
 			TargetFileIDs: fileIDs, Fomod: opts.Fomod, AcceptConflicts: opts.AcceptConflicts,
 			Force: opts.Force, SkipHooks: opts.SkipHooks, SkipVerify: opts.SkipVerify,
 			fresh: fresh, reinstall: true,
@@ -368,19 +388,55 @@ func (s *Service) ApplyReinstall(ctx context.Context, game *domain.Game, plan *R
 			}
 		}
 	}
+	if err == nil && fresh.committed {
+		err = fresh.at("committed")
+	}
 	if err != nil {
-		if sa != nil && !fresh.committed {
-			if uerr := sa.undo(); uerr != nil {
-				err = errors.Join(err, fmt.Errorf("putting the set-aside files back: %w (they are kept in %s)", uerr, sa.dir))
-			}
+		if sa == nil {
+			return result, err
 		}
-		return result, err
+		if !fresh.committed {
+			// Still inside the op: nothing else runs before the files are
+			// back.
+			if herr := fresh.at("undo"); herr != nil {
+				err = errors.Join(err, herr)
+			}
+			uerr := sa.undo()
+			if uerr == nil {
+				return result, err
+			}
+			err = errors.Join(err, fmt.Errorf("putting the set-aside files back: %w", uerr))
+		}
+		result.SetAside = setAsideSummary(sa)
+		return result, &SetAsideKeptError{Err: err, SetAside: result.SetAside}
 	}
 	if sa != nil {
 		result.SetAside = setAsideSummary(sa)
 	}
 	return result, nil
 }
+
+// SetAsideKeptError is a fresh install that failed with files still set
+// aside (#689 review B4): after its new install was in place, or with a
+// file it could not put back. Error names where they are and the command
+// that puts them back; Details is the set-aside itself, as a result
+// reports it.
+type SetAsideKeptError struct {
+	// Err is the failure.
+	Err error
+	// SetAside is what stays set aside.
+	SetAside *SetAsideSummary
+}
+
+func (e *SetAsideKeptError) Error() string {
+	return fmt.Sprintf("%v - %s", e.Err, e.SetAside.Note)
+}
+
+// Unwrap is the failure.
+func (e *SetAsideKeptError) Unwrap() error { return e.Err }
+
+// Details is the --json error envelope's: the set-aside.
+func (e *SetAsideKeptError) Details() any { return e.SetAside }
 
 // setAsideSummary is sa as a result reports it.
 func setAsideSummary(sa *setAside) *SetAsideSummary {
@@ -398,12 +454,9 @@ func setAsideSummary(sa *setAside) *SetAsideSummary {
 // the install hooks around a Replace of the deployment by the same entry,
 // which places every file again - and, for a fresh install, sets the
 // leftovers aside right before it.
+//
+// The caller holds the mutation slot.
 func (s *Service) applyReinstallFromCache(ctx context.Context, game *domain.Game, plan *ReinstallPlan, opts ReinstallOptions, fresh *freshInstall, result *ReinstallResult, sink EventSink) error {
-	release, err := s.beginOp(ctx)
-	if err != nil {
-		return err
-	}
-	defer release()
 	emit := func(e Event) {
 		if sink != nil {
 			sink(e)

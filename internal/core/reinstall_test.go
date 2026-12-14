@@ -325,3 +325,151 @@ func TestReinstall_StalePlanIsRefused(t *testing.T) {
 	assert.ErrorIs(t, err, core.ErrStalePlan)
 	assert.Equal(t, "x", f.deployed(t, "MyMod/settings.ini"), "nothing set aside")
 }
+
+// installedWithLeftovers is a fixture whose mod2 1.0 is installed (two
+// files, so an uninstall can be interrupted between them) and has made two
+// files at runtime; 2.0 is served for the update path.
+func installedWithLeftovers(t *testing.T) *fomodFixture {
+	t.Helper()
+	f := newReinstallFixture(t)
+	f.mock.AddDownload("mod2", createTestZipBytes(t, map[string]string{"MyMod/mod2.esp": "ESP-v1", "MyMod/mod2.bsa": "BSA-v1"}))
+	f.mock.AddMod("g1", &domain.Mod{ID: "mod2", SourceID: "src", Name: "Mod mod2", Version: "1.0", GameID: "g1"})
+	_, err := f.install(t, "mod2", nil)
+	require.NoError(t, err)
+	f.write(t, "MyMod/settings.ini", "made at runtime")
+	f.write(t, "MyMod/cache/blob.bin", "cache")
+	return f
+}
+
+// assertNothingSetAside: every leftover is where it was, the installed
+// version's files too, and no set-aside is kept.
+func (f *fomodFixture) assertNothingSetAside(t *testing.T) {
+	t.Helper()
+	assert.Equal(t, "made at runtime", f.deployed(t, "MyMod/settings.ini"))
+	assert.Equal(t, "cache", f.deployed(t, "MyMod/cache/blob.bin"))
+	assert.False(t, f.svc.HasSetAside("g1", "src", "mod2"), "the set-aside is gone with its files back")
+	entries, _ := os.ReadDir(filepath.Join(f.svc.DataDirForTest(), "set-aside", "g1"))
+	assert.Empty(t, entries)
+}
+
+// TestReinstall_AFailureAfterTheSetAsidePutsEveryFileBack (#689 review B1,
+// B8): a fresh install that fails once the leftovers are moved - from the
+// cache, by download, or as an update - puts every one back, with the
+// mutation slot held from the set-aside through the undo.
+func TestReinstall_AFailureAfterTheSetAsidePutsEveryFileBack(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		popts core.ReinstallPlanOptions
+		setup func(t *testing.T, f *fomodFixture)
+	}{
+		{"from the cache", core.ReinstallPlanOptions{Fresh: true}, nil},
+		{"by download", core.ReinstallPlanOptions{Fresh: true}, func(t *testing.T, f *fomodFixture) {
+			row, err := f.svc.GetInstalledMod(context.Background(), "src", "mod2", "g1", "default")
+			require.NoError(t, err)
+			require.NoError(t, f.svc.GetGameCache(f.game).Delete(cacheKeyOf(row)))
+		}},
+		{"as an update", core.ReinstallPlanOptions{Fresh: true, Update: true}, func(t *testing.T, f *fomodFixture) {
+			f.mock.AddDownload("mod2", createTestZipBytes(t, map[string]string{"MyMod/mod2.esp": "ESP-v2"}))
+			f.mock.AddMod("g1", &domain.Mod{ID: "mod2", SourceID: "src", Name: "Mod mod2", Version: "2.0", GameID: "g1"})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := installedWithLeftovers(t)
+			if tc.setup != nil {
+				tc.setup(t, f)
+			}
+			held := map[string]bool{}
+			f.svc.SetFreshInstallHookForTest(func(stage string) error {
+				held[stage] = !f.svc.OpSlotFreeForTest()
+				if stage == "set-aside" {
+					assert.NoFileExists(t, filepath.Join(f.gameDir, "MyMod", "settings.ini"), "moved by now")
+					return errors.New("injected failure")
+				}
+				return nil
+			})
+			_, res, err := f.reinstall(t, "mod2", tc.popts, core.ReinstallOptions{})
+			require.ErrorContains(t, err, "injected failure")
+			assert.Nil(t, res.SetAside, "nothing stays set aside")
+			assert.Equal(t, map[string]bool{"set-aside": true, "undo": true}, held, "one op covers the set-aside and the undo")
+			f.assertNothingSetAside(t)
+			// The installed version's link stays (the download case removed
+			// the cache entry it points into, so only the link is checked).
+			_, err = os.Lstat(filepath.Join(f.gameDir, "MyMod", "mod2.esp"))
+			assert.NoError(t, err, "the installed version stays")
+		})
+	}
+}
+
+// TestReinstall_CancelledAfterTheSetAsidePutsEveryFileBack (Ruling 16): a
+// fresh install cancelled the moment its leftovers are moved - before the
+// old version's files are replaced - ends with the leftovers back, the
+// installed version and its records as they were, and nothing set aside.
+func TestReinstall_CancelledAfterTheSetAsidePutsEveryFileBack(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		popts core.ReinstallPlanOptions
+		setup func(t *testing.T, f *fomodFixture)
+	}{
+		{"from the cache", core.ReinstallPlanOptions{Fresh: true}, nil},
+		{"as an update", core.ReinstallPlanOptions{Fresh: true, Update: true}, func(t *testing.T, f *fomodFixture) {
+			f.mock.AddDownload("mod2", createTestZipBytes(t, map[string]string{"MyMod/mod2.esp": "ESP-v2"}))
+			f.mock.AddMod("g1", &domain.Mod{ID: "mod2", SourceID: "src", Name: "Mod mod2", Version: "2.0", GameID: "g1"})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := installedWithLeftovers(t)
+			if tc.setup != nil {
+				tc.setup(t, f)
+			}
+			plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", tc.popts)
+			require.NoError(t, err)
+			require.Len(t, plan.SetAside.Files, 2)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			f.svc.SetFreshInstallHookForTest(func(stage string) error {
+				if stage == "set-aside" {
+					cancel()
+				}
+				return nil
+			})
+			res, err := f.svc.ApplyReinstall(ctx, f.game, plan, core.ReinstallOptions{}, nil)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, context.Canceled)
+			assert.Nil(t, res.SetAside)
+			f.assertNothingSetAside(t)
+			assert.Equal(t, "ESP-v1", f.deployed(t, "MyMod/mod2.esp"))
+			rows, err := f.svc.GetDeployedFilesForMod(context.Background(), "g1", "default", "src", "mod2")
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []string{"MyMod/mod2.esp", "MyMod/mod2.bsa"}, rows)
+			row, err := f.svc.GetInstalledMod(context.Background(), "src", "mod2", "g1", "default")
+			require.NoError(t, err)
+			assert.Equal(t, "1.0", row.Version)
+		})
+	}
+}
+
+// TestReinstall_AFailureAfterTheNewInstallReportsTheSetAside (#689 review
+// B4): once the new version is in place the leftovers stay set aside, so an
+// error after that point still says where they are and how to put them
+// back - in the error itself, its details, and the result.
+func TestReinstall_AFailureAfterTheNewInstallReportsTheSetAside(t *testing.T) {
+	f := installedWithLeftovers(t)
+	f.svc.SetFreshInstallHookForTest(func(stage string) error {
+		if stage == "committed" {
+			return errors.New("injected late failure")
+		}
+		return nil
+	})
+	_, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+	require.ErrorContains(t, err, "injected late failure")
+	var kept *core.SetAsideKeptError
+	require.ErrorAs(t, err, &kept)
+	require.NotNil(t, kept.SetAside)
+	assert.Equal(t, kept.SetAside, res.SetAside)
+	assert.Contains(t, err.Error(), kept.SetAside.Dir)
+	assert.Contains(t, err.Error(), "`lmm mod restore-set-aside mod2`")
+	assert.Equal(t, kept.SetAside, kept.Details())
+	assert.True(t, f.svc.HasSetAside("g1", "src", "mod2"))
+	assert.Empty(t, f.deployed(t, "MyMod/settings.ini"))
+}

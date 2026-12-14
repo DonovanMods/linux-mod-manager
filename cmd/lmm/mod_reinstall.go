@@ -240,6 +240,9 @@ func renderReinstallResult(r *core.ReinstallResult) {
 	if r.SetAside != nil {
 		fmt.Printf("  %s\n", r.SetAside.Note)
 	}
+	if r.Note != "" {
+		fmt.Printf("  %s\n", domain.SanitizeLine(r.Note))
+	}
 	for _, rf := range r.ReplacedFiles {
 		fmt.Fprintf(os.Stderr, "Warning: %s\n", rf.Note)
 	}

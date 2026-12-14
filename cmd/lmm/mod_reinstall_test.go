@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -111,4 +112,50 @@ func TestJSONGolden_ModReinstall(t *testing.T) {
 		out = setAsideStamp.ReplaceAllString(out, "<STAMP>")
 		assertJSONCLIGolden(t, "mod_restore_set_aside", out, dataDir, "<DATA>", game.ModPath, "<GAME>")
 	})
+}
+
+// TestRenderReinstallResult_PrintsTheNote (#689 review C3): the sentence
+// about files lmm could not attribute reaches the terminal after a fresh
+// install, not only its plan.
+func TestRenderReinstallResult_PrintsTheNote(t *testing.T) {
+	out := captureStdout(t, func() error {
+		renderReinstallResult(&core.ReinstallResult{Name: "Mod A", Version: "1.0", FromVersion: "1.0", Fresh: true,
+			Note: "lmm cannot tell which files Mod A made in the game's own folders."})
+		return nil
+	})
+	assert.Contains(t, out, "Installed fresh: Mod A 1.0")
+	assert.Contains(t, out, "  lmm cannot tell which files Mod A made in the game's own folders.")
+}
+
+// TestReportError_JSON_SetAsideKeptError (#689 review B4): a fresh install
+// that failed with files still set aside carries the set-aside to the
+// envelope, and its sentence says where they are and how to put them back.
+func TestReportError_JSON_SetAsideKeptError(t *testing.T) {
+	withJSONOutput(t)
+	sa := &core.SetAsideSummary{
+		Dir:     "/data/lmm/set-aside/g1/20261214T120000Z-src-a",
+		Files:   []core.SetAsideFile{{Path: "MyMod/settings.ini", Original: "/game/MyMod/settings.ini", Stored: "mod_path/MyMod/settings.ini", Size: 4, Reason: core.LeftoverByBaseline}},
+		Restore: "lmm mod restore-set-aside a",
+		Note:    "Set aside 1 file Mod A made in /data/lmm/set-aside/g1/20261214T120000Z-src-a; `lmm mod restore-set-aside a` puts it back.",
+	}
+	err := &core.SetAsideKeptError{Err: errors.New("updating profile: disk full"), SetAside: sa}
+	out := captureStdout(t, func() error { reportError(err); return nil })
+	assert.Equal(t, `{
+  "error": "updating profile: disk full - Set aside 1 file Mod A made in /data/lmm/set-aside/g1/20261214T120000Z-src-a; `+"`lmm mod restore-set-aside a`"+` puts it back.",
+  "details": {
+    "dir": "/data/lmm/set-aside/g1/20261214T120000Z-src-a",
+    "files": [
+      {
+        "path": "MyMod/settings.ini",
+        "original": "/game/MyMod/settings.ini",
+        "stored": "mod_path/MyMod/settings.ini",
+        "size": 4,
+        "reason": "baseline"
+      }
+    ],
+    "restore": "lmm mod restore-set-aside a",
+    "note": "Set aside 1 file Mod A made in /data/lmm/set-aside/g1/20261214T120000Z-src-a; `+"`lmm mod restore-set-aside a`"+` puts it back."
+  }
+}
+`, out)
 }

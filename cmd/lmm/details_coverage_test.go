@@ -83,6 +83,9 @@ var detailsCoverage = map[string]string{
 	"core.FomodChoicesRequiredError": "TestReportError_JSON_FomodChoicesRequiredError",
 	"core.PluginOrderCycleError":     "TestReportError_JSON_PluginOrderCycleError",
 	"core.FomodInstallError":         "TestReportError_JSON_FomodInstallError",
+	// #689 review B4: a fresh install that failed with files still set
+	// aside - where they are, and the command that puts them back.
+	"core.SetAsideKeptError": "TestReportError_JSON_SetAsideKeptError",
 	// #317's cross-process mutation refusal: the holder's pid/started_at
 	// reach the envelope as data, not only as the sentence.
 	"core.OperationInProgressError": "TestReportError_JSON_OperationInProgressError",
