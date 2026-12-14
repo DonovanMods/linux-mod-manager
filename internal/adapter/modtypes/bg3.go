@@ -95,10 +95,10 @@ var bg3Structural = []string{"", "Public", "Mods", "Generated", "Localization"}
 
 var _ adapter.StructuralDirs = (*BG3)(nil)
 
-// StructuralDir reports whether rel is one of the Data/ folders Baldur's
-// Gate 3's loose mods share (#689 review).
-func (*BG3) StructuralDir(_ *domain.Game, rel string) bool {
-	return adapter.FoldDir(rel, bg3Structural)
+// StructuralDir reports whether rel, under the mod_path (Data/), is one of
+// the folders Baldur's Gate 3's loose mods share (#689 review).
+func (*BG3) StructuralDir(_ *domain.Game, root adapter.DeployRoot, rel string) bool {
+	return root == adapter.RootModPath && adapter.FoldDir(rel, bg3Structural)
 }
 
 // Label returns the display name a frontend shows.

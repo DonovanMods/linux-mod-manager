@@ -436,23 +436,36 @@ func anyUnder(sorted []string, dir string) bool {
 }
 
 // structural reports whether dir is where mods install (#689 review): a
-// directory the adapter marks structural under the mod_path, or one of
-// its file load orders' directories - whoever created it.
+// directory the adapter marks structural under the root it is under - the
+// mod_path, the install_path (#629's game-root deploys), each asked
+// relative to itself - or one of its file load orders' directories,
+// whoever created it.
 func (a *leftoverScan) structural(dir string) bool {
 	if a.loadOrderDirs[a.physPath(dir)] {
 		return true
 	}
-	if a.structurer == nil || !under(dir, a.game.ModPath) {
+	if a.structurer == nil {
 		return false
 	}
-	rel, err := filepath.Rel(filepath.Clean(a.game.ModPath), dir)
-	if err != nil {
-		return true
+	for _, r := range []struct {
+		root string
+		wire domain.DeployRoot
+	}{{a.game.ModPath, domain.RootModPath}, {a.game.InstallPath, domain.RootInstallPath}} {
+		if !under(dir, r.root) {
+			continue
+		}
+		rel, err := filepath.Rel(filepath.Clean(r.root), dir)
+		if err != nil {
+			return true
+		}
+		if rel == "." {
+			rel = ""
+		}
+		if a.structurer.StructuralDir(a.game, r.wire, filepath.ToSlash(rel)) {
+			return true
+		}
 	}
-	if rel == "." {
-		rel = ""
-	}
-	return a.structurer.StructuralDir(a.game, filepath.ToSlash(rel))
+	return false
 }
 
 // modsOwn reports whether dir is the mod's own by baseline (this file's

@@ -128,3 +128,18 @@ func TestBG3_PakLoadOrder(t *testing.T) {
 	assert.True(t, s.Covers("MyMod.PAK"))
 	assert.False(t, s.Covers("info.json"))
 }
+
+// #689 final review: the Witcher 3's structural folders are named under the
+// root each lives under - its catalog mod_path is mods/, and dlc/ and
+// bin/config/... are at the game root.
+func TestWitcher3_StructuralDirsByRoot(t *testing.T) {
+	a, g := Witcher3(), &domain.Game{ID: "witcher3", InstallPath: "/w3", ModPath: "/w3/mods"}
+	assert.True(t, a.StructuralDir(g, adapter.RootModPath, ""))
+	assert.False(t, a.StructuralDir(g, adapter.RootModPath, "modMenu"), "a mod's folder under mods/ is its own")
+	for _, d := range []string{"mods", "Mods", "dlc", "bin/x64", "bin/config/r4game/user_config_matrix/pc"} {
+		assert.True(t, a.StructuralDir(g, adapter.RootInstallPath, d), d)
+		assert.False(t, a.StructuralDir(g, adapter.RootModPath, d), "under mods/ %s is a mod's folder", d)
+	}
+	assert.False(t, a.StructuralDir(g, adapter.RootInstallPath, "dlc/dlcMenu"), "a dlc<Name> is its mod's own")
+	assert.False(t, BaldursGate3().StructuralDir(g, adapter.RootInstallPath, "Public"), "Baldur's Gate 3 names Data/'s folders only")
+}

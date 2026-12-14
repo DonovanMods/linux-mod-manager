@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
@@ -42,10 +43,14 @@ type LeftoverAttributor interface {
 // naming conventions may declare its folders alone. Core also treats the
 // directory of every file load order the adapter declares as one.
 type StructuralDirs interface {
-	// StructuralDir reports whether rel, a mod_path-relative directory
-	// (slash-separated, "" for the mod_path itself), is one of g's
-	// structural directories.
-	StructuralDir(g *domain.Game, rel string) bool
+	// StructuralDir reports whether rel, a directory relative to root
+	// (slash-separated, "" for the root itself), is one of g's structural
+	// directories. Core asks with RootModPath for a directory under the
+	// mod_path and with RootInstallPath for one under the install_path
+	// (#629's game-root deploys) - both, for a mod_path inside the
+	// install_path - so an adapter names each folder relative to the root
+	// it knows it by, and answers false for a root it names none under.
+	StructuralDir(g *domain.Game, root DeployRoot, rel string) bool
 }
 
 // LeftoverRequest is what AttributeLeftovers is asked about. Every path is
@@ -75,6 +80,20 @@ type LeftoverClaim struct {
 	// Rule names the convention that claims it ("skse-plugin-config"), for
 	// the reason core records with it.
 	Rule string
+}
+
+// GameFolder reports whether root is g's game folder, the root a table of
+// game-folder-relative directories (Cyberpunk 2077's, BepInEx's) names its
+// folders under: the install_path, or the mod_path when it is the
+// install_path, or when no install_path is known.
+func GameFolder(g *domain.Game, root DeployRoot) bool {
+	switch root {
+	case RootInstallPath:
+		return true
+	case RootModPath:
+		return g.InstallPath == "" || filepath.Clean(g.ModPath) == filepath.Clean(g.InstallPath)
+	}
+	return false
 }
 
 // FoldDir reports whether rel, a slash-separated relative directory, is

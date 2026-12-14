@@ -13,9 +13,11 @@ import (
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/bethesda"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/cyberpunk2077"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/modtypes"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/clrmeta/clrmetatest"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/source/steam"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 
 	"github.com/stretchr/testify/assert"
@@ -549,4 +551,42 @@ func TestAttributeLeftovers_ContentIsNotALeftover(t *testing.T) {
 		"MyMod/a.log":          core.LeftoverByBaseline,
 		"MyMod/cache/blob.bin": core.LeftoverByBaseline,
 	}, got)
+}
+
+// #689 final review: an adapter names a structural folder relative to the
+// root it lives under. The Witcher 3's catalog mod_path is mods/, and its
+// dlc/ and bin/config/... folders are game-root deploys (witcher3tl): they
+// are where every such mod installs, whoever created them, while the
+// mod's own dlc/dlcMenu is still its own.
+func TestAttributeLeftovers_GameRootInstallLocationsUnderTheCatalogsModPath(t *testing.T) {
+	known, err := steam.LoadKnownGames(t.TempDir())
+	require.NoError(t, err)
+	w3, ok := known["292030"]
+	require.True(t, ok, "The Witcher 3 is in the Steam catalog")
+	require.Equal(t, modtypes.Witcher3ID, w3.Adapter)
+
+	svc := newFlowsTestService(t)
+	game := typedGameUnder(t, svc, modtypes.Witcher3(), w3.ModPath, "witcher3")
+	seedTypedMod(t, svc, game, "a", "witcher3tl", map[string][]byte{
+		"mods/modMenu/content/blob0.bundle":                   []byte("bundle"),
+		"dlc/dlcMenu/content/blob1.bundle":                    []byte("bundle"),
+		"bin/config/r4game/user_config_matrix/pc/modMenu.xml": []byte("menu"),
+	})
+	_, err = svc.DeployProfile(context.Background(), game, "default", core.DeployOptions{}, nil)
+	require.NoError(t, err)
+	pc := filepath.Join(game.InstallPath, "bin", "config", "r4game", "user_config_matrix", "pc")
+	b, err := svc.DirBaselineForTest(context.Background(), game.ID, pc)
+	require.NoError(t, err)
+	require.True(t, b.Created, "lmm created bin/config/r4game/user_config_matrix/pc for a")
+	writeStock(t, filepath.Join(pc, "notes.txt"), "the user's")
+	writeStock(t, filepath.Join(game.InstallPath, "bin", "config", "user.txt"), "the user's")
+	writeStock(t, filepath.Join(game.InstallPath, "dlc", "notes.txt"), "the user's")
+	writeStock(t, filepath.Join(game.InstallPath, "dlc", "dlcMenu", "settings.ini"), "a's")
+	writeStock(t, filepath.Join(game.ModPath, "modMenu", "settings.ini"), "a's")
+
+	got, _ := leftoverPaths(t, svc, game, "a")
+	assert.Equal(t, map[string]string{
+		"<game root>/dlc/dlcMenu/settings.ini": core.LeftoverByBaseline,
+		"modMenu/settings.ini":                 core.LeftoverByBaseline,
+	}, got, "dlc/ and bin/config/... are where every Witcher 3 mod installs; dlc/dlcMenu and mods/modMenu are a's own")
 }

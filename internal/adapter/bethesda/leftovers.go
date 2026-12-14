@@ -34,10 +34,12 @@ var scriptExtenders = []string{"SKSE", "F4SE", "SFSE"}
 // writes beside its DLL: its settings, its log.
 var pluginSideFiles = []string{".ini", ".toml", ".json", ".log"}
 
-// StructuralDir reports whether rel is one of the game's structural Data/
-// folders (#689).
-func (*Adapter) StructuralDir(_ *domain.Game, rel string) bool {
-	return adapter.FoldDir(rel, structuralDirs)
+// StructuralDir reports whether rel, under the mod_path (Data/), is one of
+// the game's structural Data/ folders (#689). It names none at the game
+// root: what a root mod (an ENB, a script extender's loader) brings there
+// is its own.
+func (*Adapter) StructuralDir(_ *domain.Game, root adapter.DeployRoot, rel string) bool {
+	return root == adapter.RootModPath && adapter.FoldDir(rel, structuralDirs)
 }
 
 // AttributeLeftovers claims, for a mod's deployed files (#689):

@@ -9,8 +9,10 @@ import (
 
 var _ adapter.LeftoverAttributor = (*Adapter)(nil)
 
-// structuralDirs are BepInEx's own folders (#689), mod_path-relative,
-// compared case-insensitively: every plugin deploys into them.
+// structuralDirs are BepInEx's own folders (#689), relative to the game
+// folder (BepInEx content is game-root-relative; the catalog's mod_path is
+// the game folder), compared case-insensitively: every plugin deploys
+// into them.
 var structuralDirs = []string{
 	"", "BepInEx", "BepInEx/plugins", "BepInEx/config", "BepInEx/patchers",
 	"BepInEx/core", "BepInEx/monomod", "BepInEx/cache",
@@ -19,9 +21,10 @@ var structuralDirs = []string{
 // configDir is where BepInEx writes each plugin's configuration.
 const configDir = "BepInEx/config"
 
-// StructuralDir reports whether rel is one of BepInEx's own folders.
-func (*Adapter) StructuralDir(_ *domain.Game, rel string) bool {
-	return adapter.FoldDir(rel, structuralDirs)
+// StructuralDir reports whether rel, under the game folder, is one of
+// BepInEx's own folders.
+func (*Adapter) StructuralDir(g *domain.Game, root adapter.DeployRoot, rel string) bool {
+	return adapter.GameFolder(g, root) && adapter.FoldDir(rel, structuralDirs)
 }
 
 // AttributeLeftovers claims a leftover BepInEx/config/<GUID>.cfg for the

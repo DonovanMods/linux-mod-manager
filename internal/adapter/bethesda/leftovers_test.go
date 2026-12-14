@@ -58,9 +58,10 @@ func TestAttributeLeftovers_NothingForOtherFiles(t *testing.T) {
 func TestStructuralDir(t *testing.T) {
 	a, g := New(), &domain.Game{ID: "skyrim-se"}
 	for _, d := range []string{"", "SKSE", "skse/plugins", "SKSE/Plugins", "F4SE/Plugins", "MCM", "MCM/Config", "MCM/Settings", "Scripts", "meshes", "Textures", "Interface", "Sound/Voice"} {
-		assert.True(t, a.StructuralDir(g, d), d)
+		assert.True(t, a.StructuralDir(g, adapter.RootModPath, d), d)
+		assert.False(t, a.StructuralDir(g, adapter.RootInstallPath, d), "the folders are Data/'s, not the game root's: %s", d)
 	}
 	for _, d := range []string{"SKSE/Plugins/MyMod", "MCM/Config/MyMod", "meshes/mymod", "Scripts/Source/x"} {
-		assert.False(t, a.StructuralDir(g, d), d)
+		assert.False(t, a.StructuralDir(g, adapter.RootModPath, d), d)
 	}
 }

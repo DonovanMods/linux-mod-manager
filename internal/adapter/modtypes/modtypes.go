@@ -71,8 +71,8 @@ type Adapter struct {
 	label string
 	types map[string]adapter.DeployRoot
 	// structural are the folders the game's mods install into (#689
-	// review), mod_path-relative.
-	structural []string
+	// review), relative to the root each is under.
+	structural map[adapter.DeployRoot][]string
 }
 
 // Compile-time proof of the capabilities the package documents.
@@ -88,17 +88,26 @@ func Witcher3() *Adapter {
 	return &Adapter{id: Witcher3ID, label: "The Witcher 3 (Vortex mod types)", types: map[string]adapter.DeployRoot{
 		"witcher3tl": adapter.RootInstallPath,
 		"dinput":     adapter.RootInstallPath,
-	}, structural: []string{
-		"", "Mods", "dlc", "bin", "bin/x64", "bin/config", "bin/config/r4game",
-		"bin/config/r4game/user_config_matrix", "bin/config/r4game/user_config_matrix/pc",
+	}, structural: map[adapter.DeployRoot][]string{
+		// The catalog's mod_path is the game's mods/ folder: every mod's
+		// folder is a mod's own under it.
+		adapter.RootModPath: {""},
+		// The game folder: mods/, and the folders witcher3tl and dinput
+		// mods share there - dlc/ (each mod's dlc<Name> is its own), the
+		// script and menu mods' bin/config/r4game/user_config_matrix/pc,
+		// dinput's bin/x64.
+		adapter.RootInstallPath: {
+			"", "mods", "dlc", "bin", "bin/x64", "bin/config", "bin/config/r4game",
+			"bin/config/r4game/user_config_matrix", "bin/config/r4game/user_config_matrix/pc",
+		},
 	}}
 }
 
-// StructuralDir reports whether rel is one of the folders the game's mods
-// install into (#689 review): the Witcher 3's Mods/, dlc/ and the folders
-// its script and input mods share.
-func (a *Adapter) StructuralDir(_ *domain.Game, rel string) bool {
-	return adapter.FoldDir(rel, a.structural)
+// StructuralDir reports whether rel, under root, is one of the folders the
+// game's mods install into (#689 review): the Witcher 3's mods/, dlc/ and
+// the folders its script and input mods share.
+func (a *Adapter) StructuralDir(_ *domain.Game, root adapter.DeployRoot, rel string) bool {
+	return adapter.FoldDir(rel, a.structural[root])
 }
 
 // All returns every adapter this package provides, for the composition

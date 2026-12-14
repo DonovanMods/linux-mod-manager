@@ -45,9 +45,15 @@ func TestAttributeLeftovers_ThePluginAttributesGUID(t *testing.T) {
 }
 
 func TestStructuralDir(t *testing.T) {
-	a, g := New(), &domain.Game{ID: "valheim"}
-	for _, d := range []string{"", "BepInEx", "BepInEx/plugins", "bepinex/config", "BepInEx/patchers", "BepInEx/core"} {
-		assert.True(t, a.StructuralDir(g, d), d)
+	a, g := New(), &domain.Game{ID: "valheim", InstallPath: "/games/valheim", ModPath: "/games/valheim"}
+	for _, root := range []adapter.DeployRoot{adapter.RootModPath, adapter.RootInstallPath} {
+		for _, d := range []string{"", "BepInEx", "BepInEx/plugins", "bepinex/config", "BepInEx/patchers", "BepInEx/core"} {
+			assert.True(t, a.StructuralDir(g, root, d), d)
+		}
+		assert.False(t, a.StructuralDir(g, root, "BepInEx/plugins/Mine"))
 	}
-	assert.False(t, a.StructuralDir(g, "BepInEx/plugins/Mine"))
+	// The folders are the game folder's: a mod_path elsewhere names none.
+	g.ModPath = "/games/valheim/elsewhere"
+	assert.False(t, a.StructuralDir(g, adapter.RootModPath, "BepInEx/plugins"))
+	assert.True(t, a.StructuralDir(g, adapter.RootInstallPath, "BepInEx/plugins"))
 }

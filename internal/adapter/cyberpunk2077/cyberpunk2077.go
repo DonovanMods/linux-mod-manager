@@ -87,10 +87,10 @@ var structuralDirs = []string{
 
 var _ adapter.StructuralDirs = Adapter{}
 
-// StructuralDir reports whether rel is one of the folders Cyberpunk 2077's
-// mods install into (#689 review).
-func (Adapter) StructuralDir(_ *domain.Game, rel string) bool {
-	return adapter.FoldDir(rel, structuralDirs)
+// StructuralDir reports whether rel, under the game folder, is one of the
+// folders Cyberpunk 2077's mods install into (#689 review).
+func (Adapter) StructuralDir(g *domain.Game, root adapter.DeployRoot, rel string) bool {
+	return adapter.GameFolder(g, root) && adapter.FoldDir(rel, structuralDirs)
 }
 
 // FileLoadOrders returns the archive load order [RED] [CPX].
