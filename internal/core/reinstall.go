@@ -23,9 +23,12 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"time"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
@@ -254,9 +257,46 @@ func (s *Service) PlanReinstall(ctx context.Context, game *domain.Game, profileN
 		if plan.SetAside, err = s.AttributeLeftovers(ctx, game, profileName, row.SourceID, row.ID); err != nil {
 			return nil, err
 		}
+		edited, err := s.editedFiles(ctx, game, profileName, row)
+		if err != nil {
+			return nil, err
+		}
+		plan.SetAside.Files = append(plan.SetAside.Files, edited...)
+		slices.SortFunc(plan.SetAside.Files, func(a, b Leftover) int {
+			return cmp.Or(cmp.Compare(a.Root, b.Root), cmp.Compare(a.Path, b.Path))
+		})
 	}
 	plan.Note = reinstallNote(plan)
 	return plan, nil
+}
+
+// LeftoverEdited is the reason a fresh install sets aside a file of the
+// mod's own install that was changed outside lmm (#689 review B5): a copy
+// whose content changed, or a link replaced by a file - #683's replaced
+// files. Its place gets the mod's own copy again; an ordinary deploy,
+// reinstall or update keeps such a file as the user's (#466).
+const LeftoverEdited = "edited"
+
+// editedFiles is every file row's install deployed that was changed outside
+// lmm and is a regular file now: what a fresh install sets aside so the
+// mod's own copy goes in its place. A link or folder the user put there
+// stays, as #466 keeps it.
+func (s *Service) editedFiles(ctx context.Context, game *domain.Game, profileName string, row *domain.InstalledMod) ([]Leftover, error) {
+	groups, err := s.replacedFilesOf(ctx, game, profileName, []domain.InstalledMod{*row}, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	var out []Leftover
+	for _, g := range groups {
+		for _, p := range g.Paths {
+			info, err := os.Lstat(deployTarget(game, p.DeployPath()))
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			out = append(out, Leftover{Root: p.Root, Path: p.Path, Size: info.Size(), Reason: LeftoverEdited})
+		}
+	}
+	return out, nil
 }
 
 // isFomodInstall reports whether row was installed through a FOMOD
@@ -294,9 +334,23 @@ func reinstallNote(p *ReinstallPlan) string {
 	default:
 		return fmt.Sprintf("Reinstalling %s %s downloads it again and puts its files back in the game directory.", name, p.Version)
 	}
-	if n := len(p.SetAside.Files); n > 0 {
-		what += fmt.Sprintf(" and sets aside %d %s it made, so it starts as if it had never been installed.", n, plural(n, "file", "files"))
-	} else {
+	var made, edited int
+	for _, f := range p.SetAside.Files {
+		if f.Reason == LeftoverEdited {
+			edited++
+		} else {
+			made++
+		}
+	}
+	switch {
+	case made > 0 && edited > 0:
+		what += fmt.Sprintf(" and sets aside %d %s it made and %d %s you changed, so it starts as if it had never been installed.",
+			made, plural(made, "file", "files"), edited, plural(edited, "file", "files"))
+	case made > 0:
+		what += fmt.Sprintf(" and sets aside %d %s it made, so it starts as if it had never been installed.", made, plural(made, "file", "files"))
+	case edited > 0:
+		what += fmt.Sprintf(" and sets aside %d %s you changed, putting its own copy back; lmm found no files it made to set aside.", edited, plural(edited, "file", "files"))
+	default:
 		what += "; lmm found no files it made to set aside."
 	}
 	if p.AsksInstaller {

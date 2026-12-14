@@ -55,6 +55,9 @@ function leftoverReason(f) {
   if (f.reason === "baseline") {
     return "made in a folder only this mod deploys into";
   }
+  if (f.reason === "edited") {
+    return "one of its files, changed outside lmm: its own copy goes back";
+  }
   return f.rule ? `${f.reason}: ${f.rule}` : f.reason;
 }
 

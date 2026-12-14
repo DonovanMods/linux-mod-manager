@@ -473,3 +473,42 @@ func TestReinstall_AFailureAfterTheNewInstallReportsTheSetAside(t *testing.T) {
 	assert.True(t, f.svc.HasSetAside("g1", "src", "mod2"))
 	assert.Empty(t, f.deployed(t, "MyMod/settings.ini"))
 }
+
+// TestReinstall_FreshResetsAFileTheUserEdited (#689 review B5): a fresh
+// install puts the mod's own copy of a file changed outside lmm back - a
+// copy whose content changed, or a link replaced by a file - and sets the
+// changed one aside, reason "edited". A plain reinstall keeps #466's
+// behaviour: the user's file stays.
+func TestReinstall_FreshResetsAFileTheUserEdited(t *testing.T) {
+	for _, method := range []domain.LinkMethod{domain.LinkCopy, domain.LinkSymlink, domain.LinkHardlink} {
+		t.Run(method.String(), func(t *testing.T) {
+			f := newReinstallFixture(t)
+			f.game.LinkMethod = method
+			require.NoError(t, f.svc.SaveGame(context.Background(), f.game))
+			f.servePlain(t, "mod2", "1.0", "v1")
+			_, err := f.install(t, "mod2", nil)
+			require.NoError(t, err)
+			esp := filepath.Join(f.gameDir, "MyMod", "mod2.esp")
+			require.NoError(t, os.Remove(esp)) // a new file, so a hard link's cache stays the mod's
+			f.write(t, "MyMod/mod2.esp", "my edit")
+
+			_, _, err = f.reinstall(t, "mod2", core.ReinstallPlanOptions{}, core.ReinstallOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, "my edit", f.deployed(t, "MyMod/mod2.esp"), "a plain reinstall keeps the user's file (#466)")
+
+			plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+			require.NoError(t, err)
+			require.Len(t, plan.SetAside.Files, 1)
+			assert.Equal(t, core.Leftover{Path: "MyMod/mod2.esp", Size: int64(len("my edit")), Reason: core.LeftoverEdited}, plan.SetAside.Files[0])
+			assert.Contains(t, plan.Note, "1 file you changed")
+			assert.Equal(t, "ESP-v1", f.deployed(t, "MyMod/mod2.esp"), "the mod's own copy")
+			require.NotNil(t, res.SetAside)
+			kept, err := os.ReadFile(filepath.Join(res.SetAside.Dir, "mod_path", "MyMod", "mod2.esp"))
+			require.NoError(t, err)
+			assert.Equal(t, "my edit", string(kept))
+			rows, err := f.svc.GetDeployedFilesForMod(context.Background(), "g1", "default", "src", "mod2")
+			require.NoError(t, err)
+			assert.Equal(t, []string{"MyMod/mod2.esp"}, rows, "recorded as lmm's again")
+		})
+	}
+}

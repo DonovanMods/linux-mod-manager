@@ -218,8 +218,11 @@ func renderReinstallPlan(plan *core.ReinstallPlan) {
 
 // leftoverReason is why a leftover is the mod's, as a person reads it.
 func leftoverReason(f core.Leftover) string {
-	if f.Reason == core.LeftoverByBaseline {
+	switch f.Reason {
+	case core.LeftoverByBaseline:
 		return "made in a folder only this mod deploys into"
+	case core.LeftoverEdited:
+		return "one of its files, changed outside lmm: its own copy goes back"
 	}
 	if f.Rule != "" {
 		return f.Reason + ": " + f.Rule

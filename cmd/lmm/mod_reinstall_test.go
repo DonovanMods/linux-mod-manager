@@ -159,3 +159,7 @@ func TestReportError_JSON_SetAsideKeptError(t *testing.T) {
 }
 `, out)
 }
+
+func TestLeftoverReason_AnEditedFile(t *testing.T) {
+	assert.Equal(t, "one of its files, changed outside lmm: its own copy goes back", leftoverReason(core.Leftover{Reason: core.LeftoverEdited}))
+}
