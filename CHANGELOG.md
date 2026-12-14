@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-14
+
+lmm 2.4 imports NexusMods collections, runs FOMOD installers for every
+game, and writes the plugin and load-order files Bethesda games,
+Cyberpunk 2077 and Baldur's Gate 3 read. Every feature works in both the
+CLI and the web UI.
+
+### Highlights
+
+- **NexusMods collections**: import one as a profile, including its FOMOD
+  answers, plugin order, exact file lists and binary patches (#597, #607).
+  The import installs what it can and leaves the rest as to-dos (#660).
+  `lmm profile fill` installs pending mods from your own downloads, so a
+  free account can finish one (#608), and `lmm profile sync --collection`
+  updates a collection profile from where it came from (#613).
+- **lmm collections**: share a profile as a versioned `.lmmc` file or an
+  https link, with bundled files (#621, #622, #623).
+- **FOMOD installers** run for every game, and you answer them in the
+  terminal or the web UI. Your answers are recorded and replayed, and
+  `lmm mod fomod` asks the questions again (#614, #615).
+- **Plugins and load order**: a `bethesda` adapter and a deterministic
+  plugin sort that writes `Plugins.txt` (`lmm plugins`, #606, #616, #617),
+  Cyberpunk 2077's archive order (#620), and Baldur's Gate 3's
+  `modsettings.lsx`, so the .pak mods lmm deploys are enabled (#636, #646).
+- **Deployment**: files that belong in the game's root folder go there
+  (#629), a removed mod hands a shared file to the next mod in load order
+  (#633, #638), and overrides are converged on switch and apply (#631).
+- **Faster checks**: update checks, verifies and deploys reuse a mod's
+  file list while the mod is unchanged (#672, #676). NexusMods rate limits
+  are waited out and reported (#671).
+- **Cache**: lmm keeps the installed version and up to 3 earlier versions
+  of each mod and prunes the rest (#678).
+
+### Upgrading from 2.3
+
+- The database moves to a new schema. A `lmm serve` still running the
+  older binary stops writing and asks to be restarted (#648).
+- `lmm profile import` now holds back hooks, and overrides that aren't
+  text config files, from every file. Pass `--with-hooks` or
+  `--allow-any-overrides` to keep them when re-importing your own export
+  (#621).
+
+<!-- release-notes-end -->
+
 ### Added
 
 - **Verify reports a mod the profile lists but that isn't installed
@@ -9060,7 +9104,8 @@ lmm source list --all` when there is more to show. `lmm game edit --help`
 - Comprehensive test coverage for core components
 - MIT License
 
-[Unreleased]: https://github.com/DonovanMods/linux-mod-manager/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/DonovanMods/linux-mod-manager/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/DonovanMods/linux-mod-manager/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/DonovanMods/linux-mod-manager/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/DonovanMods/linux-mod-manager/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/DonovanMods/linux-mod-manager/compare/v2.0.1...v2.1.0

@@ -21,7 +21,7 @@ import (
 // the CHANGELOG's dated section, then re-run `make man` - the release
 // checklist in CLAUDE.md's Versioning section names this step, since a
 // stale date is how 2.0.0's pages nearly shipped dated "Jul 2026" (#401).
-var genManDate = time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+var genManDate = time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
 
 // defaultManDir is where `make man` and the goreleaser build expect the
 // generated pages to live.
