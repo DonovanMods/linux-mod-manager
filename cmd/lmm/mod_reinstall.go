@@ -1,7 +1,7 @@
 package main
 
-// mod_reinstall.go is `lmm mod reinstall <mod-id> [--fresh]`, `lmm update
-// <mod-id> --fresh` and `lmm mod restore-set-aside <mod-id>` (#689): core's
+// mod_reinstall.go is `lmm mod reinstall <mod-id> [--reset]`, `lmm update
+// <mod-id> --reset` and `lmm mod restore-set-aside <mod-id>` (#689): core's
 // PlanReinstall/ApplyReinstall and PlanRestoreSetAside/ApplyRestoreSetAside.
 
 import (
@@ -17,7 +17,7 @@ import (
 )
 
 var (
-	reinstallFresh     bool
+	reinstallReset     bool
 	reinstallDryRun    bool
 	reinstallForce     bool
 	reinstallSkipCheck bool
@@ -26,14 +26,15 @@ var (
 
 var modReinstallCmd = &cobra.Command{
 	Use:   "reinstall <mod-id>",
-	Short: "Install a mod's version again, or fresh with --fresh",
+	Short: "Install a mod's version again, or reset its installation with --reset",
 	Long: `Install an installed mod's version again.
 
-Without --fresh, lmm puts the mod's files from its cache back in the game
+Without --reset, lmm puts the mod's files from its cache back in the game
 directory - downloading the version again only when the cache does not
 hold all of it. Nothing else changes.
 
-With --fresh, the mod starts as if it had never been installed:
+With --reset, lmm resets the mod's installation, so it starts as if it
+had never been installed. This is what mod authors call a fresh install:
 
   - every file its installed version deployed is removed;
   - the files the mod made while the game ran - its settings, logs and
@@ -60,22 +61,23 @@ do that yourself.
 --dry-run prints the plan - every file it would set aside, and why - and
 changes nothing. --json prints the plan (with --dry-run) or the result.
 
-See also: lmm update --fresh (a fresh install of the update),
+See also: lmm update --reset (the update, resetting the installation),
 lmm mod restore-set-aside, lmm mod fomod.
 
 Examples:
   lmm mod reinstall 3863 --game skyrim-se
-  lmm mod reinstall 3863 --game skyrim-se --fresh --dry-run
-  lmm mod reinstall 3863 --game skyrim-se --fresh`,
+  lmm mod reinstall 3863 --game skyrim-se --reset --dry-run
+  lmm mod reinstall 3863 --game skyrim-se --reset`,
 	Args: cobra.ExactArgs(1),
 	RunE: runModReinstall,
 }
 
 var modRestoreSetAsideCmd = &cobra.Command{
 	Use:   "restore-set-aside <mod-id>",
-	Short: "Put back the files a fresh install set aside",
-	Long: `Put back the files a fresh install of a mod set aside - its settings,
-logs and caches, moved to lmm's set-aside folder - where they were.
+	Short: "Put back the files a reset installation set aside",
+	Long: `Put back the files resetting a mod's installation set aside - its
+settings, logs and caches, moved to lmm's set-aside folder - where they
+were.
 
 It restores the newest set-aside of the mod; run it again for an older
 one. It never overwrites anything: when a file is at one of the original
@@ -84,7 +86,7 @@ or delete it. The mod need not be installed any more.
 
 --dry-run lists the files it would put back.
 
-See also: lmm mod reinstall --fresh, lmm mod restore (which puts back a
+See also: lmm mod reinstall --reset, lmm mod restore (which puts back a
 mod's own files that were replaced outside lmm).
 
 Examples:
@@ -95,7 +97,7 @@ Examples:
 }
 
 func init() {
-	modReinstallCmd.Flags().BoolVar(&reinstallFresh, "fresh", false, "install it as if it had never been installed: set aside the files it made, and ask its installer again")
+	modReinstallCmd.Flags().BoolVar(&reinstallReset, "reset", false, "reset its installation: install it as if it had never been installed - set aside the files it made, and ask its installer again")
 	modReinstallCmd.Flags().BoolVar(&reinstallDryRun, "dry-run", false, "print what would be reinstalled and set aside, changing nothing")
 	modReinstallCmd.Flags().BoolVarP(&reinstallForce, "force", "f", false, "overwrite other mods' files without asking, and continue past failing hooks")
 	modReinstallCmd.Flags().BoolVar(&reinstallSkipCheck, "skip-verify", false, "skip checksum verification of a download")
@@ -113,18 +115,18 @@ func runModReinstall(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		return doReinstall(ctx, service, game, profileName, modSource, args[0],
-			core.ReinstallPlanOptions{Fresh: reinstallFresh}, reinstallRun{dryRun: reinstallDryRun, force: reinstallForce, skipVerify: reinstallSkipCheck})
+			core.ReinstallPlanOptions{Reset: reinstallReset}, reinstallRun{dryRun: reinstallDryRun, force: reinstallForce, skipVerify: reinstallSkipCheck})
 	})
 }
 
 // reinstallRun is how a reinstall runs: the flags `mod reinstall` and
-// `update --fresh` each carry.
+// `update --reset` each carry.
 type reinstallRun struct {
 	dryRun, force, skipVerify bool
 }
 
 // doReinstall plans and applies a reinstall of sourceID/modID: the one
-// path `lmm mod reinstall` and `lmm update --fresh` share.
+// path `lmm mod reinstall` and `lmm update --reset` share.
 func doReinstall(ctx context.Context, service *core.Service, game *domain.Game, profileName, sourceID, modID string, popts core.ReinstallPlanOptions, run reinstallRun) error {
 	fa, err := newFomodAnswerer(service)
 	if err != nil {
@@ -199,12 +201,12 @@ func doReinstall(ctx context.Context, service *core.Service, game *domain.Game, 
 }
 
 // renderReinstallPlan prints what a reinstall does: its sentence, and for
-// a fresh install every file it sets aside, with why.
+// a reset installation every file it sets aside, with why.
 func renderReinstallPlan(plan *core.ReinstallPlan) {
 	fmt.Println(domain.SanitizeLine(plan.Note))
-	// #689 ruling: where a fresh install's files come from, before the
+	// #689 ruling: where a reset installation's files come from, before the
 	// user confirms.
-	if plan.Fresh && plan.Update == nil {
+	if plan.Reset && plan.Update == nil {
 		switch {
 		case plan.FromCache:
 			fmt.Println("Files from: lmm's cache")
@@ -243,10 +245,10 @@ func leftoverReason(f core.Leftover) string {
 // renderReinstallResult prints what a reinstall did.
 func renderReinstallResult(r *core.ReinstallResult) {
 	switch {
-	case r.Fresh && r.FromVersion != r.Version:
-		fmt.Printf("\n%s Updated fresh: %s %s → %s\n", colorGreen("✓"), domain.SanitizeLine(r.Name), domain.SanitizeLine(r.FromVersion), domain.SanitizeLine(r.Version))
-	case r.Fresh:
-		fmt.Printf("\n%s Installed fresh: %s %s\n", colorGreen("✓"), domain.SanitizeLine(r.Name), domain.SanitizeLine(r.Version))
+	case r.Reset && r.FromVersion != r.Version:
+		fmt.Printf("\n%s Updated and reset: %s %s → %s\n", colorGreen("✓"), domain.SanitizeLine(r.Name), domain.SanitizeLine(r.FromVersion), domain.SanitizeLine(r.Version))
+	case r.Reset:
+		fmt.Printf("\n%s Reset installation: %s %s\n", colorGreen("✓"), domain.SanitizeLine(r.Name), domain.SanitizeLine(r.Version))
 	default:
 		fmt.Printf("\n%s Reinstalled: %s %s\n", colorGreen("✓"), domain.SanitizeLine(r.Name), domain.SanitizeLine(r.Version))
 	}

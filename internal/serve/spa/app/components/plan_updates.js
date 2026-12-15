@@ -65,11 +65,11 @@ export function UpdatesBatchPlanView({ plan, modal, actions }) {
     (u) => !u.locked && !u.installed_mod.external && isManualOnly(u),
   ).length;
 
-  // Issue 689: ONE update the batch will apply can be installed fresh
-  // instead - a plan of its own (kind mod_reinstall), so the option
+  // Issue 689: ONE update the batch will apply can reset the mod's
+  // installation instead - a plan of its own (kind mod_reinstall), so the option
   // re-plans rather than patching this one.
   const only = updates.length === 1 ? updates[0] : null;
-  const canGoFresh =
+  const canReset =
     only !== null &&
     !only.locked &&
     !only.installed_mod.external &&
@@ -199,13 +199,13 @@ export function UpdatesBatchPlanView({ plan, modal, actions }) {
         testID="updates-cache-prune"
       />
       ${
-        canGoFresh &&
-        html`<div class="form-section" data-testid="fresh-option">
+        canReset &&
+        html`<div class="form-section" data-testid="reset-option">
           <label class="form-check">
             <input
               type="checkbox"
-              name="fresh"
-              data-testid="updates-fresh"
+              name="reset"
+              data-testid="updates-reset"
               disabled=${modal?.status !== "ready"}
               onChange=${() =>
                 openReinstall({
@@ -215,7 +215,7 @@ export function UpdatesBatchPlanView({ plan, modal, actions }) {
                     id: only.installed_mod.id,
                     name: only.installed_mod.name,
                   },
-                  fresh: true,
+                  reset: true,
                   update: true,
                   origin: modal.origin,
                   openerSelector: modal.openerSelector,
@@ -223,9 +223,9 @@ export function UpdatesBatchPlanView({ plan, modal, actions }) {
                 })}
             />
             <span class="plan__option-label">
-              Fresh install
+              Reset installation
               <span class="form-hint plan__option-hint"
-                >lmm update --fresh. Remove the old version's files and set
+                >lmm update --reset. Remove the old version's files and set
                 aside the files the mod made, as if it had never been
                 installed.</span
               >

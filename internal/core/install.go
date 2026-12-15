@@ -829,10 +829,10 @@ type InstallOptions struct {
 	// fomodReconfigureFile narrows it to one file's installer of a mod
 	// whose files each carry one (#634); "" asks every installer.
 	fomodReconfigureFile string
-	// fresh, set only by ApplyReinstall (#689), makes the install a fresh
-	// one: the installer answered as on a first install, and the mod's
+	// reset, set only by ApplyReinstall (#689), makes the install reset
+	// the installation: the installer answered as on a first install, and the mod's
 	// leftovers set aside right before its old files are replaced.
-	fresh *freshInstall
+	reset *resetInstall
 	// reinstall, set only by ApplyReinstall (#689): the version installed
 	// again keeps the replaced row's rollback target (Previous*), as a
 	// reconfigure does.
@@ -999,7 +999,7 @@ func ensureProfileExists(ctx context.Context, pm *ProfileManager, gameID, profil
 }
 
 // downloadFailedError is an install's download that the source refused or
-// that failed (#689 ruling): a fresh install that downloads only to prove
+// that failed (#689 ruling): a reset installation that downloads only to prove
 // its files pristine goes on from the cache instead. Its text is err's.
 type downloadFailedError struct {
 	err   error
@@ -2581,8 +2581,8 @@ func (s *Service) fillPrimaryCache(ctx context.Context, game *domain.Game, plan 
 		// #634: one file's installer of a mod with several, or every one.
 		fx.askFile = opts.fomodReconfigureFile
 	}
-	// #689: a fresh install answers the installer as a first install does.
-	opts.fresh.answerFirst(&fx)
+	// #689: a reset installation answers the installer as a first install does.
+	opts.reset.answerFirst(&fx)
 	// #634: the warm entry is the one these files' canonical order names.
 	fx.fileIDs = plannedFileIDsOf(plan.Files)
 	expectedVariant := fx.expectedVariant()
@@ -2918,14 +2918,14 @@ func (s *Service) deployPrimary(ctx context.Context, game *domain.Game, plan *In
 	emit(StepEvent{Scope: modScope, Phase: InstallDeploying})
 
 	if plan.Replaces != nil {
-		// #689: a fresh install's leftovers go right before the old files
+		// #689: a reset installation's leftovers go right before the old files
 		// are replaced - after every refusal, so a refused install moves
 		// nothing.
-		if txn := st.reinstallTxn; txn != nil && opts.fresh != nil {
+		if txn := st.reinstallTxn; txn != nil && opts.reset != nil {
 			// #689 ruling: before the download replaces the live entry, a
 			// deployed path's old and fresh cached copies, for the set-aside
 			// to keep an edit made through a link.
-			opts.fresh.staged = func(p domain.DeployPath) (string, string) {
+			opts.reset.staged = func(p domain.DeployPath) (string, string) {
 				for _, member := range cachedMembersOf(game, p) {
 					if old := txn.live.GetFilePath(txn.key, member); isRegularFile(old) {
 						return old, txn.staged.GetFilePath(txn.key, member)
@@ -2934,7 +2934,7 @@ func (s *Service) deployPrimary(ctx context.Context, game *domain.Game, plan *In
 				return "", ""
 			}
 		}
-		if err := opts.fresh.setAsideNow(ctx); err != nil {
+		if err := opts.reset.setAsideNow(ctx); err != nil {
 			return nil, err
 		}
 		if st.reinstallTxn != nil {
@@ -3026,7 +3026,7 @@ func (s *Service) deployPrimary(ctx context.Context, game *domain.Game, plan *In
 	}
 	// #689: the new install is in place; a failure after this keeps the
 	// leftovers set aside.
-	opts.fresh.commit()
+	opts.reset.commit()
 	if st.reinstallTxn != nil {
 		if !st.reinstallTxn.hasOriginal {
 			if err := installer.ReconcileMissingCacheDepartures(context.WithoutCancel(ctx), game, plan.Profile, oldOnlyRecords); err != nil {

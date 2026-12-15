@@ -740,7 +740,7 @@ export function Library({
         }
         ${
           // issue 689: install the mod's version again - from the cache,
-          // or fresh, setting aside the files it made. Core refuses an
+          // or resetting its installation, setting aside the files it made. Core refuses an
           // external, managed-elsewhere or disabled row, so the menu does
           // not offer it.
           !row.external &&
@@ -765,19 +765,19 @@ export function Library({
             <button
               type="button"
               class="menu-item row-menu__item"
-              data-action="fresh-install"
-              ...${describe("Shows a plan to install this mod as if it had never been installed - its old files removed, the files it made set aside, its installer asked again - then does it on Confirm (lmm mod reinstall --fresh).")}
+              data-action="reset-install"
+              ...${describe("Shows a plan to reset this mod's installation (what mod authors call a fresh install): its old files removed, the files it made set aside, its installer asked again - then does it on Confirm (lmm mod reinstall --reset).")}
               onClick=${() => {
                 setMenuKey(null);
                 openReinstall({
                   actions,
                   mod: row,
-                  fresh: true,
+                  reset: true,
                   origin: origin("reinstall"),
                 });
               }}
             >
-              Fresh install…
+              Reset installation…
             </button>`
         }
         ${

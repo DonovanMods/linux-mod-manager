@@ -1,9 +1,9 @@
 // Package core: set_aside.go is the set-aside store (#689): files lmm moves
 // out of a game directory because a flow decided they should not stay - a
-// fresh install's leftovers today - kept, never deleted, so the user can put
-// them back (set_aside_restore.go, `lmm mod restore-set-aside`).
+// reset installation's leftovers today - kept, never deleted, so the user
+// can put them back (set_aside_restore.go, `lmm mod restore-set-aside`).
 //
-// It is keyed by purpose, not by flow: SetAsidePurposeFreshInstall is the
+// It is keyed by purpose, not by flow: SetAsidePurposeReset is the
 // one purpose today, and a profile switch that parks a mod's created files
 // or a mod backup would add its own (docs/plans/2026-12-14-fresh-install-
 // design.md, "Future callers"). Each set-aside is one folder,
@@ -37,9 +37,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// SetAsidePurposeFreshInstall is a fresh install's set-aside: the files a
+// SetAsidePurposeReset is a reset installation's set-aside: the files a
 // mod made at runtime, moved before its files are installed again (#689).
-const SetAsidePurposeFreshInstall = "fresh-install"
+const SetAsidePurposeReset = "reset"
+
+// setAsidePurposeFreshInstall is SetAsidePurposeReset's value before #694
+// renamed "fresh install" to "reset installation": builds of develop
+// between the two wrote it, and readSetAsideManifest reads it as
+// SetAsidePurposeReset so those set-asides stay restorable.
+const setAsidePurposeFreshInstall = "fresh-install"
 
 // modSetAsideDirName is the store's folder under the data dir (the
 // originals store's own set-aside/ is a different folder, under
@@ -55,7 +61,7 @@ const (
 type SetAsideManifest struct {
 	// Format is the manifest's own version.
 	Format int `json:"format"`
-	// Purpose is why the files were set aside: SetAsidePurposeFreshInstall.
+	// Purpose is why the files were set aside: SetAsidePurposeReset.
 	Purpose string `json:"purpose"`
 	// GameID, Profile and the mod fields name what the files belonged to.
 	GameID     string `json:"game_id"`
@@ -281,7 +287,8 @@ func writeSetAsideManifest(dir string, m *SetAsideManifest) error {
 	return nil
 }
 
-// readSetAsideManifest reads dir's manifest.
+// readSetAsideManifest reads dir's manifest. A purpose written before #694
+// (setAsidePurposeFreshInstall) reads as SetAsidePurposeReset.
 func readSetAsideManifest(dir string) (*SetAsideManifest, error) {
 	data, err := os.ReadFile(filepath.Join(dir, setAsideManifestName))
 	if err != nil {
@@ -290,6 +297,9 @@ func readSetAsideManifest(dir string) (*SetAsideManifest, error) {
 	var m SetAsideManifest
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("reading %s: %w", filepath.Join(dir, setAsideManifestName), err)
+	}
+	if m.Purpose == setAsidePurposeFreshInstall {
+		m.Purpose = SetAsidePurposeReset
 	}
 	return &m, nil
 }

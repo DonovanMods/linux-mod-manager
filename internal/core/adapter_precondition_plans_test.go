@@ -86,7 +86,7 @@ var gatedPlans = []gatedPlan{
 		return err
 	}},
 	{"PlanReinstall", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {
-		_, err := svc.PlanReinstall(context.Background(), g, "default", "acme", "m1", core.ReinstallPlanOptions{Fresh: true})
+		_, err := svc.PlanReinstall(context.Background(), g, "default", "acme", "m1", core.ReinstallPlanOptions{Reset: true})
 		return err
 	}},
 	{"PlanCopyMod", func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) error {

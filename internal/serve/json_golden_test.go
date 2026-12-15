@@ -526,9 +526,9 @@ func TestServeJSONGoldens(t *testing.T) {
 		{"mod_fomod_plan_request", modFomodPlanRequest{SourceID: "nexusmods", ModID: "12604"}},
 		// #683: "Restore lmm's files…" names the mod; its apply takes nothing.
 		{"mod_restore_plan_request", modRestorePlanRequest{SourceID: "nexusmods", ModID: "12604"}},
-		// #689: "Reinstall…", "Fresh install…" and the update confirmation's
-		// "Fresh install"; "Restore set-aside files…" names the mod.
-		{"mod_reinstall_plan_request", modReinstallPlanRequest{SourceID: "nexusmods", ModID: "12604", Fresh: true, Update: true}},
+		// #689: "Reinstall…", "Reset installation…" and the update confirmation's
+		// "Reset installation"; "Restore set-aside files…" names the mod.
+		{"mod_reinstall_plan_request", modReinstallPlanRequest{SourceID: "nexusmods", ModID: "12604", Reset: true, Update: true}},
 		{"mod_reinstall_apply_request", modReinstallApplyRequest{Fomod: sampleServeFomodAnswers(), AcceptConflicts: true, Force: true, SkipHooks: true, SkipVerify: true}},
 		{"mod_restore_set_aside_plan_request", modRestoreSetAsidePlanRequest{SourceID: "nexusmods", ModID: "12604"}},
 		{

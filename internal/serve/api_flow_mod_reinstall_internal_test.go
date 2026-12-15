@@ -1,6 +1,6 @@
 package serve
 
-// #689 through the entry points the SPA drives: a fresh install sets aside
+// #689 through the entry points the SPA drives: a reset installation sets aside
 // the file the mod made and puts the mod's files back, the mod's detail
 // then says a set-aside exists, and the restore job puts the file back.
 
@@ -17,16 +17,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestFlowModReinstall_FreshSetsAsideAndRestoreSetAsidePutsItBack(t *testing.T) {
+func TestFlowModReinstall_ResetSetsAsideAndRestoreSetAsidePutsItBack(t *testing.T) {
 	s, _, game := newFlowFixtureServer(t)
 	deployFixtureProfile(t, s, game)
 	made := deployedPath(game, "Mods/settings.ini")
 	require.NoError(t, os.WriteFile(made, []byte("the mod's own"), 0o644))
 
-	id, raw := planFlow(t, s, game, "mod_reinstall", `{"source_id":"`+fixtureSourceID+`","mod_id":"m1","fresh":true}`)
+	id, raw := planFlow(t, s, game, "mod_reinstall", `{"source_id":"`+fixtureSourceID+`","mod_id":"m1","reset":true}`)
 	var plan struct {
 		Plan struct {
-			Fresh     bool `json:"fresh"`
+			Reset     bool `json:"reset"`
 			FromCache bool `json:"from_cache"`
 			SetAside  struct {
 				Files []struct {
@@ -38,7 +38,7 @@ func TestFlowModReinstall_FreshSetsAsideAndRestoreSetAsidePutsItBack(t *testing.
 		} `json:"plan"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &plan), string(raw))
-	assert.True(t, plan.Plan.Fresh)
+	assert.True(t, plan.Plan.Reset)
 	assert.True(t, plan.Plan.FromCache)
 	require.Len(t, plan.Plan.SetAside.Files, 1, string(raw))
 	assert.Equal(t, "Mods/settings.ini", plan.Plan.SetAside.Files[0].Path)
@@ -89,7 +89,7 @@ func TestFlowModRestoreSetAside_RefusesWhatIsInTheWay(t *testing.T) {
 	deployFixtureProfile(t, s, game)
 	made := deployedPath(game, "Mods/settings.ini")
 	require.NoError(t, os.WriteFile(made, []byte("old"), 0o644))
-	j := runFlow(t, s, game, "mod_reinstall", `{"source_id":"`+fixtureSourceID+`","mod_id":"m1","fresh":true}`, "")
+	j := runFlow(t, s, game, "mod_reinstall", `{"source_id":"`+fixtureSourceID+`","mod_id":"m1","reset":true}`, "")
 	require.Equal(t, jobSucceeded, j.status().State, "job failed: %+v", j.status().Error)
 	require.NoError(t, os.WriteFile(made, []byte("new"), 0o644))
 

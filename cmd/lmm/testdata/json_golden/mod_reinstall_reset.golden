@@ -8,7 +8,7 @@
   "name": "Mod A",
   "from_version": "1.0",
   "version": "1.0",
-  "fresh": true,
+  "reset": true,
   "from_cache": true,
   "set_aside": {
     "dir": "<DATA>/set-aside/g1/<STAMP>-src-a",

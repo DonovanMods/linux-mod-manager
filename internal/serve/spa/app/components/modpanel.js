@@ -219,7 +219,7 @@ export function ModPanel({
     text: "",
     error: "",
   });
-  // issue 689: the same detail says whether a fresh install's set-aside
+  // issue 689: the same detail says whether a reset installation's set-aside
   // files are kept for this mod - installed or not, so a search result
   // can offer them back.
   const [hasSetAside, setHasSetAside] = useState(false);
@@ -323,13 +323,13 @@ export function ModPanel({
                   <//>`
             }
             ${
-              // issue 689: a fresh install's set-aside outlives the mod.
+              // issue 689: a reset installation's set-aside outlives the mod.
               hasSetAside &&
               html`<button
                 type="button"
                 class="button"
                 data-action="restore-set-aside"
-                ...${describe("Shows the files a fresh install of this mod set aside, then moves them back on Confirm; nothing is ever overwritten (lmm mod restore-set-aside).")}
+                ...${describe("Shows the files resetting this mod's installation set aside, then moves them back on Confirm; nothing is ever overwritten (lmm mod restore-set-aside).")}
                 onClick=${() =>
                   openRestoreSetAside({
                     actions,
@@ -592,8 +592,8 @@ export function ModPanel({
             <//>`
           }
           ${
-            // issue 689: the library row menu's "Reinstall…" and "Fresh
-            // install…", here too - the same plans, the same origin, the
+            // issue 689: the library row menu's "Reinstall…" and "Reset
+            // installation…", here too - the same plans, the same origin, the
             // same rows refused.
             !row.external &&
             !row.managed_elsewhere &&
@@ -618,19 +618,19 @@ export function ModPanel({
                 Reinstall…
               </button>
               <button
-                ...${describe("Shows a plan to install this mod as if it had never been installed - its old files removed, the files it made set aside, its installer asked again - then does it on Confirm (lmm mod reinstall --fresh).")}
+                ...${describe("Shows a plan to reset this mod's installation (what mod authors call a fresh install): its old files removed, the files it made set aside, its installer asked again - then does it on Confirm (lmm mod reinstall --reset).")}
                 type="button"
                 class="button"
-                data-action="fresh-install"
+                data-action="reset-install"
                 onClick=${() =>
                   openReinstall({
                     actions,
                     mod: row,
-                    fresh: true,
+                    reset: true,
                     origin: origin("reinstall"),
                   })}
               >
-                Fresh install…
+                Reset installation…
               </button>
             <//>`
           }

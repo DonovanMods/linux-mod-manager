@@ -77,7 +77,7 @@ func (s *Service) PlanRestoreSetAside(ctx context.Context, game *domain.Game, so
 		return nil, fmt.Errorf("reading the set-aside folder: %w", err)
 	}
 	if len(found) == 0 {
-		return nil, fmt.Errorf("%w for mod %s in %s: a fresh install sets files aside only when it finds files the mod made", ErrNoSetAside, modID, game.ID)
+		return nil, fmt.Errorf("%w for mod %s in %s: resetting a mod's installation sets files aside only when it finds files the mod made", ErrNoSetAside, modID, game.ID)
 	}
 	if sourceID == "" {
 		for _, e := range found[1:] {

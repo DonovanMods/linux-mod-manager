@@ -1,8 +1,8 @@
 package core_test
 
-// #689: reinstall and fresh install. A reinstall installs the installed
-// version again; a fresh install also sets aside the files the mod made
-// and answers its installer as a first install does; `update --fresh` is
+// #689: reinstall and reset installation. A reinstall installs the installed
+// version again; a reset installation also sets aside the files the mod made
+// and answers its installer as a first install does; `update --reset` is
 // the same for the update's version.
 
 import (
@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
@@ -70,7 +71,7 @@ func (f *fomodFixture) reinstall(t *testing.T, modID string, popts core.Reinstal
 	return plan, res, err
 }
 
-func TestReinstall_FreshSetsTheModsFilesAsideAndRestoreBringsThemBack(t *testing.T) {
+func TestReinstall_ResetSetsTheModsFilesAsideAndRestoreBringsThemBack(t *testing.T) {
 	ctx := context.Background()
 	f := newReinstallFixture(t)
 	f.servePlain(t, "mod2", "1.0", "v1")
@@ -81,7 +82,7 @@ func TestReinstall_FreshSetsTheModsFilesAsideAndRestoreBringsThemBack(t *testing
 	f.write(t, "quick.ess", "a save in the deploy root")
 	downloads := f.mock.DownloadCount()
 
-	plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+	plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Reset: true}, core.ReinstallOptions{})
 	require.NoError(t, err)
 	assert.False(t, plan.FromCache, "a symlink deployment records no checksum, so its cache is never proven pristine")
 	assert.True(t, plan.Reacquires, "it downloads, as a first install does (#689 ruling)")
@@ -113,7 +114,7 @@ func TestReinstall_FreshSetsTheModsFilesAsideAndRestoreBringsThemBack(t *testing
 	// The manifest alone puts them back.
 	rp, err := f.svc.PlanRestoreSetAside(ctx, f.game, "", "mod2")
 	require.NoError(t, err)
-	assert.Equal(t, core.SetAsidePurposeFreshInstall, rp.SetAside.Purpose)
+	assert.Equal(t, core.SetAsidePurposeReset, rp.SetAside.Purpose)
 	assert.Equal(t, "default", rp.SetAside.Profile)
 	assert.Equal(t, "1.0", rp.SetAside.ModVersion)
 	assert.Len(t, rp.Restore, 2)
@@ -138,7 +139,7 @@ func TestRestoreSetAside_RefusesAFileInTheWay(t *testing.T) {
 	_, err := f.install(t, "mod2", nil)
 	require.NoError(t, err)
 	f.write(t, "MyMod/settings.ini", "old")
-	_, _, err = f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+	_, _, err = f.reinstall(t, "mod2", core.ReinstallPlanOptions{Reset: true}, core.ReinstallOptions{})
 	require.NoError(t, err)
 	f.write(t, "MyMod/settings.ini", "the new version's")
 
@@ -151,6 +152,39 @@ func TestRestoreSetAside_RefusesAFileInTheWay(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, "the new version's", f.deployed(t, "MyMod/settings.ini"), "never overwritten")
 	assert.True(t, f.svc.HasSetAside("g1", "src", "mod2"), "the set-aside is kept")
+}
+
+// TestRestoreSetAside_RestoresAManifestWrittenBefore694: builds of develop
+// between #689 and #694 wrote the purpose "fresh-install". Such a
+// set-aside is still found, reads as SetAsidePurposeReset, and is put back.
+func TestRestoreSetAside_RestoresAManifestWrittenBefore694(t *testing.T) {
+	ctx := context.Background()
+	f := newReinstallFixture(t)
+	f.servePlain(t, "mod2", "1.0", "v1")
+	_, err := f.install(t, "mod2", nil)
+	require.NoError(t, err)
+	f.write(t, "MyMod/settings.ini", "made at runtime")
+	_, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Reset: true}, core.ReinstallOptions{})
+	require.NoError(t, err)
+	require.NotNil(t, res.SetAside)
+
+	manifest := filepath.Join(res.SetAside.Dir, "manifest.json")
+	data, err := os.ReadFile(manifest)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"purpose": "reset"`)
+	old := strings.Replace(string(data), `"purpose": "reset"`, `"purpose": "fresh-install"`, 1)
+	require.NoError(t, os.WriteFile(manifest, []byte(old), 0o644))
+
+	assert.True(t, f.svc.HasSetAside("g1", "src", "mod2"))
+	rp, err := f.svc.PlanRestoreSetAside(ctx, f.game, "", "mod2")
+	require.NoError(t, err)
+	assert.Equal(t, core.SetAsidePurposeReset, rp.SetAside.Purpose, "the old purpose reads as the new one")
+	require.True(t, rp.HasWork())
+	rr, err := f.svc.ApplyRestoreSetAside(ctx, f.game, rp, nil)
+	require.NoError(t, err)
+	assert.Len(t, rr.Restored, 1)
+	assert.Equal(t, "made at runtime", f.deployed(t, "MyMod/settings.ini"))
+	assert.False(t, f.svc.HasSetAside("g1", "src", "mod2"))
 }
 
 func TestReinstall_PlainReinstallSetsNothingAside(t *testing.T) {
@@ -193,7 +227,7 @@ func TestReinstall_WithoutACompleteCacheItDownloads(t *testing.T) {
 // A FOMOD mod the user installed is asked again, as on a first install:
 // nothing is set aside until it is answered, and the question does not
 // carry the old answer.
-func TestReinstall_FreshAsksAFomodInstallerAgain(t *testing.T) {
+func TestReinstall_ResetAsksAFomodInstallerAgain(t *testing.T) {
 	ctx := context.Background()
 	f := newReinstallFixture(t)
 	f.serve(t, "mod1", "1.0", "4K", "v1")
@@ -205,7 +239,7 @@ func TestReinstall_FreshAsksAFomodInstallerAgain(t *testing.T) {
 	require.NoError(t, err)
 	f.write(t, "textures/generated.cache", "made")
 
-	plan, err := f.svc.PlanReinstall(ctx, f.game, "default", "src", "mod1", core.ReinstallPlanOptions{Fresh: true})
+	plan, err := f.svc.PlanReinstall(ctx, f.game, "default", "src", "mod1", core.ReinstallPlanOptions{Reset: true})
 	require.NoError(t, err)
 	assert.True(t, plan.AsksInstaller)
 	assert.False(t, plan.FromCache, "the installer is read from the archive")
@@ -237,10 +271,10 @@ func TestReinstall_FreshAsksAFomodInstallerAgain(t *testing.T) {
 	assert.True(t, row.Enabled)
 }
 
-func TestReinstall_FreshReplaysACollectionsAnswers(t *testing.T) {
+func TestReinstall_ResetReplaysACollectionsAnswers(t *testing.T) {
 	f := installedCollectionMod(t)
 	f.write(t, "textures/generated.cache", "made")
-	plan, res, err := f.reinstall(t, "mod1", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+	plan, res, err := f.reinstall(t, "mod1", core.ReinstallPlanOptions{Reset: true}, core.ReinstallOptions{})
 	require.NoError(t, err)
 	assert.False(t, plan.AsksInstaller, "the curator's answers are the first install's")
 	assert.Equal(t, "4K-v1", f.deployed(t, "textures/t.dds"))
@@ -261,7 +295,7 @@ func TestReinstall_KeepsTheLoadOrderPosition(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.svc.GetGameCache(f.game).Delete(cacheKeyOf(row))) // the download path rewrites the ref
 
-	_, _, err = f.reinstall(t, "b", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+	_, _, err = f.reinstall(t, "b", core.ReinstallPlanOptions{Reset: true}, core.ReinstallOptions{})
 	require.NoError(t, err)
 	p, err := f.svc.NewProfileManager().Get(ctx, "g1", "default")
 	require.NoError(t, err)
@@ -272,7 +306,7 @@ func TestReinstall_KeepsTheLoadOrderPosition(t *testing.T) {
 	assert.Equal(t, []string{"a", "b", "c"}, order)
 }
 
-func TestReinstall_FreshUpdateInstallsTheNewVersionFresh(t *testing.T) {
+func TestReinstall_UpdateAndResetInstallsTheNewVersion(t *testing.T) {
 	f := newReinstallFixture(t)
 	f.servePlain(t, "mod2", "1.0", "v1")
 	_, err := f.install(t, "mod2", nil)
@@ -280,7 +314,7 @@ func TestReinstall_FreshUpdateInstallsTheNewVersionFresh(t *testing.T) {
 	f.write(t, "MyMod/settings.ini", "1.0's settings")
 	f.servePlain(t, "mod2", "2.0", "v2")
 
-	plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true, Update: true}, core.ReinstallOptions{})
+	plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Reset: true, Update: true}, core.ReinstallOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, "2.0", plan.Version)
 	require.NotNil(t, plan.Update)
@@ -302,14 +336,14 @@ func TestReinstall_Refusals(t *testing.T) {
 	_, err := f.install(t, "mod2", nil)
 	require.NoError(t, err)
 
-	_, err = f.svc.PlanReinstall(ctx, f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true, Update: true})
+	_, err = f.svc.PlanReinstall(ctx, f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Reset: true, Update: true})
 	assert.ErrorContains(t, err, "is up to date")
 	_, err = f.svc.PlanReinstall(ctx, f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Update: true})
-	assert.Error(t, err, "an update is only ever a fresh one here")
+	assert.Error(t, err, "an update is only ever one that resets the installation here")
 
 	_, err = f.svc.DisableMod(ctx, f.game, "default", "src", "mod2")
 	require.NoError(t, err)
-	_, err = f.svc.PlanReinstall(ctx, f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true})
+	_, err = f.svc.PlanReinstall(ctx, f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Reset: true})
 	assert.ErrorContains(t, err, "is disabled")
 }
 
@@ -322,7 +356,7 @@ func TestReinstall_StalePlanIsRefused(t *testing.T) {
 	_, err := f.install(t, "mod2", nil)
 	require.NoError(t, err)
 	f.write(t, "MyMod/settings.ini", "x")
-	plan, err := f.svc.PlanReinstall(ctx, f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true})
+	plan, err := f.svc.PlanReinstall(ctx, f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Reset: true})
 	require.NoError(t, err)
 	_, err = f.install(t, "mod3", nil)
 	require.NoError(t, err)
@@ -358,7 +392,7 @@ func (f *fomodFixture) assertNothingSetAside(t *testing.T) {
 }
 
 // TestReinstall_AFailureAfterTheSetAsidePutsEveryFileBack (#689 review B1,
-// B8): a fresh install that fails once the leftovers are moved - from the
+// B8): a reset installation that fails once the leftovers are moved - from the
 // cache, by download, or as an update - puts every one back, with the
 // mutation slot held from the set-aside through the undo.
 func TestReinstall_AFailureAfterTheSetAsidePutsEveryFileBack(t *testing.T) {
@@ -367,13 +401,13 @@ func TestReinstall_AFailureAfterTheSetAsidePutsEveryFileBack(t *testing.T) {
 		popts core.ReinstallPlanOptions
 		setup func(t *testing.T, f *fomodFixture)
 	}{
-		{"from the cache", core.ReinstallPlanOptions{Fresh: true}, nil},
-		{"by download", core.ReinstallPlanOptions{Fresh: true}, func(t *testing.T, f *fomodFixture) {
+		{"from the cache", core.ReinstallPlanOptions{Reset: true}, nil},
+		{"by download", core.ReinstallPlanOptions{Reset: true}, func(t *testing.T, f *fomodFixture) {
 			row, err := f.svc.GetInstalledMod(context.Background(), "src", "mod2", "g1", "default")
 			require.NoError(t, err)
 			require.NoError(t, f.svc.GetGameCache(f.game).Delete(cacheKeyOf(row)))
 		}},
-		{"as an update", core.ReinstallPlanOptions{Fresh: true, Update: true}, func(t *testing.T, f *fomodFixture) {
+		{"as an update", core.ReinstallPlanOptions{Reset: true, Update: true}, func(t *testing.T, f *fomodFixture) {
 			f.mock.AddDownload("mod2", createTestZipBytes(t, map[string]string{"MyMod/mod2.esp": "ESP-v2"}))
 			f.mock.AddMod("g1", &domain.Mod{ID: "mod2", SourceID: "src", Name: "Mod mod2", Version: "2.0", GameID: "g1"})
 		}},
@@ -384,7 +418,7 @@ func TestReinstall_AFailureAfterTheSetAsidePutsEveryFileBack(t *testing.T) {
 				tc.setup(t, f)
 			}
 			held := map[string]bool{}
-			f.svc.SetFreshInstallHookForTest(func(stage string) error {
+			f.svc.SetResetInstallHookForTest(func(stage string) error {
 				held[stage] = !f.svc.OpSlotFreeForTest()
 				if stage == "set-aside" {
 					assert.NoFileExists(t, filepath.Join(f.gameDir, "MyMod", "settings.ini"), "moved by now")
@@ -406,7 +440,7 @@ func TestReinstall_AFailureAfterTheSetAsidePutsEveryFileBack(t *testing.T) {
 }
 
 // TestReinstall_CancelledAfterTheSetAsidePutsEveryFileBack (Ruling 16): a
-// fresh install cancelled the moment its leftovers are moved - before the
+// reset installation cancelled the moment its leftovers are moved - before the
 // old version's files are replaced - ends with the leftovers back, the
 // installed version and its records as they were, and nothing set aside.
 func TestReinstall_CancelledAfterTheSetAsidePutsEveryFileBack(t *testing.T) {
@@ -415,8 +449,8 @@ func TestReinstall_CancelledAfterTheSetAsidePutsEveryFileBack(t *testing.T) {
 		popts core.ReinstallPlanOptions
 		setup func(t *testing.T, f *fomodFixture)
 	}{
-		{"from the cache", core.ReinstallPlanOptions{Fresh: true}, nil},
-		{"as an update", core.ReinstallPlanOptions{Fresh: true, Update: true}, func(t *testing.T, f *fomodFixture) {
+		{"from the cache", core.ReinstallPlanOptions{Reset: true}, nil},
+		{"as an update", core.ReinstallPlanOptions{Reset: true, Update: true}, func(t *testing.T, f *fomodFixture) {
 			f.mock.AddDownload("mod2", createTestZipBytes(t, map[string]string{"MyMod/mod2.esp": "ESP-v2"}))
 			f.mock.AddMod("g1", &domain.Mod{ID: "mod2", SourceID: "src", Name: "Mod mod2", Version: "2.0", GameID: "g1"})
 		}},
@@ -432,7 +466,7 @@ func TestReinstall_CancelledAfterTheSetAsidePutsEveryFileBack(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
-			f.svc.SetFreshInstallHookForTest(func(stage string) error {
+			f.svc.SetResetInstallHookForTest(func(stage string) error {
 				if stage == "set-aside" {
 					cancel()
 				}
@@ -460,13 +494,13 @@ func TestReinstall_CancelledAfterTheSetAsidePutsEveryFileBack(t *testing.T) {
 // back - in the error itself, its details, and the result.
 func TestReinstall_AFailureAfterTheNewInstallReportsTheSetAside(t *testing.T) {
 	f := installedWithLeftovers(t)
-	f.svc.SetFreshInstallHookForTest(func(stage string) error {
+	f.svc.SetResetInstallHookForTest(func(stage string) error {
 		if stage == "committed" {
 			return errors.New("injected late failure")
 		}
 		return nil
 	})
-	_, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+	_, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Reset: true}, core.ReinstallOptions{})
 	require.ErrorContains(t, err, "injected late failure")
 	var kept *core.SetAsideKeptError
 	require.ErrorAs(t, err, &kept)
@@ -479,12 +513,12 @@ func TestReinstall_AFailureAfterTheNewInstallReportsTheSetAside(t *testing.T) {
 	assert.Empty(t, f.deployed(t, "MyMod/settings.ini"))
 }
 
-// TestReinstall_FreshResetsAFileTheUserEdited (#689 review B5): a fresh
-// install puts the mod's own copy of a file changed outside lmm back - a
+// TestReinstall_ResetSetsAsideAFileTheUserEdited (#689 review B5): a reset
+// installation puts the mod's own copy of a file changed outside lmm back - a
 // copy whose content changed, or a link replaced by a file - and sets the
 // changed one aside, reason "edited". A plain reinstall keeps #466's
 // behaviour: the user's file stays.
-func TestReinstall_FreshResetsAFileTheUserEdited(t *testing.T) {
+func TestReinstall_ResetSetsAsideAFileTheUserEdited(t *testing.T) {
 	for _, method := range []domain.LinkMethod{domain.LinkCopy, domain.LinkSymlink, domain.LinkHardlink} {
 		t.Run(method.String(), func(t *testing.T) {
 			f := newReinstallFixture(t)
@@ -501,7 +535,7 @@ func TestReinstall_FreshResetsAFileTheUserEdited(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "my edit", f.deployed(t, "MyMod/mod2.esp"), "a plain reinstall keeps the user's file (#466)")
 
-			plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+			plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Reset: true}, core.ReinstallOptions{})
 			require.NoError(t, err)
 			require.Len(t, plan.SetAside.Files, 1)
 			assert.Equal(t, core.Leftover{Path: "MyMod/mod2.esp", Size: int64(len("my edit")), Reason: core.LeftoverEdited}, plan.SetAside.Files[0])
@@ -518,11 +552,11 @@ func TestReinstall_FreshResetsAFileTheUserEdited(t *testing.T) {
 	}
 }
 
-// TestReinstall_FreshReplaysTheCollectionsOwnAnswers (#689 review B6): a
-// fresh install of a mod a collection installed answers its installer as
+// TestReinstall_ResetReplaysTheCollectionsOwnAnswers (#689 review B6): a
+// reset installation of a mod a collection installed answers its installer as
 // the collection's first install did - the curator's answers, read back
 // from the collection's recipe - not the answers the user recorded since.
-func TestReinstall_FreshReplaysTheCollectionsOwnAnswers(t *testing.T) {
+func TestReinstall_ResetReplaysTheCollectionsOwnAnswers(t *testing.T) {
 	ctx := context.Background()
 	f := newPhasedFixture(t, phasedRecipe)
 	_, err := f.apply(t, nil)
@@ -544,7 +578,7 @@ func TestReinstall_FreshReplaysTheCollectionsOwnAnswers(t *testing.T) {
 	require.NoError(t, config.SaveProfile(f.svc.ConfigDir(), p))
 	require.True(t, f.installerRef(t).FromCollection)
 
-	plan, err := f.svc.PlanReinstall(ctx, f.game, "Phased", "nexusmods", "11", core.ReinstallPlanOptions{Fresh: true})
+	plan, err := f.svc.PlanReinstall(ctx, f.game, "Phased", "nexusmods", "11", core.ReinstallPlanOptions{Reset: true})
 	require.NoError(t, err)
 	assert.False(t, plan.AsksInstaller)
 	assert.Contains(t, plan.Note, "the answers collection Phased installed it with")
@@ -562,7 +596,7 @@ func TestReinstall_FreshReplaysTheCollectionsOwnAnswers(t *testing.T) {
 func TestModDetail_SaysASetAsideIsKeptForAModNoLongerInstalled(t *testing.T) {
 	ctx := context.Background()
 	f := installedWithLeftovers(t)
-	_, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+	_, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Reset: true}, core.ReinstallOptions{})
 	require.NoError(t, err)
 	require.NotNil(t, res.SetAside)
 	detail, err := f.svc.ModDetail(ctx, f.game, "default", "src", "mod2")
@@ -577,7 +611,7 @@ func TestModDetail_SaysASetAsideIsKeptForAModNoLongerInstalled(t *testing.T) {
 	assert.True(t, detail.HasSetAside, "the set-aside is still there to restore")
 }
 
-// #689 re-review 2: a fresh install that fails after its Replace placed
+// #689 re-review 2: a reset installation that fails after its Replace placed
 // the mod's own copy over the path of a file the user edited - from the
 // cache, by download, or as an update - puts the edited copy back over
 // lmm's, as it was before. Nothing stays set aside.
@@ -587,13 +621,13 @@ func TestReinstall_AFailureAfterTheReplacePutsTheEditedFileBack(t *testing.T) {
 		popts core.ReinstallPlanOptions
 		setup func(t *testing.T, f *fomodFixture)
 	}{
-		{"from the cache", core.ReinstallPlanOptions{Fresh: true}, nil},
-		{"by download", core.ReinstallPlanOptions{Fresh: true}, func(t *testing.T, f *fomodFixture) {
+		{"from the cache", core.ReinstallPlanOptions{Reset: true}, nil},
+		{"by download", core.ReinstallPlanOptions{Reset: true}, func(t *testing.T, f *fomodFixture) {
 			row, err := f.svc.GetInstalledMod(context.Background(), "src", "mod2", "g1", "default")
 			require.NoError(t, err)
 			require.NoError(t, f.svc.GetGameCache(f.game).Delete(cacheKeyOf(row)))
 		}},
-		{"as an update", core.ReinstallPlanOptions{Fresh: true, Update: true}, func(t *testing.T, f *fomodFixture) {
+		{"as an update", core.ReinstallPlanOptions{Reset: true, Update: true}, func(t *testing.T, f *fomodFixture) {
 			f.servePlain(t, "mod2", "2.0", "v2")
 		}},
 	} {
@@ -650,7 +684,7 @@ func TestReinstall_TheUndoNeverPutsAnEditOverAFileLmmDidNotDeploy(t *testing.T) 
 	_, err := f.install(t, "mod2", nil)
 	require.NoError(t, err)
 	f.write(t, "MyMod/mod2.esp", "my edit")
-	plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true})
+	plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Reset: true})
 	require.NoError(t, err)
 	require.Len(t, plan.SetAside.Files, 1)
 
@@ -662,7 +696,7 @@ func TestReinstall_TheUndoNeverPutsAnEditOverAFileLmmDidNotDeploy(t *testing.T) 
 		}
 	})
 	t.Cleanup(func() { f.svc.SetAfterDeployLinkForTest(nil) })
-	f.svc.SetFreshInstallHookForTest(func(stage string) error {
+	f.svc.SetResetInstallHookForTest(func(stage string) error {
 		if stage == "undo" {
 			// Something else is at the path by the time the undo runs.
 			esp := filepath.Join(f.gameDir, "MyMod", "mod2.esp")
@@ -682,11 +716,11 @@ func TestReinstall_TheUndoNeverPutsAnEditOverAFileLmmDidNotDeploy(t *testing.T) 
 }
 
 // #689 re-review 3: a hard-linked file edited in place changes the mod's
-// cached copy too, so the cache cannot reset it. A fresh install checks
+// cached copy too, so the cache cannot reset it. A reset installation checks
 // the cache against what lmm recorded, downloads the mod again when it
 // differs, and says so - and the edit is set aside, the mod's own copy in
 // its place.
-func TestReinstall_FreshDownloadsAgainWhenAnEditChangedTheCache(t *testing.T) {
+func TestReinstall_ResetDownloadsAgainWhenAnEditChangedTheCache(t *testing.T) {
 	f := newReinstallFixture(t)
 	f.game.LinkMethod, f.game.LinkMethodExplicit = domain.LinkHardlink, true
 	require.NoError(t, f.svc.SaveGame(context.Background(), f.game))
@@ -702,7 +736,7 @@ func TestReinstall_FreshDownloadsAgainWhenAnEditChangedTheCache(t *testing.T) {
 	require.Equal(t, "edited in place", string(cached), "the edit changed the cache entry too")
 	downloads := f.mock.DownloadCount()
 
-	plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+	plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Reset: true}, core.ReinstallOptions{})
 	require.NoError(t, err)
 	assert.False(t, plan.FromCache, "the cache is not the mod's own copy any more")
 	assert.True(t, plan.Reacquires)
@@ -716,8 +750,8 @@ func TestReinstall_FreshDownloadsAgainWhenAnEditChangedTheCache(t *testing.T) {
 }
 
 // #689 re-review 3: with no checksum recorded, a hard-link deployment's
-// cache cannot be proven the mod's own copy: a fresh install downloads.
-func TestReinstall_FreshDownloadsAgainForAHardLinkWithNoRecordedChecksums(t *testing.T) {
+// cache cannot be proven the mod's own copy: a reset installation downloads.
+func TestReinstall_ResetDownloadsAgainForAHardLinkWithNoRecordedChecksums(t *testing.T) {
 	f := newReinstallFixture(t)
 	f.game.LinkMethod, f.game.LinkMethodExplicit = domain.LinkHardlink, true
 	require.NoError(t, f.svc.SaveGame(context.Background(), f.game))
@@ -726,7 +760,7 @@ func TestReinstall_FreshDownloadsAgainForAHardLinkWithNoRecordedChecksums(t *tes
 	require.NoError(t, err)
 	require.NoError(t, f.svc.ExecForTest(context.Background(), `UPDATE deployed_files SET checksum = NULL, size = NULL, mtime = NULL, ctime = NULL`))
 
-	plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true})
+	plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Reset: true})
 	require.NoError(t, err)
 	assert.False(t, plan.FromCache)
 	assert.True(t, plan.Reacquires)
@@ -792,17 +826,17 @@ func symlinkedAndEditedThroughTheLink(t *testing.T, f *fomodFixture) {
 
 const unverifiedSentence = "lmm couldn't confirm its copy of Mod mod2's files is unmodified, so files you edited may come back as edited."
 
-// #689 ruling: a fresh install's files come from a copy lmm can prove
+// #689 ruling: a reset installation's files come from a copy lmm can prove
 // pristine. A symlink deployment records no checksum, so nothing proves
 // the cache unedited - an edit through the link changed it - and the
-// fresh install downloads. The edited copy is set aside, the download's
+// reset installation downloads. The edited copy is set aside, the download's
 // in its place.
-func TestReinstall_FreshDownloadsASymlinkedModEditedThroughItsLink(t *testing.T) {
+func TestReinstall_ResetDownloadsASymlinkedModEditedThroughItsLink(t *testing.T) {
 	f := newReinstallFixture(t)
 	symlinkedAndEditedThroughTheLink(t, f)
 	downloads := f.mock.DownloadCount()
 
-	plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true})
+	plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Reset: true})
 	require.NoError(t, err)
 	assert.False(t, plan.FromCache)
 	assert.True(t, plan.Reacquires, "the download decision is in the plan")
@@ -827,8 +861,8 @@ func TestReinstall_FreshDownloadsASymlinkedModEditedThroughItsLink(t *testing.T)
 }
 
 // #689 ruling: a cache that verifies against the checksums lmm recorded
-// is the mod's own copy, and a fresh install uses it.
-func TestReinstall_FreshUsesACacheThatVerifies(t *testing.T) {
+// is the mod's own copy, and a reset installation uses it.
+func TestReinstall_ResetUsesACacheThatVerifies(t *testing.T) {
 	for _, method := range []domain.LinkMethod{domain.LinkCopy, domain.LinkHardlink} {
 		t.Run(method.String(), func(t *testing.T) {
 			f := newReinstallFixture(t)
@@ -839,7 +873,7 @@ func TestReinstall_FreshUsesACacheThatVerifies(t *testing.T) {
 			require.NoError(t, err)
 			downloads := f.mock.DownloadCount()
 
-			plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+			plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Reset: true}, core.ReinstallOptions{})
 			require.NoError(t, err)
 			assert.True(t, plan.FromCache)
 			assert.False(t, plan.Reacquires)
@@ -851,14 +885,14 @@ func TestReinstall_FreshUsesACacheThatVerifies(t *testing.T) {
 }
 
 // #689 ruling: a source that refuses the download - a free account - does
-// not stop a fresh install: it goes on from the cache and says plainly
+// not stop a reset installation: it goes on from the cache and says plainly
 // that an edit may come back. Known up front (the account's tier), the
 // plan says it; found at the download, the result does.
-func TestReinstall_FreshGoesOnFromTheCacheWhenTheSourceRefusesTheDownload(t *testing.T) {
+func TestReinstall_ResetGoesOnFromTheCacheWhenTheSourceRefusesTheDownload(t *testing.T) {
 	t.Run("found at the download", func(t *testing.T) {
 		f, src := newFreeAccountFixture(t)
 		symlinkedAndEditedThroughTheLink(t, f)
-		plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true})
+		plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Reset: true})
 		require.NoError(t, err)
 		require.True(t, plan.Reacquires)
 		src.refuse = true
@@ -876,7 +910,7 @@ func TestReinstall_FreshGoesOnFromTheCacheWhenTheSourceRefusesTheDownload(t *tes
 		// stands in for it.
 		f, src := newFreeAccountFixture(t)
 		symlinkedAndEditedThroughTheLink(t, f)
-		plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true})
+		plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Reset: true})
 		require.NoError(t, err)
 		src.refuse = true
 		var phases []string
@@ -898,7 +932,7 @@ func TestReinstall_FreshGoesOnFromTheCacheWhenTheSourceRefusesTheDownload(t *tes
 	t.Run("a failure with no fallback still reports the download", func(t *testing.T) {
 		f, src := newFreeAccountFixture(t)
 		symlinkedAndEditedThroughTheLink(t, f)
-		plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Fresh: true})
+		plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "src", "mod2", core.ReinstallPlanOptions{Reset: true})
 		require.NoError(t, err)
 		src.refuse = true
 		row, err := f.svc.GetInstalledMod(context.Background(), "src", "mod2", f.game.ID, "default")
@@ -920,7 +954,7 @@ func TestReinstall_FreshGoesOnFromTheCacheWhenTheSourceRefusesTheDownload(t *tes
 		src.refuse, src.tier = true, source.TierFree
 		downloads := f.mock.DownloadCount()
 
-		plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+		plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Reset: true}, core.ReinstallOptions{})
 		require.NoError(t, err)
 		assert.True(t, plan.FromCache)
 		assert.False(t, plan.Reacquires)
@@ -935,13 +969,13 @@ func TestReinstall_FreshGoesOnFromTheCacheWhenTheSourceRefusesTheDownload(t *tes
 // (#543) is never downloaded through the API, so the plan says the files
 // come from the cache, with the unverified statement - not a download
 // that apply would only fall back from.
-func TestReinstall_FreshOfAManualOnlyModPlansTheCache(t *testing.T) {
+func TestReinstall_ResetOfAManualOnlyModPlansTheCache(t *testing.T) {
 	f := newReinstallFixture(t)
 	symlinkedAndEditedThroughTheLink(t, f)
 	f.svc.RecordManualOnlyForTest(context.Background(), f.game.ID, "src", "mod2")
 	downloads := f.mock.DownloadCount()
 
-	plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Fresh: true}, core.ReinstallOptions{})
+	plan, res, err := f.reinstall(t, "mod2", core.ReinstallPlanOptions{Reset: true}, core.ReinstallOptions{})
 	require.NoError(t, err)
 	assert.True(t, plan.FromCache)
 	assert.False(t, plan.Reacquires)
@@ -953,9 +987,9 @@ func TestReinstall_FreshOfAManualOnlyModPlansTheCache(t *testing.T) {
 }
 
 // #689 ruling: a mod imported from an archive on disk cannot be
-// downloaded again. Its fresh install goes on from the cache, saying so -
+// downloaded again. Its reset goes on from the cache, saying so -
 // and naming the files when lmm knows they changed.
-func TestReinstall_FreshOfALocalModGoesOnFromTheCacheSayingSo(t *testing.T) {
+func TestReinstall_ResetOfALocalModGoesOnFromTheCacheSayingSo(t *testing.T) {
 	for _, method := range []domain.LinkMethod{domain.LinkSymlink, domain.LinkHardlink} {
 		t.Run(method.String(), func(t *testing.T) {
 			ctx := context.Background()
@@ -968,7 +1002,7 @@ func TestReinstall_FreshOfALocalModGoesOnFromTheCacheSayingSo(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(filepath.Join(game.ModPath, "Mine", "mine.esp"), []byte("edited in place"), 0o644))
 
-			plan, err := svc.PlanReinstall(ctx, game, "default", domain.SourceLocal, "mine", core.ReinstallPlanOptions{Fresh: true})
+			plan, err := svc.PlanReinstall(ctx, game, "default", domain.SourceLocal, "mine", core.ReinstallPlanOptions{Reset: true})
 			require.NoError(t, err)
 			assert.True(t, plan.FromCache)
 			assert.False(t, plan.Reacquires)
@@ -988,14 +1022,14 @@ func TestReinstall_FreshOfALocalModGoesOnFromTheCacheSayingSo(t *testing.T) {
 // #689 review: a file the profile overrides (#630) records the override's
 // fingerprint, never the cache's, so it is no proof the cache changed -
 // the override goes back on after the install anyway.
-func TestReinstall_FreshDoesNotTakeAnOverrideForAnEdit(t *testing.T) {
+func TestReinstall_ResetDoesNotTakeAnOverrideForAnEdit(t *testing.T) {
 	for _, method := range []domain.LinkMethod{domain.LinkCopy, domain.LinkHardlink, domain.LinkSymlink} {
 		t.Run(method.String(), func(t *testing.T) {
 			f := overriddenFixture(t, method)
 			f.deploy(t, "default", core.DeployOptions{})
 			require.Equal(t, "tweaked\n", readLive(t, f.iniPath()))
 
-			plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "local", "k", core.ReinstallPlanOptions{Fresh: true})
+			plan, err := f.svc.PlanReinstall(context.Background(), f.game, "default", "local", "k", core.ReinstallPlanOptions{Reset: true})
 			require.NoError(t, err)
 			assert.True(t, plan.FromCache)
 			assert.NotContains(t, plan.CacheUnverified, "k.ini", "the override is not an edit")
@@ -1012,7 +1046,7 @@ func TestReinstall_FreshDoesNotTakeAnOverrideForAnEdit(t *testing.T) {
 // #689 review: a path another game sharing the directory holds records
 // that game's fingerprint (#445), which says nothing about this mod's
 // cache.
-func TestReinstall_FreshDoesNotTakeAnotherGamesFileForAnEdit(t *testing.T) {
+func TestReinstall_ResetDoesNotTakeAnotherGamesFileForAnEdit(t *testing.T) {
 	ctx := context.Background()
 	svc := newFlowsTestService(t)
 	dir := t.TempDir()
@@ -1029,7 +1063,7 @@ func TestReinstall_FreshDoesNotTakeAnotherGamesFileForAnEdit(t *testing.T) {
 	_, err = svc.DeployProfile(ctx, g1, "default", core.DeployOptions{}, nil)
 	require.NoError(t, err)
 
-	plan, err := svc.PlanReinstall(ctx, g1, "default", domain.SourceLocal, "a", core.ReinstallPlanOptions{Fresh: true})
+	plan, err := svc.PlanReinstall(ctx, g1, "default", domain.SourceLocal, "a", core.ReinstallPlanOptions{Reset: true})
 	require.NoError(t, err)
 	assert.True(t, plan.FromCache)
 	assert.Empty(t, plan.CacheUnverified, "x.esp is g2's file; a.esp verifies")

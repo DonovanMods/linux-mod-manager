@@ -32,9 +32,10 @@ var (
 	// (#667): #542's per-mod skip, for every offered update at once.
 	updateSkipAll   bool
 	updateUnskipAll bool
-	// updateFresh is --fresh (#689): install the update as a fresh
-	// install - 'lmm mod reinstall --fresh' for the update's version.
-	updateFresh bool
+	// updateReset is --reset (#689): install the update and reset the
+	// mod's installation - 'lmm mod reinstall --reset' for the update's
+	// version.
+	updateReset bool
 )
 
 // planUpdateResult builds the one-document result `lmm update <mod-id>`
@@ -87,13 +88,14 @@ archive's name or --version. The lock and update policy are kept, the
 previous version is preserved for 'lmm update rollback', and hooks run as
 for any update.
 
---fresh installs one mod's update as if no version of it had been
-installed: the old version's files are removed, the files the mod made
+--reset installs one mod's update and resets its installation, as if no
+version of it had been installed. This is what mod authors call a fresh
+install: the old version's files are removed, the files the mod made
 while the game ran (settings, logs, caches lmm can tell are its own) are
 set aside - moved, never deleted - and a FOMOD installer asks again, as on
-a first install. It is 'lmm mod reinstall --fresh' for the new version;
+a first install. It is 'lmm mod reinstall --reset' for the new version;
 see 'lmm mod reinstall --help', and 'lmm mod restore-set-aside' to put
-the files back. Save games are never touched. With --json, --fresh prints
+the files back. Save games are never touched. With --json, --reset prints
 the reinstall plan (with --dry-run) or result.
 
 A mod the profile's collection locks (a collection import locks each mod
@@ -170,7 +172,7 @@ Examples:
   lmm update --game skyrim-se --skip-all         # Skip every offered update
   lmm update --game skyrim-se --unskip-all       # Offer every skipped update again
   lmm update 12345 --game wow --from-file ~/Downloads/Mod-2.0.zip  # Update from a downloaded archive
-  lmm update 12345 --game skyrim-se --fresh      # Install the update fresh`,
+  lmm update 12345 --game skyrim-se --reset      # Install the update and reset the installation`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runUpdate,
 }
@@ -204,7 +206,7 @@ func init() {
 	updateCmd.Flags().BoolVar(&updateDryRun, "dry-run", false, "show what would update without applying")
 	updateCmd.Flags().BoolVar(&updateRefresh, "refresh", false, "ask every mod's source again: bypass cached source metadata, locally cached source indexes (Steam Workshop caches for hours; the Thunderstore index for six) and the record of mods unchanged since the last check")
 	updateCmd.Flags().BoolVarP(&updateForce, "force", "f", false, "continue even if hooks fail")
-	updateCmd.Flags().BoolVar(&updateFresh, "fresh", false, "install one mod's update fresh: remove the old version's files, set aside the files the mod made, and ask its installer again")
+	updateCmd.Flags().BoolVar(&updateReset, "reset", false, "install one mod's update and reset its installation: install it as if it had never been installed - set aside the files it made, and ask its installer again")
 	updateCmd.Flags().BoolVar(&updateSkipAll, "skip-all", false, "skip every update the check offers now, without pinning (each mod's offer is hidden until a newer version appears)")
 	updateCmd.Flags().BoolVar(&updateUnskipAll, "unskip-all", false, "clear every skipped update, so the check offers each again")
 	addFomodFlags(updateCmd)
@@ -227,7 +229,7 @@ func doUpdate(ctx context.Context, service *core.Service, game *domain.Game, arg
 	if err := checkUpdateFromFileFlags(args); err != nil {
 		return err
 	}
-	if err := checkUpdateFreshFlags(args); err != nil {
+	if err := checkUpdateResetFlags(args); err != nil {
 		return err
 	}
 	if updateSkipAll || updateUnskipAll {
@@ -366,9 +368,9 @@ func doUpdate(ctx context.Context, service *core.Service, game *domain.Game, arg
 		if updateFromFile != "" {
 			return applyUpdateFromFile(ctx, service, game, targetMod, profileName)
 		}
-		if updateFresh {
+		if updateReset {
 			return doReinstall(ctx, service, game, profileName, targetMod.SourceID, targetMod.ID,
-				core.ReinstallPlanOptions{Fresh: true, Update: true}, reinstallRun{dryRun: updateDryRun, force: updateForce})
+				core.ReinstallPlanOptions{Reset: true, Update: true}, reinstallRun{dryRun: updateDryRun, force: updateForce})
 		}
 		return applySingleUpdate(ctx, service, game, targetMod, profileName)
 	}
@@ -1737,21 +1739,21 @@ func policyToString(policy domain.UpdatePolicy) string {
 	return policy.String()
 }
 
-// checkUpdateFreshFlags refuses --fresh where it means nothing: it
+// checkUpdateResetFlags refuses --reset where it means nothing: it
 // installs one named mod's update.
-func checkUpdateFreshFlags(args []string) error {
-	if !updateFresh {
+func checkUpdateResetFlags(args []string) error {
+	if !updateReset {
 		return nil
 	}
 	switch {
 	case len(args) != 1:
-		return errors.New("--fresh installs one mod's update: give its mod ID")
+		return errors.New("--reset installs one mod's update: give its mod ID")
 	case updateAll:
-		return errors.New("--fresh cannot be combined with --all")
+		return errors.New("--reset cannot be combined with --all")
 	case updateFromFile != "":
-		return errors.New("--fresh cannot be combined with --from-file")
+		return errors.New("--reset cannot be combined with --from-file")
 	case updateSkipAll || updateUnskipAll:
-		return errors.New("--fresh cannot be combined with --skip-all or --unskip-all")
+		return errors.New("--reset cannot be combined with --skip-all or --unskip-all")
 	}
 	return nil
 }
