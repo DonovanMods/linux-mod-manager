@@ -872,9 +872,9 @@ func TestJSONGoldens(t *testing.T) {
 			core.ReinstallPlan{
 				GameID: "skyrim-se", Profile: "default",
 				Mod:   domain.InstalledMod{Mod: domain.Mod{ID: "3863", SourceID: "nexusmods", Name: "SkyUI", Version: "5.2"}, Enabled: true, Deployed: true},
-				Fresh: true, Version: "5.2", AsksInstaller: true,
+				Reset: true, Version: "5.2", AsksInstaller: true,
 				SetAside: &core.LeftoverReport{Files: goldenLeftovers()},
-				Note:     "Installing SkyUI 5.2 fresh removes every file of its installed version and sets aside 2 files it made, so it starts as if it had never been installed. Its installer asks its questions again, as on a first install. Save games are never touched.",
+				Note:     "Resetting the installation of SkyUI 5.2 removes every file of its installed version and sets aside 2 files it made, so it starts as if it had never been installed. Its installer asks its questions again, as on a first install. Save games are never touched.",
 			},
 		},
 		{
@@ -883,9 +883,9 @@ func TestJSONGoldens(t *testing.T) {
 			core.ReinstallPlan{
 				GameID: "skyrim-se", Profile: "default",
 				Mod:   domain.InstalledMod{Mod: domain.Mod{ID: "3863", SourceID: "nexusmods", Name: "SkyUI", Version: "5.2"}, Enabled: true, Deployed: true, LinkMethod: domain.LinkHardlink},
-				Fresh: true, Version: "5.2", Reacquires: true,
+				Reset: true, Version: "5.2", Reacquires: true,
 				SetAside: &core.LeftoverReport{Files: []core.Leftover{{Path: "SkyUI_SE.esp", Size: 15, Reason: core.LeftoverEdited}}},
-				Note:     "Installing SkyUI 5.2 fresh removes every file of its installed version and sets aside 1 file you changed, putting its own copy back; lmm found no files it made to set aside. lmm can't confirm its copy of the files is unmodified, so it downloads it again, as on a first install. Files you edited through lmm's links are kept as copies in the set-aside. Save games are never touched.",
+				Note:     "Resetting the installation of SkyUI 5.2 removes every file of its installed version and sets aside 1 file you changed, putting its own copy back; lmm found no files it made to set aside. lmm can't confirm its copy of the files is unmodified, so it downloads it again, as on a first install. Files you edited through lmm's links are kept as copies in the set-aside. Save games are never touched.",
 			},
 		},
 		{
@@ -894,17 +894,17 @@ func TestJSONGoldens(t *testing.T) {
 			core.ReinstallPlan{
 				GameID: "skyrim-se", Profile: "default",
 				Mod:   domain.InstalledMod{Mod: domain.Mod{ID: "mine", SourceID: "local", Name: "Mine", Version: "1.0"}, Enabled: true, Deployed: true},
-				Fresh: true, Version: "1.0", FromCache: true,
+				Reset: true, Version: "1.0", FromCache: true,
 				SetAside:        &core.LeftoverReport{Files: []core.Leftover{}},
 				CacheUnverified: "lmm couldn't confirm its copy of Mine's files is unmodified, so files you edited may come back as edited. lmm can't download it again: it was imported from an archive on disk, which lmm does not keep.",
-				Note:            "Installing Mine 1.0 fresh removes every file of its installed version; lmm found no files it made to set aside. lmm couldn't confirm its copy of Mine's files is unmodified, so files you edited may come back as edited. lmm can't download it again: it was imported from an archive on disk, which lmm does not keep. Save games are never touched.",
+				Note:            "Resetting the installation of Mine 1.0 removes every file of its installed version; lmm found no files it made to set aside. lmm couldn't confirm its copy of Mine's files is unmodified, so files you edited may come back as edited. lmm can't download it again: it was imported from an archive on disk, which lmm does not keep. Save games are never touched.",
 			},
 		},
 		{
 			"reinstall_result_cache_unverified",
 			core.ReinstallResult{
 				Mod:  domain.ModReference{SourceID: "nexusmods", ModID: "3863", Version: "5.2"},
-				Name: "SkyUI", FromVersion: "5.2", Version: "5.2", Fresh: true, FromCache: true,
+				Name: "SkyUI", FromVersion: "5.2", Version: "5.2", Reset: true, FromCache: true,
 				CacheUnverified: "lmm couldn't confirm its copy of SkyUI's files is unmodified, so files you edited may come back as edited. lmm can't download it again: downloads through the API need a Premium account.",
 			},
 		},
@@ -912,7 +912,7 @@ func TestJSONGoldens(t *testing.T) {
 			"reinstall_result",
 			core.ReinstallResult{
 				Mod:  domain.ModReference{SourceID: "nexusmods", ModID: "3863", Version: "5.2"},
-				Name: "SkyUI", FromVersion: "5.2", Version: "5.2", Fresh: true,
+				Name: "SkyUI", FromVersion: "5.2", Version: "5.2", Reset: true,
 				SetAside: func() *core.SetAsideSummary { s := goldenSetAsideSummary(); return &s }(),
 			},
 		},
@@ -5715,7 +5715,7 @@ func goldenSetAsideFiles() []core.SetAsideFile {
 
 func goldenSetAsideManifest() core.SetAsideManifest {
 	return core.SetAsideManifest{
-		Format: 1, Purpose: core.SetAsidePurposeFreshInstall, GameID: "skyrim-se", Profile: "default",
+		Format: 1, Purpose: core.SetAsidePurposeReset, GameID: "skyrim-se", Profile: "default",
 		SourceID: "nexusmods", ModID: "3863", ModName: "SkyUI", ModVersion: "5.2", CreatedAt: fixedTime,
 		Files: goldenSetAsideFiles(),
 	}

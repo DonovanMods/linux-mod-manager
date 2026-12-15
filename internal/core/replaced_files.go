@@ -246,7 +246,7 @@ func isReplacement(j deployedJudgement) (ok, changed bool) {
 	return false, false
 }
 
-// isEditedForReacquire is isReplacement for a fresh install that acquires
+// isEditedForReacquire is isReplacement for a reset installation that acquires
 // the mod's files from its source again (#689 re-review 3): a hard link
 // whose edit in place reached the mod's cache is the user's edit too - the
 // install no longer links the cache, so its own copy can go in its place.
@@ -283,7 +283,7 @@ func (s *Service) replacedFilesOf(ctx context.Context, game *domain.Game, profil
 }
 
 // replacedFilesJudged is replacedFilesOf with the judgement's test given:
-// a fresh install that acquires the mod's files again also counts a hard
+// a reset installation that acquires the mod's files again also counts a hard
 // link whose edit reached the cache (isEditedForReacquire).
 func (s *Service) replacedFilesJudged(ctx context.Context, game *domain.Game, profileName string, mods []domain.InstalledMod, note func(ReplacedFiles) string, estimate bool, accept func(p domain.DeployPath, j deployedJudgement) (ok, changed bool)) ([]ReplacedFiles, error) {
 	if s.db == nil || len(mods) == 0 {

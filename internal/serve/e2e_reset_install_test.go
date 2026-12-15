@@ -15,23 +15,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestE2E_FreshInstall_SetsAsideAndTheModPageRestores is #689 in the
-// browser: the mod panel's "Fresh install…" opens a plan listing the file
+// TestE2E_ResetInstall_SetsAsideAndTheModPageRestores is #689 in the
+// browser: the mod panel's "Reset installation…" opens a plan listing the file
 // the mod made, Confirm moves it to the set-aside store, and the full mod
 // page's "Restore set-aside files…" puts it back.
-func TestE2E_FreshInstall_SetsAsideAndTheModPageRestores(t *testing.T) {
-	f, made := newE2EFreshInstallFixture(t)
+func TestE2E_ResetInstall_SetsAsideAndTheModPageRestores(t *testing.T) {
+	f, made := newE2EResetInstallFixture(t)
 	svc, game := f.Svc, f.Game
 
-	const fresh = `.slide-over__actions [data-action="fresh-install"]`
+	const reset = `.slide-over__actions [data-action="reset-install"]`
 	const modal = `.modal[data-kind="mod_reinstall"]`
 	var listed int
-	var listText, confirmLabel, sourceText, noteText string
+	var itemLabel, titleText, listText, confirmLabel, sourceText, noteText string
 	f.runInBrowser(t,
 		chromedp.Navigate(f.SlideOverPath("fake", "ui")),
-		chromedp.WaitVisible(fresh, chromedp.ByQuery),
-		clickWhenSettled(fresh),
+		chromedp.WaitVisible(reset, chromedp.ByQuery),
+		textContent(reset, &itemLabel),
+		clickWhenSettled(reset),
 		planOpen("mod_reinstall"),
+		textContent(modal+` .modal__title`, &titleText),
 		chromedp.Evaluate(`document.querySelectorAll('`+modal+` [data-testid="reinstall-set-aside"] li').length`, &listed),
 		textContent(modal+` [data-testid="reinstall-set-aside"]`, &listText),
 		textContent(modal+` [data-action="confirm"]`, &confirmLabel),
@@ -45,7 +47,10 @@ func TestE2E_FreshInstall_SetsAsideAndTheModPageRestores(t *testing.T) {
 	assert.Contains(t, noteText, "lmm couldn't confirm its copy of Fancy UI's files is unmodified")
 	assert.Equal(t, 1, listed, "the plan lists the file it sets aside")
 	assert.Contains(t, listText, "FancyUI/settings.ini")
-	assert.Contains(t, confirmLabel, "Install fresh")
+	// #694: the action says "reset", never "fresh install".
+	assert.Equal(t, "Reset installation…", strings.TrimSpace(itemLabel))
+	assert.Equal(t, "Reset installation of Fancy UI", strings.TrimSpace(titleText))
+	assert.Equal(t, "Reset", strings.TrimSpace(confirmLabel))
 	assert.FileExists(t, made, "nothing moves before Confirm")
 
 	f.runInBrowser(t, clickWhenSettled(modal+` [data-action="confirm"]`))
@@ -68,24 +73,24 @@ func TestE2E_FreshInstall_SetsAsideAndTheModPageRestores(t *testing.T) {
 	assert.Empty(t, f.BrowserErrors())
 }
 
-// #689 final review: a fresh install that plans a download says, before
+// #689 final review: a reset installation that plans a download says, before
 // Confirm, that edits made through lmm's links are kept as copies; and
 // when the source then refuses the download and the install goes on from
 // the cache, the succeeded job's activity log reads the fallback, never a
 // "Download failed" line.
-func TestE2E_FreshInstall_ADownloadFallbackReadsAsTheFallback(t *testing.T) {
-	f, _ := newE2EFreshInstallFixtureServing(t, []domain.DownloadableFile{
+func TestE2E_ResetInstall_ADownloadFallbackReadsAsTheFallback(t *testing.T) {
+	f, _ := newE2EResetInstallFixtureServing(t, []domain.DownloadableFile{
 		{ID: "1", Name: "Main", FileName: "fancy-ui-1.0.zip", Version: "1.0", IsPrimary: true, Category: "MAIN"},
 	})
 	svc, game := f.Svc, f.Game
 
-	const fresh = `.slide-over__actions [data-action="fresh-install"]`
+	const reset = `.slide-over__actions [data-action="reset-install"]`
 	const modal = `.modal[data-kind="mod_reinstall"]`
 	var sourceText, noteText, events string
 	f.runInBrowser(t,
 		chromedp.Navigate(f.SlideOverPath("fake", "ui")),
-		chromedp.WaitVisible(fresh, chromedp.ByQuery),
-		clickWhenSettled(fresh),
+		chromedp.WaitVisible(reset, chromedp.ByQuery),
+		clickWhenSettled(reset),
 		planOpen("mod_reinstall"),
 		textContent(modal+` [data-testid="reinstall-source"]`, &sourceText),
 		textContent(modal+` [data-testid="reinstall-note"]`, &noteText),
@@ -94,7 +99,7 @@ func TestE2E_FreshInstall_ADownloadFallbackReadsAsTheFallback(t *testing.T) {
 	assert.Contains(t, noteText, "Files you edited through lmm's links are kept as copies in the set-aside.")
 
 	f.runInBrowser(t, clickWhenSettled(modal+` [data-action="confirm"]`))
-	waitFor(t, func() bool { return svc.HasSetAside(game.ID, "fake", "ui") }, "the fresh install to set the files aside")
+	waitFor(t, func() bool { return svc.HasSetAside(game.ID, "fake", "ui") }, "the reset installation to set the files aside")
 	f.runInBrowser(t,
 		chromedp.Navigate(f.HomePath()),
 		chromedp.WaitVisible(`.mission-control[data-hydrated="true"]`, chromedp.ByQuery),
@@ -110,18 +115,18 @@ func TestE2E_FreshInstall_ADownloadFallbackReadsAsTheFallback(t *testing.T) {
 	assert.Empty(t, f.BrowserErrors())
 }
 
-// newE2EFreshInstallFixture is a profile whose one mod, "Fancy UI",
+// newE2EResetInstallFixture is a profile whose one mod, "Fancy UI",
 // deploys FancyUI/ui.esp and has since made FancyUI/settings.ini - the
 // path it returns.
-func newE2EFreshInstallFixture(t *testing.T) (e2eFixture, string) {
+func newE2EResetInstallFixture(t *testing.T) (e2eFixture, string) {
 	t.Helper()
-	return newE2EFreshInstallFixtureServing(t, nil)
+	return newE2EResetInstallFixtureServing(t, nil)
 }
 
-// newE2EFreshInstallFixtureServing is newE2EFreshInstallFixture with the
-// source listing files for the mod - so a fresh install plans a download -
+// newE2EResetInstallFixtureServing is newE2EResetInstallFixture with the
+// source listing files for the mod - so a reset installation plans a download -
 // whose download it then refuses (fakeSource.GetDownloadURL).
-func newE2EFreshInstallFixtureServing(t *testing.T, files []domain.DownloadableFile) (e2eFixture, string) {
+func newE2EResetInstallFixtureServing(t *testing.T, files []domain.DownloadableFile) (e2eFixture, string) {
 	t.Helper()
 	ctx := context.Background()
 	src := newFakeSource("fake")

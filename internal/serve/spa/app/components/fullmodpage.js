@@ -430,14 +430,14 @@ export function FullModPage({ state, route, onThemeChange, actions }) {
           </button>`
         }
         ${
-          // issue 689: a fresh install set files of this mod aside, and
+          // issue 689: a reset installation set files of this mod aside, and
           // they are still in lmm's set-aside store.
           modPage.detail?.has_set_aside &&
           html`<button
             type="button"
             class="button"
             data-action="restore-set-aside"
-            ...${describe("Shows the files a fresh install of this mod set aside, then moves them back on Confirm; nothing is ever overwritten (lmm mod restore-set-aside).")}
+            ...${describe("Shows the files resetting this mod's installation set aside, then moves them back on Confirm; nothing is ever overwritten (lmm mod restore-set-aside).")}
             onClick=${() =>
               openRestoreSetAside({
                 actions,

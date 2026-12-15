@@ -106,7 +106,7 @@ var checkedApplies = map[string]planThenApply{
 		}
 	},
 	"ApplyReinstall": func(t *testing.T, svc *core.Service, g *domain.Game, fx planFixture) func() error {
-		plan, err := svc.PlanReinstall(context.Background(), g, "default", "acme", "m1", core.ReinstallPlanOptions{Fresh: true})
+		plan, err := svc.PlanReinstall(context.Background(), g, "default", "acme", "m1", core.ReinstallPlanOptions{Reset: true})
 		require.NoError(t, err)
 		return func() error {
 			_, err := svc.ApplyReinstall(context.Background(), g, plan, core.ReinstallOptions{}, nil)

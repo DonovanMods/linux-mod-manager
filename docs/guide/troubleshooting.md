@@ -87,7 +87,7 @@ If the other program keeps replacing the files, restoring them only starts
 the race again: turn off that program's own updating for the mod first.
 
 `lmm mod restore` puts back the mod's own files. To put back the settings
-and logs a fresh install set aside, use `lmm mod restore-set-aside`
+and logs resetting a mod's installation set aside, use `lmm mod restore-set-aside`
 instead (see [Reinstalling a mod, or starting it over](updates.md#reinstalling-a-mod-or-starting-it-over)).
 
 Verify also reports a mod the profile lists but that isn't installed, when

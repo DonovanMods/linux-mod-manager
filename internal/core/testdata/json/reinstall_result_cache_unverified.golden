@@ -8,7 +8,7 @@
   "name": "SkyUI",
   "from_version": "5.2",
   "version": "5.2",
-  "fresh": true,
+  "reset": true,
   "from_cache": true,
   "cache_unverified": "lmm couldn't confirm its copy of SkyUI's files is unmodified, so files you edited may come back as edited. lmm can't download it again: downloads through the API need a Premium account."
 }

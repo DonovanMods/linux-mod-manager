@@ -1,7 +1,7 @@
 // Package core: leftovers.go is attribution (#689): which files lmm did not
 // deploy are an installed mod's own - the configs, logs and caches it made
 // at runtime - so a flow may set them aside. It is a primitive, not a part
-// of any one flow: a fresh install is its first caller, and a profile switch
+// of any one flow: a reset installation is its first caller, and a profile switch
 // that keeps a mod's created files or a mod backup are meant to be the next
 // (docs/plans/2026-12-14-fresh-install-design.md, "Future callers").
 //

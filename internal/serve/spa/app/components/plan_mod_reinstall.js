@@ -1,10 +1,10 @@
 // plan_mod_reinstall.js - the confirm modal's renderer for a
 // core.ReinstallPlan (kind_mod_reinstall.go, issue 689): the library row
-// menu's and the mod panel's "Reinstall…" and "Fresh install…" (`lmm mod
-// reinstall [--fresh]`), and a single update's "Fresh install" option
-// (`lmm update <mod-id> --fresh`).
+// menu's and the mod panel's "Reinstall…" and "Reset installation…" (`lmm
+// mod reinstall [--reset]`), and a single update's "Reset installation"
+// option (`lmm update <mod-id> --reset`).
 //
-// A fresh install lists EVERY file it sets aside, with why - they are
+// A reset installation lists EVERY file it sets aside, with why - they are
 // moved to lmm's set-aside folder, never deleted, and "Restore set-aside
 // files…" on the mod's page puts them back. Save games are never touched.
 
@@ -14,7 +14,7 @@ import { modKey } from "../modrows.js";
 import { PlanAdvanced, ApplyOption } from "./planoptions.js";
 
 /** sharedApplyOptions are the apply-time choices an update and a
- * reinstall both take, which the "Fresh install" option carries across
+ * reinstall both take, which the "Reset installation" option carries across
  * when it swaps one confirmation for the other (issue 689 review C4). */
 const sharedApplyOptions = ["skip_hooks", "force"];
 
@@ -29,39 +29,35 @@ export function carriedApplyOptions(modal) {
 
 /**
  * openReinstall opens the confirm-plan modal for a reinstall of mod
- * ({source_id, id, name}): fresh for "Fresh install…", update for a fresh
- * install of the mod's update. from, when the update confirmation's "Fresh
- * install" option opens it, is that confirmation's modal: its apply-time
+ * ({source_id, id, name}): reset for "Reset installation…", update for
+ * the mod's update with its installation reset. from, when the update
+ * confirmation's "Reset installation" option opens it, is that confirmation's modal: its apply-time
  * choices, its context and its on-confirm callback carry over, and
  * unticking the option goes back to it as it was.
  */
 export function openReinstall({
   actions,
   mod,
-  fresh,
+  reset,
   update,
   origin,
   openerSelector,
   from,
 }) {
   const title = update
-    ? `Update ${mod.name} fresh`
-    : fresh
-      ? `Fresh install of ${mod.name}`
+    ? `Update ${mod.name} and reset its installation`
+    : reset
+      ? `Reset installation of ${mod.name}`
       : `Reinstall ${mod.name}`;
   actions.openPlan({
     kind: "mod_reinstall",
     origin,
     title,
-    confirmLabel: update
-      ? "Update fresh"
-      : fresh
-        ? "Install fresh"
-        : "Reinstall",
+    confirmLabel: update ? "Update and reset" : reset ? "Reset" : "Reinstall",
     options: {
       source_id: mod.source_id,
       mod_id: mod.id,
-      ...(fresh ? { fresh: true } : {}),
+      ...(reset ? { reset: true } : {}),
       ...(update ? { update: true } : {}),
     },
     openerSelector,
@@ -97,9 +93,9 @@ export function ReinstallPlanView({ plan, modal, actions }) {
     <div class="plan plan--mod-reinstall">
       <p class="plan__note" data-testid="reinstall-note">${plan.note}</p>
       ${
-        // Issue 689: where a fresh install's files come from, before
+        // Issue 689: where a reset installation's files come from, before
         // Confirm - a new download unless lmm can prove its cache unedited.
-        plan.fresh &&
+        plan.reset &&
         !plan.update &&
         html`<p class="plan__note" data-testid="reinstall-source">
           ${plan.from_cache ? "Files from: lmm's cache" : "Files from: a new download"}
@@ -136,14 +132,15 @@ export function ReinstallPlanView({ plan, modal, actions }) {
         </p>`
       }
       ${
-        // A fresh update came from the update confirmation's "Fresh
-        // install" option; unticking it goes back to the plain update.
+        // An update that resets the installation came from the update
+        // confirmation's "Reset installation" option; unticking it goes
+        // back to the plain update.
         plan.update &&
-        html`<div class="form-section" data-testid="fresh-option">
+        html`<div class="form-section" data-testid="reset-option">
           <label class="form-check">
             <input
               type="checkbox"
-              name="fresh"
+              name="reset"
               checked
               disabled=${modal?.status !== "ready"}
               onChange=${() =>
@@ -162,9 +159,9 @@ export function ReinstallPlanView({ plan, modal, actions }) {
                 })}
             />
             <span class="plan__option-label">
-              Fresh install
+              Reset installation
               <span class="form-hint plan__option-hint"
-                >lmm update --fresh. Remove the old version's files and set
+                >lmm update --reset. Remove the old version's files and set
                 aside the files the mod made, as if it had never been
                 installed.</span
               >

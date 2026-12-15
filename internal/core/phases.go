@@ -1027,7 +1027,7 @@ const (
 	// something. Detail is the sentence: "freed 1.2 GiB (2 old versions)".
 	CachePruneDone
 
-	// InstallCacheFallback fires when a fresh install's download - the
+	// InstallCacheFallback fires when a reset installation's download - the
 	// one that would have proved its files pristine (#689) - was refused
 	// or failed, and the install goes on from lmm's cache instead. It
 	// stands in for that download's InstallDownloadDone and

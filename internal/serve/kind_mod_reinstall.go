@@ -1,11 +1,11 @@
 // kind_mod_reinstall.go registers the "mod_reinstall" plan kind - `lmm mod
-// reinstall [--fresh]` and `lmm update <mod-id> --fresh` as a Plan ->
+// reinstall [--reset]` and `lmm update <mod-id> --reset` as a Plan ->
 // confirm -> job flow (#689): the library row menu's and the mod panel's
-// "Reinstall…" and "Fresh install…", and the update confirmation's "Fresh
-// install" option.
+// "Reinstall…" and "Reset installation…", and the update confirmation's
+// "Reset installation" option.
 //
 // The flow is core's PlanReinstall/ApplyReinstall. The plan lists every
-// file a fresh install sets aside (core.ReinstallPlan.SetAside). A FOMOD
+// file a reset installation sets aside (core.ReinstallPlan.SetAside). A FOMOD
 // installer asked again fails the first job with the question
 // (fomod_choices_required), writing nothing; the SPA's installer wizard
 // asks it and re-posts the plan and the job with the answers in "fomod",
@@ -36,9 +36,9 @@ func init() {
 type modReinstallPlanRequest struct {
 	SourceID string `json:"source_id"`
 	ModID    string `json:"mod_id"`
-	// Fresh makes it a fresh install; Update installs the mod's update
-	// fresh (only with Fresh).
-	Fresh  bool `json:"fresh,omitzero"`
+	// Reset resets the mod's installation; Update installs the mod's
+	// update and resets its installation (only with Reset).
+	Reset  bool `json:"reset,omitzero"`
 	Update bool `json:"update,omitzero"`
 }
 
@@ -47,8 +47,8 @@ func (r *modReinstallPlanRequest) validate() error {
 	if r.SourceID == "" || r.ModID == "" {
 		return errors.New(`"source_id" and "mod_id" are both required`)
 	}
-	if r.Update && !r.Fresh {
-		return errors.New(`"update" is only a fresh install's: set "fresh" too`)
+	if r.Update && !r.Reset {
+		return errors.New(`"update" is only a reset installation's: set "reset" too`)
 	}
 	return nil
 }
@@ -78,7 +78,7 @@ func planModReinstallKind(ctx context.Context, s *Server, sel selection, opts an
 	if !ok {
 		return nil, nil, fmt.Errorf("mod reinstall plan: unexpected options type %T", opts)
 	}
-	plan, err := s.svc.PlanReinstall(ctx, sel.Game, sel.Profile, req.SourceID, req.ModID, core.ReinstallPlanOptions{Fresh: req.Fresh, Update: req.Update})
+	plan, err := s.svc.PlanReinstall(ctx, sel.Game, sel.Profile, req.SourceID, req.ModID, core.ReinstallPlanOptions{Reset: req.Reset, Update: req.Update})
 	if err != nil {
 		return nil, nil, err
 	}

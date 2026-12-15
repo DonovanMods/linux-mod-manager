@@ -38,13 +38,14 @@ previous version is preserved for 'lmm update rollback', and hooks run as
 for any update.
 
 .PP
---fresh installs one mod's update as if no version of it had been
-installed: the old version's files are removed, the files the mod made
+--reset installs one mod's update and resets its installation, as if no
+version of it had been installed. This is what mod authors call a fresh
+install: the old version's files are removed, the files the mod made
 while the game ran (settings, logs, caches lmm can tell are its own) are
 set aside - moved, never deleted - and a FOMOD installer asks again, as on
-a first install. It is 'lmm mod reinstall --fresh' for the new version;
+a first install. It is 'lmm mod reinstall --reset' for the new version;
 see 'lmm mod reinstall --help', and 'lmm mod restore-set-aside' to put
-the files back. Save games are never touched. With --json, --fresh prints
+the files back. Save games are never touched. With --json, --reset prints
 the reinstall plan (with --dry-run) or result.
 
 .PP
@@ -127,7 +128,7 @@ Examples:
   lmm update --game skyrim-se --skip-all         # Skip every offered update
   lmm update --game skyrim-se --unskip-all       # Offer every skipped update again
   lmm update 12345 --game wow --from-file ~/Downloads/Mod-2.0.zip  # Update from a downloaded archive
-  lmm update 12345 --game skyrim-se --fresh      # Install the update fresh
+  lmm update 12345 --game skyrim-se --reset      # Install the update and reset the installation
 
 
 .SH OPTIONS
@@ -155,10 +156,6 @@ Examples:
 	continue even if hooks fail
 
 .PP
-\fB--fresh\fP[=false]
-	install one mod's update fresh: remove the old version's files, set aside the files the mod made, and ask its installer again
-
-.PP
 \fB--from-file\fP=""
 	update the mod from an archive you downloaded (for a source that refuses API downloads)
 
@@ -173,6 +170,10 @@ Examples:
 .PP
 \fB--refresh\fP[=false]
 	ask every mod's source again: bypass cached source metadata, locally cached source indexes (Steam Workshop caches for hours; the Thunderstore index for six) and the record of mods unchanged since the last check
+
+.PP
+\fB--reset\fP[=false]
+	install one mod's update and reset its installation: install it as if it had never been installed - set aside the files it made, and ask its installer again
 
 .PP
 \fB--skip-all\fP[=false]

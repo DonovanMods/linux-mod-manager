@@ -401,9 +401,11 @@ the list into the prefix after every deploying flow
 
 ### LeftoverAttributor
 
-A fresh install (#689) sets aside the files a mod left behind. Core finds
-some of them from each directory's deploy-time baseline, but only inside a
-directory lmm created for that mod, where no other mod (of any profile, or
+Resetting a mod's installation (#689, `lmm mod reinstall --reset`; what
+mod authors call a fresh install) sets aside the files a mod left behind.
+Core finds some of them from each directory's deploy-time baseline, but
+only inside a directory lmm created for that mod, where no other mod (of
+any profile, or
 of another game entry deploying to the same place) deploys: there, a name
 the baseline does not hold is the mod's. In any other directory - the
 game's own, or one other mods share - only the adapter can claim a file,

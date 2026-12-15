@@ -220,10 +220,10 @@ var dialogFixtures = map[string]func(t *testing.T) dialogFixture{
 		require.NoError(t, f.Svc.NewProfileManager().AddMod(context.Background(), f.Game.ID, f.Profile, domain.ModReference{SourceID: "curseforge", ModID: "26886"}))
 		return dialogFixture{e2eFixture: f}
 	},
-	// #689: a fresh install set a file of "Fancy UI" aside.
+	// #689: a reset installation set a file of "Fancy UI" aside.
 	"setaside": func(t *testing.T) dialogFixture {
-		f, _ := newE2EFreshInstallFixture(t)
-		plan, err := f.Svc.PlanReinstall(context.Background(), f.Game, f.Profile, "fake", "ui", core.ReinstallPlanOptions{Fresh: true})
+		f, _ := newE2EResetInstallFixture(t)
+		plan, err := f.Svc.PlanReinstall(context.Background(), f.Game, f.Profile, "fake", "ui", core.ReinstallPlanOptions{Reset: true})
 		require.NoError(t, err)
 		_, err = f.Svc.ApplyReinstall(context.Background(), f.Game, plan, core.ReinstallOptions{}, nil)
 		require.NoError(t, err)
@@ -541,7 +541,7 @@ var dialogScenarios = []dialogScenario{
 		}},
 	{name: "mod_reinstall", fixture: "copyable", root: `.modal[data-kind="mod_reinstall"]`,
 		open: func(f dialogFixture) chromedp.Tasks {
-			return chromedp.Tasks{fromRowMenu(f, "Copy Me", "fresh-install"), planOpen("mod_reinstall")}
+			return chromedp.Tasks{fromRowMenu(f, "Copy Me", "reset-install"), planOpen("mod_reinstall")}
 		}},
 	{name: "mod_restore_set_aside", fixture: "setaside", root: `.modal[data-kind="mod_restore_set_aside"]`,
 		open: func(f dialogFixture) chromedp.Tasks {

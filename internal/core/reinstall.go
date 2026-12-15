@@ -1,12 +1,13 @@
 // Package core: reinstall.go is the reinstall flow (#689): `lmm mod
-// reinstall`, `lmm mod reinstall --fresh` and `lmm update --fresh`, and the
-// web UI's "Reinstall…", "Fresh install…" and the update confirmation's
-// "Fresh install" option.
+// reinstall`, `lmm mod reinstall --reset` and `lmm update --reset`, and the
+// web UI's "Reinstall…", "Reset installation…" and the update
+// confirmation's "Reset installation" option.
 //
 // A reinstall installs an installed mod's version again, from its cache
-// when the cache holds it whole and by downloading it otherwise. A FRESH
-// install is a reinstall - or, with Update, an update - that leaves the
-// game directory as if the old version had never been installed:
+// when the cache holds it whole and by downloading it otherwise. A RESET
+// installation - what mod authors call a fresh install - is a reinstall
+// (or, with Update, an update) that leaves the game directory as if the
+// old version had never been installed:
 //
 //  1. every file the mod's current install deployed is removed, through the
 //     same Replace an update uses (the #633/#638 hand-off included);
@@ -50,11 +51,11 @@ const (
 
 // ReinstallPlanOptions says which reinstall PlanReinstall plans.
 type ReinstallPlanOptions struct {
-	// Fresh makes it a fresh install: leftovers set aside, the installer
+	// Reset resets the installation: leftovers set aside, the installer
 	// answered as on a first install.
-	Fresh bool
+	Reset bool
 	// Update installs the mod's available update rather than its installed
-	// version (`lmm update --fresh`). Only with Fresh.
+	// version (`lmm update --reset`). Only with Reset.
 	Update bool
 }
 
@@ -65,16 +66,16 @@ type ReinstallPlan struct {
 	Profile string `json:"profile"`
 	// Mod is the installed row.
 	Mod domain.InstalledMod `json:"mod"`
-	// Fresh marks a fresh install.
-	Fresh bool `json:"fresh"`
+	// Reset marks a reset installation.
+	Reset bool `json:"reset"`
 	// Version is the version installed: the installed one, or the update's.
 	Version string `json:"version"`
-	// Update is the update a fresh update installs; absent otherwise.
+	// Update is the update an update-and-reset installs; absent otherwise.
 	Update *UpdatePlan `json:"update,omitempty"`
 	// FromCache reports that the mod's cached copy is installed again, with
 	// nothing downloaded.
 	FromCache bool `json:"from_cache"`
-	// Reacquires reports that a fresh install downloads the mod's files
+	// Reacquires reports that a reset installation downloads the mod's files
 	// from its source again rather than install them from its cache: lmm
 	// cannot prove the cached copy pristine (#689 ruling) - no checksum
 	// recorded for a file it deployed (a symlink deployment records none),
@@ -82,7 +83,7 @@ type ReinstallPlan struct {
 	// a hard link, changes the cache too). Any deployed file whose cached
 	// copy differs from the download is set aside as edited.
 	Reacquires bool `json:"reacquires,omitzero"`
-	// CacheUnverified is the sentence a fresh install from a cache lmm could
+	// CacheUnverified is the sentence a reset installation from a cache lmm could
 	// not prove pristine carries, because the files cannot be acquired again
 	// (a mod imported from an archive on disk, an account the source
 	// refuses downloads to, a source that is gone or does not answer): an
@@ -92,7 +93,7 @@ type ReinstallPlan struct {
 	// as on a first install: the apply refuses with
 	// *FomodChoicesRequiredError until it is answered.
 	AsksInstaller bool `json:"asks_installer,omitzero"`
-	// SetAside is a fresh install's leftovers: every file the apply sets
+	// SetAside is a reset installation's leftovers: every file the apply sets
 	// aside, and the sentence about files lmm cannot attribute. Absent for
 	// a plain reinstall.
 	SetAside *LeftoverReport `json:"set_aside,omitempty"`
@@ -107,7 +108,7 @@ type ReinstallPlan struct {
 	// both for an Apply that falls back to the cache.
 	cacheChanged  []domain.DeployPath
 	reacquireOnly map[domain.DeployPath]bool
-	// curator is the collection's own installer answers a fresh install of
+	// curator is the collection's own installer answers a reset installation of
 	// a collection's mod replays (#689 review B6); nil when they could not
 	// be read back, and the recorded answers are replayed.
 	curator *curatorAnswers
@@ -143,16 +144,16 @@ type ReinstallResult struct {
 	// installed now.
 	FromVersion string `json:"from_version"`
 	Version     string `json:"version"`
-	Fresh       bool   `json:"fresh"`
+	Reset       bool   `json:"reset"`
 	FromCache   bool   `json:"from_cache"`
-	// SetAside is where a fresh install put the mod's leftovers, and how
+	// SetAside is where a reset installation put the mod's leftovers, and how
 	// to put them back. Absent when it set nothing aside.
 	SetAside *SetAsideSummary `json:"set_aside,omitempty"`
 	// Note is the tracking sentence when lmm could not attribute every
 	// leftover (LeftoverReport.Note).
 	Note string `json:"note,omitempty"`
 	// CacheUnverified is the plan's sentence of that name, or - when the
-	// download a fresh install planned was refused or failed and it went on
+	// download a reset installation planned was refused or failed and it went on
 	// from the cache - one saying so (#689 ruling).
 	CacheUnverified string `json:"cache_unverified,omitempty"`
 	// Warnings and Notes are the install's or update's.
@@ -175,11 +176,11 @@ type SetAsideSummary struct {
 	Note string `json:"note"`
 }
 
-// freshInstall carries a fresh install through the install and update
+// resetInstall carries a reset installation through the install and update
 // flows: how it answers the installer, and the set-aside it makes right
 // before the old files are replaced. Every method is nil-safe, so the
 // flows call them unconditionally.
-type freshInstall struct {
+type resetInstall struct {
 	// firstFomod answers a FOMOD installer as a first install does.
 	firstFomod bool
 	// setAside moves the leftovers; ran marks that it has.
@@ -191,7 +192,7 @@ type freshInstall struct {
 	// curator, when set, are the answers the installer replays: the
 	// collection's own (#689 review B6).
 	curator *curatorAnswers
-	// hook is the Service's freshInstallHook: nil in production.
+	// hook is the Service's resetInstallHook: nil in production.
 	hook func(stage string) error
 	// staged, set by the install once it has downloaded a same-version
 	// reinstall into its cache transaction, names a deployed path's
@@ -206,7 +207,7 @@ type freshInstall struct {
 //
 // A collection's mod replays the collection's own answers (curator)
 // instead of those recorded since.
-func (f *freshInstall) answerFirst(fx *fomodInput) {
+func (f *resetInstall) answerFirst(fx *fomodInput) {
 	if f == nil {
 		return
 	}
@@ -230,7 +231,7 @@ func (f *freshInstall) answerFirst(fx *fomodInput) {
 }
 
 // setAsideNow sets the leftovers aside, once.
-func (f *freshInstall) setAsideNow(ctx context.Context) error {
+func (f *resetInstall) setAsideNow(ctx context.Context) error {
 	if f == nil || f.setAside == nil || f.ran {
 		return nil
 	}
@@ -242,7 +243,7 @@ func (f *freshInstall) setAsideNow(ctx context.Context) error {
 }
 
 // at calls the test hook, if any, at stage.
-func (f *freshInstall) at(stage string) error {
+func (f *resetInstall) at(stage string) error {
 	if f == nil || f.hook == nil {
 		return nil
 	}
@@ -250,7 +251,7 @@ func (f *freshInstall) at(stage string) error {
 }
 
 // commit marks the new install in place.
-func (f *freshInstall) commit() {
+func (f *resetInstall) commit() {
 	if f != nil {
 		f.committed = true
 	}
@@ -262,8 +263,8 @@ func (f *freshInstall) commit() {
 // and - with Update - one with no update to install or whose update is
 // refused (a lock).
 func (s *Service) PlanReinstall(ctx context.Context, game *domain.Game, profileName, sourceID, modID string, opts ReinstallPlanOptions) (*ReinstallPlan, error) {
-	if opts.Update && !opts.Fresh {
-		return nil, errors.New("a reinstall installs the update only as a fresh install; `lmm update` updates a mod")
+	if opts.Update && !opts.Reset {
+		return nil, errors.New("a reinstall installs the update only when it resets the installation; `lmm update` updates a mod")
 	}
 	if err := s.requireActiveProfile(ctx, game.ID, profileName, VerbReinstall); err != nil {
 		return nil, err
@@ -286,17 +287,17 @@ func (s *Service) PlanReinstall(ctx context.Context, game *domain.Game, profileN
 	if err != nil {
 		return nil, err
 	}
-	plan := &ReinstallPlan{GameID: game.ID, Profile: profileName, Mod: *row, Fresh: opts.Fresh, Version: row.Version, snapshot: snapshot}
+	plan := &ReinstallPlan{GameID: game.ID, Profile: profileName, Mod: *row, Reset: opts.Reset, Version: row.Version, snapshot: snapshot}
 
 	ref := s.recordedRef(ctx, game.ID, profileName, row.SourceID, row.ID)
-	plan.AsksInstaller = opts.Fresh && s.isFomodInstall(game, row, ref) && (ref == nil || !ref.FromCollection)
-	if opts.Fresh && !opts.Update && ref != nil && ref.FromCollection && s.isFomodInstall(game, row, ref) {
+	plan.AsksInstaller = opts.Reset && s.isFomodInstall(game, row, ref) && (ref == nil || !ref.FromCollection)
+	if opts.Reset && !opts.Update && ref != nil && ref.FromCollection && s.isFomodInstall(game, row, ref) {
 		plan.curator = s.curatorAnswersFor(ctx, game, profileName, ref)
 	}
 
 	holds := s.cacheHoldsInstalled(game, row)
 	pristine := true
-	if opts.Fresh && !opts.Update && holds && !plan.AsksInstaller && plan.curator == nil {
+	if opts.Reset && !opts.Update && holds && !plan.AsksInstaller && plan.curator == nil {
 		if plan.cacheChanged, pristine, err = s.verifyCachedCopy(ctx, game, profileName, row); err != nil {
 			return nil, err
 		}
@@ -309,7 +310,7 @@ func (s *Service) PlanReinstall(ctx context.Context, game *domain.Game, profileN
 			return nil, err
 		}
 		if up.Update == nil {
-			return nil, fmt.Errorf("%s is up to date; `lmm mod reinstall %s --fresh` installs its version fresh", row.Name, row.ID)
+			return nil, fmt.Errorf("%s is up to date; `lmm mod reinstall %s --reset` resets its installation", row.Name, row.ID)
 		}
 		if up.Refusal != "" {
 			return nil, errors.New(up.Refusal)
@@ -325,7 +326,7 @@ func (s *Service) PlanReinstall(ctx context.Context, game *domain.Game, profileN
 			break
 		}
 		if plan.install, err = s.planInstallOfInstalled(ctx, game, profileName, row); err != nil {
-			s.logger().Warn("could not plan a download for a fresh install; installing from the cache", "mod", row.ID, "err", err)
+			s.logger().Warn("could not plan a download for a reset installation; installing from the cache", "mod", row.ID, "err", err)
 			plan.FromCache, plan.CacheUnverified = true, cacheUnverifiedNote(row.Name, plan.cacheChanged, err.Error())
 			break
 		}
@@ -333,7 +334,7 @@ func (s *Service) PlanReinstall(ctx context.Context, game *domain.Game, profileN
 	default:
 		if row.SourceID == domain.SourceLocal {
 			if plan.AsksInstaller {
-				return nil, fmt.Errorf("%s was imported from a local archive, so lmm cannot run its installer again; import the archive again (lmm import <archive>) to install it fresh", row.Name)
+				return nil, fmt.Errorf("%s was imported from a local archive, so lmm cannot run its installer again; import the archive again (lmm import <archive>) to reset its installation", row.Name)
 			}
 			return nil, fmt.Errorf("%s was imported from a local archive and its cached copy is incomplete, so lmm cannot install it again; import the archive again (lmm import <archive>)", row.Name)
 		}
@@ -341,7 +342,7 @@ func (s *Service) PlanReinstall(ctx context.Context, game *domain.Game, profileN
 			return nil, err
 		}
 	}
-	if opts.Fresh {
+	if opts.Reset {
 		if plan.SetAside, err = s.AttributeLeftovers(ctx, game, profileName, row.SourceID, row.ID); err != nil {
 			return nil, err
 		}
@@ -420,7 +421,7 @@ func (s *Service) curatorAnswersFor(ctx context.Context, game *domain.Game, prof
 	return out
 }
 
-// LeftoverEdited is the reason a fresh install sets aside a file of the
+// LeftoverEdited is the reason a reset installation sets aside a file of the
 // mod's own install that was changed outside lmm (#689 review B5): a copy
 // whose content changed, or a link replaced by a file - #683's replaced
 // files. Its place gets the mod's own copy again; an ordinary deploy,
@@ -428,7 +429,7 @@ func (s *Service) curatorAnswersFor(ctx context.Context, game *domain.Game, prof
 const LeftoverEdited = "edited"
 
 // editedFiles is every file row's install deployed that was changed outside
-// lmm and is a regular file now: what a fresh install sets aside so the
+// lmm and is a regular file now: what a reset installation sets aside so the
 // mod's own copy goes in its place. A link or folder the user put there
 // stays, as #466 keeps it. downloads counts a hard link whose edit reached
 // the cache (isEditedForReacquire) - only an install that does not link
@@ -678,9 +679,9 @@ func reinstallNote(p *ReinstallPlan) string {
 	var what string
 	switch {
 	case p.Update != nil:
-		what = fmt.Sprintf("Updating %s to %s fresh removes every file of its installed version", name, p.Version)
-	case p.Fresh:
-		what = fmt.Sprintf("Installing %s %s fresh removes every file of its installed version", name, p.Version)
+		what = fmt.Sprintf("Updating %s to %s and resetting its installation removes every file of its installed version", name, p.Version)
+	case p.Reset:
+		what = fmt.Sprintf("Resetting the installation of %s %s removes every file of its installed version", name, p.Version)
 	case p.FromCache:
 		return fmt.Sprintf("Reinstalling %s %s puts its files from lmm's cache back in the game directory.", name, p.Version)
 	default:
@@ -749,29 +750,29 @@ func (s *Service) ApplyReinstall(ctx context.Context, game *domain.Game, plan *R
 	result := &ReinstallResult{
 		Mod:  domain.ModReference{SourceID: row.SourceID, ModID: row.ID, Version: row.Version},
 		Name: row.Name, FromVersion: row.Version, Version: row.Version,
-		Fresh: plan.Fresh, FromCache: plan.FromCache,
+		Reset: plan.Reset, FromCache: plan.FromCache,
 	}
-	fresh := &freshInstall{firstFomod: plan.AsksInstaller, curator: plan.curator, hook: s.freshInstallHook}
+	reset := &resetInstall{firstFomod: plan.AsksInstaller, curator: plan.curator, hook: s.resetInstallHook}
 	var sa *setAside
 	result.CacheUnverified = plan.CacheUnverified
 	// files is what the set-aside moves: the plan's, less what only a
 	// download resets when the install falls back to the cache.
 	var files []Leftover
-	if plan.Fresh && plan.SetAside != nil {
+	if plan.Reset && plan.SetAside != nil {
 		result.Note = plan.SetAside.Note
 		files = plan.SetAside.Files
-		fresh.setAside = func(ctx context.Context) error {
+		reset.setAside = func(ctx context.Context) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			list := files
-			if fresh.staged != nil {
-				list = append(slices.Clone(files), s.editedThroughLinks(ctx, game, plan.Profile, &row, files, fresh.staged)...)
+			if reset.staged != nil {
+				list = append(slices.Clone(files), s.editedThroughLinks(ctx, game, plan.Profile, &row, files, reset.staged)...)
 			}
 			if len(list) == 0 {
 				return nil
 			}
-			moved, skipped, err := s.setAsideFiles(game, SetAsidePurposeFreshInstall, plan.Profile, &row, list, time.Now())
+			moved, skipped, err := s.setAsideFiles(game, SetAsidePurposeReset, plan.Profile, &row, list, time.Now())
 			for _, p := range skipped {
 				result.Warnings = append(result.Warnings, fmt.Sprintf("%s was not set aside: it is no longer a regular file", p))
 			}
@@ -791,7 +792,7 @@ func (s *Service) ApplyReinstall(ctx context.Context, game *domain.Game, plan *R
 	switch {
 	case plan.Update != nil:
 		var up *UpdateApplyResult
-		up, err = s.applyUpdate(ctx, game, plan.Update, UpdateOptions{Force: opts.Force, SkipHooks: opts.SkipHooks, Fomod: opts.Fomod, fresh: fresh}, sink)
+		up, err = s.applyUpdate(ctx, game, plan.Update, UpdateOptions{Force: opts.Force, SkipHooks: opts.SkipHooks, Fomod: opts.Fomod, reset: reset}, sink)
 		if up != nil {
 			result.Warnings = append(result.Warnings, up.Warnings...)
 			result.Notes = append(result.Notes, up.Notes...)
@@ -801,7 +802,7 @@ func (s *Service) ApplyReinstall(ctx context.Context, game *domain.Game, plan *R
 			}
 		}
 	case plan.FromCache:
-		err = s.applyReinstallFromCache(ctx, game, plan, opts, fresh, result, sink)
+		err = s.applyReinstallFromCache(ctx, game, plan, opts, reset, result, sink)
 	default:
 		var in *InstallResult
 		var fileIDs []string
@@ -816,7 +817,7 @@ func (s *Service) ApplyReinstall(ctx context.Context, game *domain.Game, plan *R
 		in, err = s.applyInstall(ctx, game, plan.install, InstallOptions{
 			TargetFileIDs: fileIDs, Fomod: opts.Fomod, AcceptConflicts: opts.AcceptConflicts,
 			Force: opts.Force, SkipHooks: opts.SkipHooks, SkipVerify: opts.SkipVerify,
-			fresh: fresh, reinstall: true,
+			reset: reset, reinstall: true,
 		}, installSink)
 		if in != nil {
 			result.Warnings = append(result.Warnings, in.Warnings...)
@@ -828,30 +829,30 @@ func (s *Service) ApplyReinstall(ctx context.Context, game *domain.Game, plan *R
 			}
 		}
 		var dl *downloadFailedError
-		if err != nil && plan.Reacquires && !fresh.ran && errors.As(err, &dl) && ctx.Err() == nil && s.cacheHoldsInstalled(game, &row) {
+		if err != nil && plan.Reacquires && !reset.ran && errors.As(err, &dl) && ctx.Err() == nil && s.cacheHoldsInstalled(game, &row) {
 			// #689 ruling: the download only proves the files pristine; the
 			// source refused it or failed, so go on from the cache, saying so.
-			s.logger().Warn("a fresh install's download failed; installing from the cache", "mod", row.ID, "err", err)
+			s.logger().Warn("a reset installation's download failed; installing from the cache", "mod", row.ID, "err", err)
 			result.CacheUnverified = cacheUnverifiedNote(row.Name, plan.cacheChanged, dl.cause.Error())
 			hold.fellBack(result.CacheUnverified)
 			files = slices.DeleteFunc(slices.Clone(files), func(l Leftover) bool { return plan.reacquireOnly[l.DeployPath()] })
-			fresh.staged = nil
+			reset.staged = nil
 			result.FromCache = true
-			err = s.applyReinstallFromCache(ctx, game, plan, opts, fresh, result, sink)
+			err = s.applyReinstallFromCache(ctx, game, plan, opts, reset, result, sink)
 		}
 		hold.release()
 	}
-	if err == nil && fresh.committed {
-		err = fresh.at("committed")
+	if err == nil && reset.committed {
+		err = reset.at("committed")
 	}
 	if err != nil {
 		if sa == nil {
 			return result, err
 		}
-		if !fresh.committed {
+		if !reset.committed {
 			// Still inside the op: nothing else runs before the files are
 			// back.
-			if herr := fresh.at("undo"); herr != nil {
+			if herr := reset.at("undo"); herr != nil {
 				err = errors.Join(err, herr)
 			}
 			uerr := sa.undo()
@@ -869,7 +870,7 @@ func (s *Service) ApplyReinstall(ctx context.Context, game *domain.Game, plan *R
 	return result, nil
 }
 
-// SetAsideKeptError is a fresh install that failed with files still set
+// SetAsideKeptError is a reset installation that failed with files still set
 // aside (#689 review B4): after its new install was in place, or with a
 // file it could not put back. Error names where they are and the command
 // that puts them back; Details is the set-aside itself, as a result
@@ -907,11 +908,11 @@ func setAsideSummary(sa *setAside) *SetAsideSummary {
 
 // applyReinstallFromCache installs plan's mod again from its cache entry:
 // the install hooks around a Replace of the deployment by the same entry,
-// which places every file again - and, for a fresh install, sets the
+// which places every file again - and, for a reset installation, sets the
 // leftovers aside right before it.
 //
 // The caller holds the mutation slot.
-func (s *Service) applyReinstallFromCache(ctx context.Context, game *domain.Game, plan *ReinstallPlan, opts ReinstallOptions, fresh *freshInstall, result *ReinstallResult, sink EventSink) error {
+func (s *Service) applyReinstallFromCache(ctx context.Context, game *domain.Game, plan *ReinstallPlan, opts ReinstallOptions, reset *resetInstall, result *ReinstallResult, sink EventSink) error {
 	emit := func(e Event) {
 		if sink != nil {
 			sink(e)
@@ -952,13 +953,13 @@ func (s *Service) applyReinstallFromCache(ctx context.Context, game *domain.Game
 	}
 	installer := s.newInstallerWithLinker(game, s.getLinker(method))
 	emit(StepEvent{Scope: scope, Phase: InstallDeploying})
-	if err := fresh.setAsideNow(ctx); err != nil {
+	if err := reset.setAsideNow(ctx); err != nil {
 		return err
 	}
 	if err := installer.Replace(ctx, game, &row.Mod, &row.Mod, plan.Profile); err != nil {
 		return fmt.Errorf("deployment failed: %w", err)
 	}
-	fresh.commit()
+	reset.commit()
 	if err := s.setModLinkMethod(ctx, row.SourceID, row.ID, game.ID, plan.Profile, method); err != nil {
 		result.Notes = append(result.Notes, fmt.Sprintf("Warning: could not update link method: %v", err))
 	}
@@ -983,7 +984,7 @@ func (s *Service) applyReinstallFromCache(ctx context.Context, game *domain.Game
 	return nil
 }
 
-// downloadFailureHold is the sink a fresh install's download (#689) runs
+// downloadFailureHold is the sink a reset installation's download (#689) runs
 // under while going on from the cache is still possible: a failed
 // download's InstallDownloadDone and InstallDownloadFailed are held back,
 // so a job that succeeds through the fallback reads as the fallback

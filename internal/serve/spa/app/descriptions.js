@@ -53,7 +53,7 @@ export const CONFIRM_DESCRIPTIONS = {
   mod_relink:
     "Points the mod at the source and page above, keeping its files (lmm mod edit).",
   mod_reinstall:
-    "Installs the mod again, as listed above - fresh, it first sets aside the files listed (lmm mod reinstall).",
+    "Installs the mod again, as listed above; a reset first sets aside the files listed (lmm mod reinstall).",
   mod_restore_set_aside:
     "Moves the set-aside files listed above back where they were (lmm mod restore-set-aside).",
   mod_restore:

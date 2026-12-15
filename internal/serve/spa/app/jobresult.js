@@ -144,9 +144,9 @@ export const RESULT_WARNING_KINDS = new Set([
   // as the CLI does; a restore says what it could not put back.
   "deploy",
   "mod_restore",
-  // Issue 689: a reinstall replaces the live version (hand-offs), and a
-  // fresh one says where it set the mod's files aside; putting them back
-  // says what it could not.
+  // Issue 689: a reinstall replaces the live version (hand-offs), and one
+  // that resets the installation says where it set the mod's files aside;
+  // putting them back says what it could not.
   "mod_reinstall",
   "mod_restore_set_aside",
 ]);
@@ -274,7 +274,7 @@ function resultWarnings(kind, result) {
   return all.length > 0 ? all : NO_WARNINGS;
 }
 
-/** reinstallSentences is what a fresh install (issue 689) has to say
+/** reinstallSentences is what a reset installation (issue 689) has to say
  * where it finished: where the files it set aside went and how to put
  * them back, what lmm could not tell was the mod's, and - installed from
  * a cache lmm could not prove unedited - that an edit may come back. */

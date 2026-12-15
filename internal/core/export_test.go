@@ -637,12 +637,12 @@ func (s *Service) RecordDirBaselineForTest(ctx context.Context, gameID, dir stri
 	return s.db.RecordDirBaseline(ctx, db.DirBaseline{GameID: gameID, Path: dir, TakenAt: time.Now()})
 }
 
-// SetFreshInstallHookForTest has a fresh install call hook at each of its
+// SetResetInstallHookForTest has a reset installation call hook at each of its
 // stages (#689 review B1): "set-aside" once the leftovers are moved -
 // an error fails the install there - and "undo" before a failed install
 // puts them back. Nil removes it.
-func (s *Service) SetFreshInstallHookForTest(hook func(stage string) error) {
-	s.freshInstallHook = hook
+func (s *Service) SetResetInstallHookForTest(hook func(stage string) error) {
+	s.resetInstallHook = hook
 }
 
 // OpSlotFreeForTest reports whether the Service's mutation slot is free

@@ -69,7 +69,7 @@ const phaseLabels = {
   import_download_done: "Downloaded",
   install_download_done: "Downloaded",
   install_dep_download_done: "Dependency downloaded",
-  // issue 689: a fresh install whose download was refused or failed goes
+  // issue 689: a reset installation whose download was refused or failed goes
   // on from lmm's cache; its detail is the sentence saying so.
   install_cache_fallback: "Installing from lmm's cache",
   update_mod_updated: "Updated",
