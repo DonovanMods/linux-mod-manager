@@ -2,7 +2,7 @@
 .TH "LMM" "1" "Dec 2026" "lmm 2.4.0" "User Commands"
 
 .SH NAME
-lmm-mod-reinstall - Install a mod's version again, or fresh with --fresh
+lmm-mod-reinstall - Install a mod's version again, or reset its installation with --reset
 
 
 .SH SYNOPSIS
@@ -13,12 +13,13 @@ lmm-mod-reinstall - Install a mod's version again, or fresh with --fresh
 Install an installed mod's version again.
 
 .PP
-Without --fresh, lmm puts the mod's files from its cache back in the game
+Without --reset, lmm puts the mod's files from its cache back in the game
 directory - downloading the version again only when the cache does not
 hold all of it. Nothing else changes.
 
 .PP
-With --fresh, the mod starts as if it had never been installed:
+With --reset, lmm resets the mod's installation, so it starts as if it
+had never been installed. This is what mod authors call a fresh install:
 .IP \(bu 2
 every file its installed version deployed is removed;
 .IP \(bu 2
@@ -53,14 +54,14 @@ do that yourself.
 changes nothing. --json prints the plan (with --dry-run) or the result.
 
 .PP
-See also: lmm update --fresh (a fresh install of the update),
+See also: lmm update --reset (the update, resetting the installation),
 lmm mod restore-set-aside, lmm mod fomod.
 
 .PP
 Examples:
   lmm mod reinstall 3863 --game skyrim-se
-  lmm mod reinstall 3863 --game skyrim-se --fresh --dry-run
-  lmm mod reinstall 3863 --game skyrim-se --fresh
+  lmm mod reinstall 3863 --game skyrim-se --reset --dry-run
+  lmm mod reinstall 3863 --game skyrim-se --reset
 
 
 .SH OPTIONS
@@ -80,12 +81,12 @@ Examples:
 	overwrite other mods' files without asking, and continue past failing hooks
 
 .PP
-\fB--fresh\fP[=false]
-	install it as if it had never been installed: set aside the files it made, and ask its installer again
-
-.PP
 \fB-h\fP, \fB--help\fP[=false]
 	help for reinstall
+
+.PP
+\fB--reset\fP[=false]
+	reset its installation: install it as if it had never been installed - set aside the files it made, and ask its installer again
 
 .PP
 \fB--skip-verify\fP[=false]

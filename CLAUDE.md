@@ -184,9 +184,9 @@ internal/
     ├── verify_cache_complete.go # #642: lostCacheFiles - a cache entry judged against the row's recorded files (cache_incomplete), and the convergence guard that keeps a lost member's deployed copy
     ├── dir_baseline.go    # #689: the deploy-time baseline - the names a directory held before lmm first deployed into it, and the mod whose deploy created it, marked shared for good once another mod deploys under it (db dir_baselines, v33), once, late for a directory deployed into before; removeEmptyDirs, the one directory removal that drops it (dir_baseline_ratchet_test.go)
     ├── leftovers.go       # #689: AttributeLeftovers - which files lmm did not deploy are a mod's own (by baseline only inside a directory created for that mod that no other mod or game sharing the path deploys or ever deployed under, never a folder where mods install (adapter.StructuralDirs, file load order dirs) or mod content; elsewhere only an adapter.LeftoverAttributor convention); a primitive any flow can call
-    ├── set_aside.go       # #689: the purpose-keyed set-aside store (<data>/set-aside/<game>/<stamp>-<source>-<mod>/ + manifest.json): moves, never deletes; restore works from the manifest alone
-    ├── set_aside_restore.go # #689: PlanRestoreSetAside/ApplyRestoreSetAside (`lmm mod restore-set-aside`): the newest set-aside back, refused while anything is in the way
-    ├── reinstall.go       # #689: PlanReinstall/ApplyReinstall (`lmm mod reinstall [--fresh]`, `lmm update --fresh`): from the cache, or a fresh install - set aside (edited files included, put back over lmm's own copy if it fails), FOMOD as on a first install, files from a copy proven pristine (a verified cache, else a download; else the cache, saying edits may come back)
+    ├── set_aside.go       # #689: the purpose-keyed set-aside store (<data>/set-aside/<game>/<stamp>-<source>-<mod>/ + manifest.json): moves, never deletes; restore works from the manifest alone; a reset installation's purpose is "reset" (#694; the older "fresh-install" still reads as it)
+    ├── set_aside_restore.go # #689: PlanRestoreSetAside/ApplyRestoreSetAside (`lmm mod restore-set-aside`): the newest set-aside a reset installation made back, refused while anything is in the way
+    ├── reinstall.go       # #689: PlanReinstall/ApplyReinstall (`lmm mod reinstall [--reset]`, `lmm update --reset`): from the cache, or a reset installation (#694; what mod authors call a fresh install) - set aside (edited files included, put back over lmm's own copy if it fails), FOMOD as on a first install, files from a copy proven pristine (a verified cache, else a download; else the cache, saying edits may come back)
     └── verify_repair.go   # verify --fix repair actions: redownload, checksum backfill
 └── serve/                # `lmm serve` local web UI: an SPA over /api/v1; imports only app/core/domain (boundary_test.go)
     ├── server.go          # Package doc; New/Listen/Serve/Close, graceful shutdown, CSRF guard
@@ -216,7 +216,7 @@ internal/
     ├── kind_mod_relink.go # `lmm mod edit` as a job - core's PlanRelinkMod/ApplyRelinkMod (#326)
     ├── kind_mod_fomod.go  # `lmm mod fomod` as a job (SPA: "Reconfigure installer…", #615)
     ├── kind_mod_copy.go   # `lmm mod copy` as a job (SPA: "Copy to profile…" in the row menu and mod panel, #437)
-    ├── kind_mod_reinstall.go # `lmm mod reinstall [--fresh]` / `lmm update --fresh` as a job (SPA: "Reinstall…"/"Fresh install…", the update confirmation's Fresh install option, #689)
+    ├── kind_mod_reinstall.go # `lmm mod reinstall [--reset]` / `lmm update --reset` as a job (SPA: "Reinstall…"/"Reset installation…", the update confirmation's Reset installation option, #689/#694)
     ├── kind_mod_restore_set_aside.go # `lmm mod restore-set-aside` as a job (SPA: the mod page's "Restore set-aside files…", #689)
     ├── kind_profile_import.go # `lmm profile import` as a job (SPA: the profiles modal)
     ├── kind_rollback.go   # `lmm update rollback` as a job (SPA: the full mod page's versions table)

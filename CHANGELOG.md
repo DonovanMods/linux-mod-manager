@@ -9,9 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Reinstall and fresh install a mod (#689).** `lmm mod reinstall
-<mod-id>` puts the installed version's files back from the cache. With
-  `--fresh`, the mod starts as if it had never been installed: every file
+- **Reinstall a mod, or reset its installation (#689, #694).** `lmm mod
+reinstall <mod-id>` puts the installed version's files back from the
+  cache. With `--reset`, lmm resets the mod's installation - what mod
+  authors call a fresh install - so it starts as if it had never been
+  installed: every file
   its installed version deployed is removed, the files it made while the
   game ran (settings, logs, caches) are set aside, any of its files you
   changed get the mod's own copy back (your copy is set aside too). The
@@ -26,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   time reads as that fallback in the activity tray, not as a failure. Its
   FOMOD installer asks again as on a first install (a collection's mod
   replays the answers the collection installed it with), and the version
-  is installed again. `lmm update <mod-id> --fresh` takes an update the
+  is installed again. `lmm update <mod-id> --reset` takes an update the
   same way. lmm never touches save games. A file is set aside only when
   lmm can tell it is the mod's: files a mod creates in its own folders -
   folders lmm created for that mod, which no other mod has ever deployed
@@ -41,16 +43,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before its first deploy there, and which mod's deploy created it
   (database schema v33). A folder deployed into before this release gets
   that record late, and the plan says from when. Set-aside files go to
-  `<data>/set-aside/<game>/`, one folder per fresh install with a
-  manifest, and are never deleted or overwritten; a move across
-  filesystems goes through a verified temporary copy. A fresh install
-  that fails before its new version is in place puts every file back,
+  `<data>/set-aside/<game>/`, one folder per reset with a manifest, and
+  are never deleted or overwritten; a move across filesystems goes
+  through a verified temporary copy. A reset that fails before its new version is in place puts every file back,
   your changed copy over the mod's own; one that fails after says where
   the files are. The new `lmm mod
 restore-set-aside <mod-id>` puts them back, and refuses while any file is
-  in the way. The web UI offers **Reinstall…** and **Fresh install…** in
-  the library row menu and the mod panel, a **Fresh install** option in a
-  single mod's update confirmation, and **Restore set-aside files…** on
+  in the way. The web UI offers **Reinstall…** and **Reset installation…**
+  in the library row menu and the mod panel, a **Reset installation**
+  option in a single mod's update confirmation, and **Restore set-aside files…** on
   the mod's page and, once it is uninstalled, its search result. New plan
   kinds: `mod_reinstall` and `mod_restore_set_aside`; a mod's detail
   carries `has_set_aside`.

@@ -1,5 +1,7 @@
 # Fresh install (#689)
 
+Renamed to 'reset installation' (`--reset`) by #694.
+
 Status: built on `feat/689-fresh-install`. #692 is the later, fuller
 version (ownership of every file a mod touches); nothing here builds it.
 
