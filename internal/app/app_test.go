@@ -142,6 +142,35 @@ func TestOpen_BackfillsProfileDisabledMarkers(t *testing.T) {
 	assert.Empty(t, warnings.String())
 }
 
+// TestOpen_RepairsBrokenNexusSourceURLs is #696 at startup: a mod
+// installed from a NexusMods search hit stored a link with no game domain,
+// and the first open of the fixed binary rewrites it.
+func TestOpen_RepairsBrokenNexusSourceURLs(t *testing.T) {
+	cfgDir, dataDir := t.TempDir(), filepath.Join(t.TempDir(), "lmm")
+	paths, err := ResolvePaths(Options{ConfigDir: cfgDir, DataDir: dataDir})
+	require.NoError(t, err)
+	require.NoError(t, ensureDirs(paths))
+	svc, err := core.NewService(core.ServiceConfig{
+		ConfigDir: paths.ConfigDir, DataDir: paths.DataDir, CacheDir: paths.CacheDir,
+	})
+	require.NoError(t, err)
+	require.NoError(t, svc.SaveGame(t.Context(), &domain.Game{ID: "windrose", Name: "Windrose", ModPath: t.TempDir(),
+		SourceIDs: map[string]string{"nexusmods": "windrose"}}))
+	require.NoError(t, svc.SaveInstalledMod(t.Context(), &domain.InstalledMod{
+		Mod: domain.Mod{ID: "91", SourceID: "nexusmods", Name: "Mod", Version: "1.0", GameID: "windrose",
+			SourceURL: "https://www.nexusmods.com//mods/91"},
+		ProfileName: "default", UpdatePolicy: domain.UpdateNotify, Enabled: true, Deployed: true,
+	}))
+	require.NoError(t, svc.Close())
+
+	svc, err = Open(t.Context(), Options{ConfigDir: cfgDir, DataDir: dataDir, WarnWriter: &bytes.Buffer{}})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	im, err := svc.GetInstalledMod(t.Context(), "nexusmods", "91", "windrose", "default")
+	require.NoError(t, err)
+	assert.Equal(t, "https://www.nexusmods.com/windrose/mods/91", im.SourceURL)
+}
+
 // TestOpen_AConfigFileTheDecoderCannotReadIsAnError is #452 at startup: a
 // hand-edited games.yaml or config.yaml holding a construct the YAML decoder
 // once panicked on used to crash every command - `lmm serve` included -

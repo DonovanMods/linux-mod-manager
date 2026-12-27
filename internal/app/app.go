@@ -76,6 +76,12 @@ func Open(ctx context.Context, opts Options) (*core.Service, error) {
 	if _, err := svc.BackfillProfileDisabledMarkers(ctx); err != nil {
 		_, _ = fmt.Fprintf(warnWriter(opts), "warning: could not record mods disabled before this upgrade in their profiles: %v\n", err) //nolint:errcheck // best-effort warning write
 	}
+	// #696: mods installed from a NexusMods search hit stored a link with
+	// no game domain. Same rules as the backfill above: it only tries the
+	// mutation lock, and a failure is a warning, never a refusal.
+	if _, err := svc.RepairSourceURLs(ctx); err != nil {
+		_, _ = fmt.Fprintf(warnWriter(opts), "warning: could not repair stored NexusMods links: %v\n", err) //nolint:errcheck // best-effort warning write
+	}
 	return svc, nil
 }
 
