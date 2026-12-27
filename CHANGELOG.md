@@ -55,6 +55,14 @@ reinstall <mod-id>` puts the installed version's files back from the
   uninstalled, its search result. New plan kinds: `mod_reinstall` and
   `mod_restore_set_aside`; a mod's detail carries `has_set_aside`.
 
+### Fixed
+
+- **"Open on Nexus Mods" on a search result opens the mod's page (#696).**
+  A NexusMods search hit linked to `nexusmods.com//mods/<id>`, without the
+  game, in every game, and a mod installed from a search result kept that
+  link. Search hits now carry the game's domain, and the first command
+  after upgrading repairs the links lmm stored.
+
 ## [2.4.0] - 2026-12-14
 
 lmm 2.4 imports NexusMods collections, runs FOMOD installers for every

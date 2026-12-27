@@ -1174,3 +1174,30 @@ func TestModDataToDomain_CarriesCounts(t *testing.T) {
 	require.NotNil(t, mod.Endorsements)
 	assert.Equal(t, int64(12), *mod.Endorsements)
 }
+
+// TestNexusMods_SearchHitsLinkToTheGamesModPage is #696: a search hit's
+// SourceURL names the game's domain. The GraphQL search response carries no
+// domain of its own, and the hit used to link to nexusmods.com//mods/<id>.
+func TestNexusMods_SearchHitsLinkToTheGamesModPage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"mods":{"nodes":[{"modId":91,"name":"Mod","version":"1.0","uploader":{"name":"a"}}]}}}`))
+	}))
+	defer server.Close()
+
+	nm := New(nil, "key")
+	nm.client.graphqlURL = server.URL
+
+	res, err := nm.Search(context.Background(), source.SearchQuery{GameID: "surroundead", Query: "x"})
+	require.NoError(t, err)
+	require.Len(t, res.Mods, 1)
+	assert.Equal(t, "https://www.nexusmods.com/surroundead/mods/91", res.Mods[0].SourceURL)
+}
+
+// A document without a domain_name still links to the game it was fetched
+// for (#696), and one that names its own domain keeps it.
+func TestModDataToDomain_SourceURLFallsBackToTheGameID(t *testing.T) {
+	assert.Equal(t, "https://www.nexusmods.com/skyrimspecialedition/mods/7",
+		modDataToDomain(ModData{ModID: 7}, "skyrimspecialedition").SourceURL)
+	assert.Equal(t, "https://www.nexusmods.com/skyrim/mods/7",
+		modDataToDomain(ModData{ModID: 7, DomainName: "skyrim"}, "skyrimspecialedition").SourceURL)
+}

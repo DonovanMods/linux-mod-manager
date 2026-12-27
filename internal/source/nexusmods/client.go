@@ -693,7 +693,10 @@ func (c *Client) SearchMods(ctx context.Context, gameDomain, query, category str
 	results := make([]ModData, len(gqlResp.Data.Mods.Nodes))
 	for i, node := range gqlResp.Data.Mods.Nodes {
 		results[i] = ModData{
-			ModID:       node.ModID,
+			ModID: node.ModID,
+			// The search response names no domain; every hit is the
+			// searched game's (#696).
+			DomainName:  gameDomain,
 			Name:        node.Name,
 			Summary:     node.Summary,
 			Version:     node.Version,

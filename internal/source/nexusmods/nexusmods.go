@@ -554,6 +554,13 @@ func newerFile(a, b string, listed map[string]FileData) bool {
 }
 
 func modDataToDomain(data ModData, gameID string) domain.Mod {
+	// A document without its own domain_name (a GraphQL search hit) is the
+	// game it was fetched for; an empty domain linked to
+	// nexusmods.com//mods/<id> (#696).
+	domainName := data.DomainName
+	if domainName == "" {
+		domainName = gameID
+	}
 	return domain.Mod{
 		ID:           strconv.Itoa(data.ModID),
 		SourceID:     "nexusmods",
@@ -567,7 +574,7 @@ func modDataToDomain(data ModData, gameID string) domain.Mod {
 		Downloads:    int64(data.DownloadCount),
 		Endorsements: int64Ptr(int64(data.EndorsementCount)),
 		PictureURL:   data.PictureURL,
-		SourceURL:    fmt.Sprintf("https://www.nexusmods.com/%s/mods/%d", data.DomainName, data.ModID),
+		SourceURL:    fmt.Sprintf("https://www.nexusmods.com/%s/mods/%d", domainName, data.ModID),
 		UpdatedAt:    data.UpdatedTime,
 	}
 }
