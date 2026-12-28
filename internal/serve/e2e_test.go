@@ -4663,7 +4663,11 @@ mods: []
 		return err == nil && len(p.Mods) == 0
 	}, 5*time.Second, 20*time.Millisecond, "the import job must succeed and save the profile")
 
+	// The profile is saved while the job is still running. When the job ends,
+	// the page moves to the profile it switched to (#666), which closes an
+	// open tray - so open the tray only once the page has moved (#698).
 	f.runInBrowser(t,
+		pollUntil(`location.pathname === "/g/`+f.Game.ID+`/reimport"`),
 		clickWhenSettled(`.activity-bell__trigger`),
 		chromedp.WaitVisible(`.tray`, chromedp.ByQuery),
 	)
