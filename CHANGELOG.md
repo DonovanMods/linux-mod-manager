@@ -63,6 +63,11 @@ reinstall <mod-id>` puts the installed version's files back from the
   link. Search hits now carry the game's domain, and the first command
   after upgrading repairs the links lmm stored.
 
+- **Two web UI import tests no longer fail on a busy machine (#698,
+  test-only).** They opened the activity tray while the import job could
+  still be running. When the job ends, the page moves to the imported
+  profile, which closes the tray. They now wait for that move first.
+
 ## [2.4.0] - 2026-12-14
 
 lmm 2.4 imports NexusMods collections, runs FOMOD installers for every
