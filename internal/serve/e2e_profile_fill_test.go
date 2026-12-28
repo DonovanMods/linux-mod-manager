@@ -119,6 +119,9 @@ func TestE2E_ProfileFill_TheImportResultOffersTheDropZone(t *testing.T) {
 		openNexusImport("abcdef"),
 		clickWhenSettled(`.modal [data-action="confirm"]`),
 		waitGone(`.modal`),
+		// The page moves to the imported profile when the job ends (#666), which
+		// closes an open tray, so open it only after that (#698).
+		pollUntil(`decodeURIComponent(location.pathname) === "/g/`+f.Game.ID+`/Three Mods"`),
 		clickWhenSettled(`.activity-bell__trigger`),
 		chromedp.WaitReady(`.tray__row [data-testid="fill-drop"][data-profile="Three Mods"]`, chromedp.ByQuery),
 		// A real drop: the files arrive on the zone's drop event.
