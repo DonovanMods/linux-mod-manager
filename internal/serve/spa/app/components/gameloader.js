@@ -208,6 +208,7 @@ export function GameLoaderPanel({ gameID, refreshKey, onSetModPath }) {
             <dd>${status.effective_bootstrap || "unknown"}</dd>`
         }
         ${
+          !ue4ss &&
           status.loaded_at &&
           html`<dt>Last loaded</dt>
             <dd>${status.loaded_at}</dd>`

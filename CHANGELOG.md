@@ -69,8 +69,10 @@ reinstall <mod-id>` puts the installed version's files back from the
   its folder, Skyrim, Cyberpunk and Unreal games included. On an Unreal
   game that uses UE4SS, pasting it over the right option stops every UE4SS
   mod from loading. A game with UE4SS installed now gets UE4SS's own
-  option, `WINEDLLOVERRIDES="dwmapi=n,b" %command%`, and BepInEx's is shown
-  only for a Unity game or one that declares BepInEx or has it installed.
+  option, `WINEDLLOVERRIDES="dwmapi=n,b" %command%`, even if it declares
+  BepInEx, with a warning that says how to remove that declaration.
+  BepInEx's is shown only for a Unity game or one that declares BepInEx or
+  has it installed.
   In `--json` and the API, `loader_status` gains `detected_loader`
   (`ue4ss`), and `launch_option` is absent for a game that needs neither.
 

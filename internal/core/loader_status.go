@@ -230,9 +230,9 @@ type LoaderStatus struct {
 	// GameID is the game this report is about.
 	GameID string `json:"game_id"`
 	// Declared is the game's `loader:` block, or nil when it declares none.
-	// A nil declaration still gets a full report - which build and which
-	// launch option the game WOULD need is exactly what a user setting one
-	// up wants to read.
+	// A nil declaration still gets a report: which build and which launch
+	// option a Unity game WOULD need is exactly what a user setting one up
+	// wants to read.
 	Declared *domain.GameLoader `json:"declared,omitzero"`
 	// DetectedRuntime and DetectedBootstrap are what DetectLoaderTarget read
 	// off the install directory, Unknown when the markers do not say.
@@ -243,9 +243,9 @@ type LoaderStatus struct {
 	EffectiveRuntime   domain.LoaderRuntime   `json:"effective_runtime,omitempty"`
 	EffectiveBootstrap domain.LoaderBootstrap `json:"effective_bootstrap,omitempty"`
 	// DetectedLoader names the loader other than BepInEx found in the game
-	// directory (LoaderUE4SS), which LaunchOption then belongs to. Empty for
-	// a game that declares BepInEx or has it installed: the report follows
-	// one loader.
+	// directory (LoaderUE4SS), which LaunchOption then belongs to. Never set
+	// for a Unity game, and set whatever a game that is not one declares:
+	// Installed and LoadedAt are about BepInEx's files even then.
 	DetectedLoader string `json:"detected_loader,omitempty"`
 	// LaunchOption is the exact string to paste into Steam's launch options
 	// for the loader this game uses: UE4SS's when DetectedLoader names it,
@@ -303,17 +303,24 @@ func (s *Service) LoaderStatus(_ context.Context, gameID string) (*LoaderStatus,
 		status.LoadedAt = info.ModTime().UTC().Format(loaderTimeFormat)
 	}
 
-	// The declaration or an installed BepInEx decides which loader this is
-	// about; UE4SS on disk comes next. Otherwise only a Unity game, or a log
-	// BepInEx left, is a BepInEx game: naming its option for any other
-	// Windows game is advice that, on a UE4SS one, stops every mod (#697).
-	switch {
-	case status.Declared != nil || status.Installed:
-		status.LaunchOption = BepInExLaunchOption(status.EffectiveBootstrap)
-	case hasUE4SS(game.InstallPath):
+	// UE4SS first (#697): BepInEx is a Unity loader, so on any other game with
+	// UE4SS in it a declaration, a stray preloader or an old log is a mistake
+	// or a leftover, and following BepInEx's guidance would stop every mod.
+	// None of the BepInEx advice below applies.
+	if !status.unity && hasUE4SS(game.InstallPath) {
 		status.DetectedLoader = LoaderUE4SS
 		status.LaunchOption = UE4SSLaunchOption
-	case status.unity || status.LoadedAt != "":
+		if status.Declared != nil {
+			status.Warnings = []string{fmt.Sprintf(
+				"this game declares the %s loader, but it is not a Unity game and has UE4SS installed, so the launch option here is UE4SS's; remove the declaration with `lmm game edit %s --loader \"\"`",
+				status.Declared.Kind, game.ID)}
+		}
+		return status, nil
+	}
+	// Otherwise the option is BepInEx's, for a game that declares it, has it
+	// or has run it, or that is Unity's and could. A .exe alone is none of
+	// those.
+	if status.Declared != nil || status.Installed || status.LoadedAt != "" || status.unity {
 		status.LaunchOption = BepInExLaunchOption(status.EffectiveBootstrap)
 	}
 
@@ -363,8 +370,7 @@ func loaderStatusWarnings(status *LoaderStatus) []string {
 	// unconditionally, this told the owner of an Unreal game that neither
 	// has nor needs a mod loader to go and configure one, on every `lmm
 	// game show`.
-	// Nor for a UE4SS one, whose launch option does not depend on it.
-	if status.Relevant() && status.DetectedLoader == "" && status.EffectiveBootstrap == domain.LoaderBootstrapUnknown {
+	if status.Relevant() && status.EffectiveBootstrap == domain.LoaderBootstrapUnknown {
 		warnings = append(warnings, "lmm could not tell whether this is a native Linux build or a Proton one, so it has no launch option to give you; set it with `lmm game edit <game> --loader-bootstrap native|proton`")
 	}
 	return warnings
@@ -465,9 +471,9 @@ func (l *LoaderStatus) Relevant() bool {
 // "loader_status" rather than shadowing it.
 type GameDetail struct {
 	GameListEntry
-	// Loader is the loader report. Always present - a game that declares no
-	// loader still gets one, because "here is the build and the launch
-	// option you would need" is exactly what someone setting one up reads.
+	// Loader is the loader report. Always present - a Unity game that
+	// declares no loader still gets the build and the launch option it would
+	// need, which is what someone setting one up reads.
 	Loader *LoaderStatus `json:"loader_status,omitzero"`
 	// Prefix is the game's Wine/Proton prefix, resolved (#605): where it
 	// is, whether games.yaml named it or lmm derived it (and from which

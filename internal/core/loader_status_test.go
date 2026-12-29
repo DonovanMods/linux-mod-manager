@@ -301,10 +301,11 @@ func TestLoaderStatus_HalfOfUE4SSIsNotUE4SS(t *testing.T) {
 	}
 }
 
-// BepInEx declared by the user, or installed, outranks a UE4SS on disk: the
-// report follows one loader, and never names one while printing the other's
-// option.
-func TestLoaderStatus_BepInExOutranksUE4SS(t *testing.T) {
+// #697 review: BepInEx is a Unity loader, so on an Unreal game with UE4SS in
+// it a BepInEx declaration (likely made on lmm's own old advice), a stray
+// preloader or an old log changes nothing: following BepInEx's guidance
+// there stops every UE4SS mod.
+func TestLoaderStatus_UE4SSOutranksBepInExOnAGameThatIsNotUnity(t *testing.T) {
 	ue4ss := []string{"Project/Binaries/Win64/dwmapi.dll", "Project/Binaries/Win64/ue4ss/UE4SS.dll"}
 	for _, tc := range []struct {
 		name   string
@@ -312,12 +313,41 @@ func TestLoaderStatus_BepInExOutranksUE4SS(t *testing.T) {
 		loader *domain.GameLoader
 	}{
 		{"declared", ue4ss, &domain.GameLoader{Kind: domain.LoaderKindBepInEx}},
-		{"installed", append([]string{domain.BepInExPreloaderPath}, ue4ss...), nil},
+		{"a stray preloader", append([]string{domain.BepInExPreloaderPath}, ue4ss...), nil},
+		{"an old log", append([]string{domain.BepInExLogPath}, ue4ss...), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status := loaderStatusOf(t, unrealGameDir(t, tc.files...), tc.loader)
+			assert.Equal(t, core.LoaderUE4SS, status.DetectedLoader)
+			assert.Equal(t, core.UE4SSLaunchOption, status.LaunchOption)
+			if tc.loader == nil {
+				assert.Empty(t, status.Warnings, "no BepInEx setup advice")
+				return
+			}
+			require.Len(t, status.Warnings, 1, "%q", status.Warnings)
+			assert.Contains(t, status.Warnings[0], `lmm game edit g --loader ""`, "how to take the declaration back")
+		})
+	}
+}
+
+// On a Unity game BepInEx keeps the report, whatever else is lying there:
+// UE4SS is an Unreal loader and cannot be what loads its mods.
+func TestLoaderStatus_AUnityGameIsNeverUE4SS(t *testing.T) {
+	root := unrealGameDir(t, "UnityPlayer.dll", "Project/Binaries/Win64/dwmapi.dll", "Project/Binaries/Win64/ue4ss/UE4SS.dll")
+	status := loaderStatusOf(t, root, nil)
+	assert.Empty(t, status.DetectedLoader)
+	assert.Equal(t, core.BepInExLaunchOptionProton, status.LaunchOption)
+}
+
+// The two weaker signs of a BepInEx game, each on its own: a Unity build
+// whose only marker is its scripting backend (older builds ship no
+// UnityPlayer.dll), and a log BepInEx left behind.
+func TestLoaderStatus_WhatElseKeepsTheBepInExGuidance(t *testing.T) {
+	for _, file := range []string{"Game_Data/Managed/Assembly-CSharp.dll", domain.BepInExLogPath} {
+		t.Run(file, func(t *testing.T) {
+			status := loaderStatusOf(t, unrealGameDir(t, file), nil)
 			assert.Equal(t, core.BepInExLaunchOptionProton, status.LaunchOption)
-			assert.Empty(t, status.DetectedLoader)
+			assert.True(t, status.Relevant())
 		})
 	}
 }

@@ -105,6 +105,9 @@ func TestE2E_SetupGames_LoaderPanelNamesUE4SS(t *testing.T) {
 	for _, file := range []string{"dwmapi.dll", filepath.Join("ue4ss", "UE4SS.dll")} {
 		require.NoError(t, os.WriteFile(filepath.Join(win64, file), []byte("pe"), 0o644))
 	}
+	// A log BepInEx left behind says nothing about when UE4SS last ran.
+	require.NoError(t, os.MkdirAll(filepath.Join(f.Game.InstallPath, "BepInEx"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(f.Game.InstallPath, "BepInEx", "LogOutput.log"), []byte("log"), 0o644))
 
 	var installed, launchOption, facts string
 	f.runInBrowser(t,
@@ -122,5 +125,6 @@ func TestE2E_SetupGames_LoaderPanelNamesUE4SS(t *testing.T) {
 	assert.Equal(t, "UE4SS", installed)
 	assert.Equal(t, core.UE4SSLaunchOption, launchOption)
 	assert.NotContains(t, facts, "Runtime")
+	assert.NotContains(t, facts, "Last loaded")
 	assert.Empty(t, f.BrowserErrors())
 }
