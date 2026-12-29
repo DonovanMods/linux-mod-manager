@@ -22,7 +22,9 @@ client closed, in an undocumented format, where a bad write loses every
 option for every game in your account. So lmm works out which bootstrap
 your game needs - a native Linux build uses BepInEx's run_bepinex.sh, a
 Proton game uses the Windows winhttp proxy - and prints the exact string
-to paste. 'lmm verify' then tells you whether it worked.
+to paste. 'lmm verify' then tells you whether it worked. For an Unreal
+game with UE4SS installed it prints UE4SS's option instead, and for a game
+that uses neither it prints none.
 
 .PP
 It also prints the game's Wine/Proton prefix: the one games.yaml names

@@ -171,6 +171,36 @@ func TestDoGameShow_UndeclaredGameStillPrintsGuidance(t *testing.T) {
 	assert.Contains(t, out, "./run_bepinex.sh %command%")
 }
 
+// #697: a UE4SS game's section names UE4SS and its dwmapi option, and leaves
+// out the Unity questions, which have no answer there.
+func TestDoGameShow_NamesUE4SSAndItsLaunchOption(t *testing.T) {
+	svc := setupGameEditTest(t)
+	install := t.TempDir()
+	win64 := filepath.Join(install, "SurrounDead", "Binaries", "Win64")
+	require.NoError(t, os.MkdirAll(filepath.Join(win64, "ue4ss", "Mods"), 0o755))
+	for _, f := range []string{
+		filepath.Join(install, "SurrounDead.exe"),
+		filepath.Join(win64, "dwmapi.dll"),
+		filepath.Join(win64, "ue4ss", "UE4SS.dll"),
+	} {
+		require.NoError(t, os.WriteFile(f, []byte("pe"), 0o644))
+	}
+	require.NoError(t, svc.SaveGame(context.Background(), &domain.Game{
+		ID: "surroundead", Name: "SurrounDead", InstallPath: install,
+		ModPath:   filepath.Join(win64, "ue4ss", "Mods"),
+		SourceIDs: map[string]string{"nexusmods": "surroundead"},
+	}))
+
+	out := captureStdout(t, func() error {
+		return doGameShow(context.Background(), svc, "surroundead")
+	})
+	assert.Contains(t, out, "UE4SS (found in the game directory)")
+	assert.Contains(t, out, `WINEDLLOVERRIDES="dwmapi=n,b" %command%`)
+	assert.NotContains(t, out, "winhttp")
+	assert.NotContains(t, out, "Declared:")
+	assert.NotContains(t, out, "Runtime:")
+}
+
 // TestDoGameShow_JSONEmitsTheDetailDocument: Ruling 15, one document.
 func TestDoGameShow_JSONEmitsTheDetailDocument(t *testing.T) {
 	svc := setupGameEditTest(t)

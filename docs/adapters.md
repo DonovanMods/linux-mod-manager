@@ -278,7 +278,10 @@ Steam launch option, check that it ran — is core's `LoaderStatus`
 resolves the game's effective bootstrap from the declaration or from the
 install directory's own Unity markers, so it is the one place the exact
 launch option is computed, and its `warnings` name what is still missing
-for a BepInEx game.
+for a BepInEx game. An Unreal game with UE4SS on disk gets UE4SS's option
+instead (`detected_loader: ue4ss`, #697), and a game that is neither, nor
+Unity, gets none: a `.exe` says a game runs under Proton, not how it loads
+mods.
 
 An earlier draft of the seam carried a separate guidance capability
 (`Guidance(g)`) that the `bepinex` adapter implemented and nothing

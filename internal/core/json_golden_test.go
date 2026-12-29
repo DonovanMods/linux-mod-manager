@@ -5283,6 +5283,17 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #697: the same report for a game that loads mods through
+			// UE4SS. lmm finds it on disk; a game cannot declare it.
+			"loader_status_ue4ss",
+			core.LoaderStatus{
+				GameID:            "surroundead",
+				DetectedBootstrap: domain.LoaderBootstrapProton, EffectiveBootstrap: domain.LoaderBootstrapProton,
+				DetectedLoader: core.LoaderUE4SS,
+				LaunchOption:   core.UE4SSLaunchOption,
+			},
+		},
+		{
 			// #529: the folder chooser's listing - one symlinked folder, one
 			// hidden, one unreadable - and the Nearest fallback's Requested.
 			"directory_listing",
