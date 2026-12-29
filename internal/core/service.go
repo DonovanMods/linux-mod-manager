@@ -622,7 +622,7 @@ func hasLoader(game *domain.Game, kind string) bool {
 		return false
 	}
 	bepinex := strings.EqualFold(strings.TrimSpace(kind), domain.LoaderKindBepInEx)
-	if !game.DeclaresLoader(kind) && !(bepinex && regularFileAt(game.InstallPath, domain.BepInExPreloaderPath)) {
+	if !game.DeclaresLoader(kind) && (!bepinex || !regularFileAt(game.InstallPath, domain.BepInExPreloaderPath)) {
 		return false
 	}
 	return !bepinex || !usesUE4SS(game)
