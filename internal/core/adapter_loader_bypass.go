@@ -69,8 +69,9 @@ type loaderBypass struct {
 // archives exactly as packaged" is false for a game lmm deploys nothing to,
 // and AdapterFor's refusal already names the fix.
 //
-// Reads disk only for a game that declares neither the loader nor an
-// adapter that settles the question, and then one stat.
+// Reads disk only for a game that declares the loader, or that declares
+// neither it nor an adapter that settles the question: a stat for the
+// preloader, and usesUE4SS's look at a game that has BepInEx.
 func (s *Service) bepinexBypass(game *domain.Game) (loaderBypass, bool) {
 	if game == nil || !s.adapterRegistry().Has(bepinexAdapterID) {
 		return loaderBypass{}, false
@@ -117,10 +118,10 @@ func (b loaderBypass) persistent() bool {
 // remedies included - is (AdapterConfigWarning, LoaderStatus.Warnings,
 // verify's loader_adapter_ignored row).
 //
-// It reads no disk, because it runs on every lmm invocation: the other
-// persistent case - an installed BepInEx an implicit adapter ignores - needs
-// a stat per game to find, and is flagged on the loader report and by
-// verify instead.
+// It checks only games that DECLARE the loader, because it runs on every lmm
+// invocation: the other persistent case - an installed BepInEx an implicit
+// adapter ignores - needs a stat per game to find, and is flagged on the
+// loader report and by verify instead.
 func (s *Service) AdapterConfigWarnings(except ...string) []string {
 	var out []string
 	for _, game := range s.gamesSnapshot() {

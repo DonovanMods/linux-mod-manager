@@ -165,6 +165,15 @@ func detectLoaderTarget(installPath string) (domain.LoaderRuntime, domain.Loader
 	return runtime, bootstrap, unity
 }
 
+// usesUE4SS reports whether game loads mods through UE4SS: it is installed
+// (hasUE4SS) in a game that is not Unity's. BepInEx is a Unity loader and
+// UE4SS an Unreal one, so the engine settles which of the two a game with
+// signs of both runs on.
+func usesUE4SS(game *domain.Game) bool {
+	_, _, unity := detectLoaderTarget(game.InstallPath)
+	return !unity && hasUE4SS(game.InstallPath)
+}
+
 // hasUE4SS reports whether UE4SS is installed in the Unreal game at
 // installPath: its dwmapi.dll proxy beside the game's executable, in
 // <Project>/Binaries/Win64, and UE4SS.dll in ue4ss/ there (v4) or beside the
@@ -303,11 +312,10 @@ func (s *Service) LoaderStatus(_ context.Context, gameID string) (*LoaderStatus,
 		status.LoadedAt = info.ModTime().UTC().Format(loaderTimeFormat)
 	}
 
-	// UE4SS first (#697): BepInEx is a Unity loader, so on any other game with
-	// UE4SS in it a declaration, a stray preloader or an old log is a mistake
-	// or a leftover, and following BepInEx's guidance would stop every mod.
-	// None of the BepInEx advice below applies.
-	if !status.unity && hasUE4SS(game.InstallPath) {
+	// UE4SS first (#697): there a declaration, a stray preloader or an old
+	// log is a mistake or a leftover (hasLoader), and none of the BepInEx
+	// advice below applies.
+	if usesUE4SS(game) {
 		status.DetectedLoader = LoaderUE4SS
 		status.LaunchOption = UE4SSLaunchOption
 		if status.Declared != nil {

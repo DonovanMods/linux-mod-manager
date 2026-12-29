@@ -330,6 +330,45 @@ func TestLoaderStatus_UE4SSOutranksBepInExOnAGameThatIsNotUnity(t *testing.T) {
 	}
 }
 
+// #697 review: the same answer everywhere else. verify told a UE4SS game to
+// paste the winhttp option, and one with its mod_path at the game root was
+// laid out by the bepinex adapter. The control is a declaration and a
+// preloader with no UE4SS beside them, which verify still speaks up about.
+func TestUE4SSGame_IsNotABepInExGameAnywhere(t *testing.T) {
+	setup := func(t *testing.T, modPath string, files ...string) (*core.Service, *domain.Game, *core.VerifyResult) {
+		t.Helper()
+		svc := newFlowsTestService(t)
+		root := unrealGameDir(t, append([]string{domain.BepInExPreloaderPath}, files...)...)
+		game := &domain.Game{
+			ID: "g", Name: "G", InstallPath: root, ModPath: filepath.Join(root, filepath.FromSlash(modPath)),
+			Loader: &domain.GameLoader{Kind: domain.LoaderKindBepInEx},
+		}
+		require.NoError(t, os.MkdirAll(game.ModPath, 0o755))
+		require.NoError(t, svc.SaveGame(context.Background(), game))
+		_, err := svc.NewProfileManager().CreateOrResetDefaultAfterGameSave(context.Background(), game.ID)
+		require.NoError(t, err)
+		res, err := svc.VerifyReport(context.Background(), game, "default", core.VerifyOptions{Force: true}, nil)
+		require.NoError(t, err)
+		return svc, game, res.Result
+	}
+
+	svc, game, res := setup(t, "")
+	require.Equal(t, "bepinex", svc.AdapterName(game))
+	require.NotNil(t, findingWithStatus(res, "loader_never_ran"), "statuses were %v", findingStatuses(res))
+
+	for _, modPath := range []string{"", "Project/Binaries/Win64/ue4ss/Mods"} {
+		t.Run("mod_path /"+modPath, func(t *testing.T) {
+			svc, game, res := setup(t, modPath, "Project/Binaries/Win64/dwmapi.dll", "Project/Binaries/Win64/ue4ss/UE4SS.dll")
+			assert.Equal(t, "generic-files", svc.AdapterName(game))
+			assert.Empty(t, svc.AdapterConfigWarning(game.ID))
+			assert.Empty(t, svc.AdapterConfigWarnings())
+			for _, f := range res.Findings {
+				assert.NotContains(t, f.Status, "loader_", f.Note)
+			}
+		})
+	}
+}
+
 // On a Unity game BepInEx keeps the report, whatever else is lying there:
 // UE4SS is an Unreal loader and cannot be what loads its mods.
 func TestLoaderStatus_AUnityGameIsNeverUE4SS(t *testing.T) {

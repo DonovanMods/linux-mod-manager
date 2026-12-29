@@ -70,7 +70,9 @@ reinstall <mod-id>` puts the installed version's files back from the
   game that uses UE4SS, pasting it over the right option stops every UE4SS
   mod from loading. A game with UE4SS installed now gets UE4SS's own
   option, `WINEDLLOVERRIDES="dwmapi=n,b" %command%`, even if it declares
-  BepInEx, with a warning that says how to remove that declaration.
+  BepInEx, with a warning that says how to remove that declaration, and
+  `lmm verify` and the choice of adapter no longer treat such a game as a
+  BepInEx one.
   BepInEx's is shown only for a Unity game or one that declares BepInEx or
   has it installed.
   In `--json` and the API, `loader_status` gains `detected_loader`
