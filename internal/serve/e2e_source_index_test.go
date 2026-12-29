@@ -447,36 +447,61 @@ func TestE2E_ALoaderRefusalOnAFailedJobRendersItsSetupSteps(t *testing.T) {
 	assert.Empty(t, f.BrowserErrors())
 }
 
-// #697: a refusal with no setup steps - a BepInEx mod for a UE4SS game, where
-// nothing would make it load - shows its sentence, not an empty "To set it
-// up" list.
-func TestE2E_ALoaderRefusalWithNoSetupStepsShowsOnlyItsSentence(t *testing.T) {
-	f, idx := newE2EIndexFixture(t, nil)
-	f.Svc.RegisterSource(&e2eRefusingFetchSource{e2eIndexSource: idx, refusal: &core.LoaderRequiredError{
-		GameID: "lethal", Kind: domain.LoaderKindBepInEx, ModName: "Skinwalkers",
-		GameLoader: core.LoaderUE4SS, Setup: []string{},
-	}})
+// #697: a BepInEx mod for a UE4SS game has no setup steps, because nothing
+// would make it load there. The readout says that instead of an empty "To
+// set it up" list - and for an install with a dependency too, where the job
+// itself succeeds with nothing installed and the readout is the only place
+// the reason shows.
+func TestE2E_ALoaderRefusalWithNoSetupStepsSaysWhy(t *testing.T) {
+	for _, tc := range []struct {
+		name, state string
+		withDep     bool
+	}{
+		{"one mod: the job fails", "failed", false},
+		{"with a dependency: the result is a refusal", "succeeded", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, idx := newE2EIndexFixture(t, func(s *e2eIndexSource) {
+				if !tc.withDep {
+					return
+				}
+				s.addMod(e2eSearchSourceMod{
+					mod:     domain.Mod{ID: "Some-Library", SourceID: e2eIndexSourceID, Name: "Library", Version: "1.0.0"},
+					files:   []domain.DownloadableFile{{ID: "1.0.0", Name: "Library 1.0.0", FileName: "library.zip", Version: "1.0.0", Category: "MAIN", IsPrimary: true}},
+					members: map[string]string{"1.0.0": "Mods/library.pak"},
+				})
+				s.deps = map[string][]domain.ModReference{e2eIndexModID: {{SourceID: e2eIndexSourceID, ModID: "Some-Library"}}}
+			})
+			f.Svc.RegisterSource(&e2eRefusingFetchSource{e2eIndexSource: idx, refusal: &core.LoaderRequiredError{
+				GameID: "lethal", Kind: domain.LoaderKindBepInEx, ModName: "Skinwalkers",
+				GameLoader: core.LoaderUE4SS, Setup: []string{},
+			}})
 
-	var failure string
-	var setups int
-	f.runInBrowser(t,
-		chromedp.Navigate(f.HomePath()),
-		chromedp.WaitVisible(`.mission-control[data-hydrated="true"]`, chromedp.ByQuery),
-		chromedp.SendKeys(`.omnibar`, "Skinwalkers", chromedp.ByQuery),
-		chromedp.Click(`.omnibar__fanout`, chromedp.ByQuery),
-		chromedp.WaitVisible(searchResultRow(e2eIndexSourceID, e2eIndexModID), chromedp.ByQuery),
-		chromedp.Click(searchResultRow(e2eIndexSourceID, e2eIndexModID)+" .search-result__install", chromedp.ByQuery),
-		chromedp.WaitVisible(`.modal[data-kind="install"] .plan`, chromedp.ByQuery),
-		chromedp.Click(`.modal [data-action="confirm"]`, chromedp.ByQuery),
-		waitGone(`.modal`),
-		chromedp.WaitVisible(`.job-progress[data-state="failed"] .job-progress__text`, chromedp.ByQuery),
-		textContent(`.job-progress[data-state="failed"] .job-progress__text`, &failure),
-		chromedp.Evaluate(`document.querySelectorAll('[data-testid="loader-setup"]').length`, &setups),
-	)
+			var title string
+			var lists int
+			readout := fmt.Sprintf(`.job-progress[data-state=%q] [data-testid="loader-setup"]`, tc.state)
+			f.runInBrowser(t,
+				chromedp.Navigate(f.HomePath()),
+				chromedp.WaitVisible(`.mission-control[data-hydrated="true"]`, chromedp.ByQuery),
+				chromedp.SendKeys(`.omnibar`, "Skinwalkers", chromedp.ByQuery),
+				chromedp.Click(`.omnibar__fanout`, chromedp.ByQuery),
+				chromedp.WaitVisible(searchResultRow(e2eIndexSourceID, e2eIndexModID), chromedp.ByQuery),
+				chromedp.Click(searchResultRow(e2eIndexSourceID, e2eIndexModID)+" .search-result__install", chromedp.ByQuery),
+				chromedp.WaitVisible(`.modal[data-kind="install"] .plan`, chromedp.ByQuery),
+				chromedp.Click(`.modal [data-action="confirm"]`, chromedp.ByQuery),
+				waitGone(`.modal`),
+				chromedp.WaitVisible(readout, chromedp.ByQuery),
+				textContent(readout+` .loader-setup__title`, &title),
+				chromedp.Evaluate(`document.querySelectorAll('.loader-setup__steps').length`, &lists),
+			)
 
-	assert.Contains(t, failure, "runs on UE4SS")
-	assert.Zero(t, setups)
-	assert.Empty(t, f.BrowserErrors())
+			assert.Contains(t, title, "BepInEx")
+			assert.Contains(t, title, "This game runs on UE4SS")
+			assert.NotContains(t, title, "To set it up")
+			assert.Zero(t, lists)
+			assert.Empty(t, f.BrowserErrors())
+		})
+	}
 }
 
 // TestE2E_SetupSources_APruneThatCouldNotRemoveSaysWhy: a removal the
