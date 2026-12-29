@@ -5343,6 +5343,15 @@ func TestJSONGoldens(t *testing.T) {
 				domain.LoaderKindBepInEx, "", "game-root-relative"),
 		},
 		{
+			// #697: the refusal for a game that runs on UE4SS. "game_loader"
+			// is the additive key, and there are no steps to take.
+			"loader_required_error_ue4ss",
+			&core.LoaderRequiredError{
+				GameID: "surroundead", Kind: domain.LoaderKindBepInEx, ModName: "Skinwalkers",
+				Layout: "game-root-relative", GameLoader: core.LoaderUE4SS, Setup: []string{},
+			},
+		},
+		{
 			// #409: the same refusal, reported by the SOURCE instead of
 			// inferred from an archive. Two members differ and both are
 			// additive - "version", which an archive's shape can never

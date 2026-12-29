@@ -447,6 +447,38 @@ func TestE2E_ALoaderRefusalOnAFailedJobRendersItsSetupSteps(t *testing.T) {
 	assert.Empty(t, f.BrowserErrors())
 }
 
+// #697: a refusal with no setup steps - a BepInEx mod for a UE4SS game, where
+// nothing would make it load - shows its sentence, not an empty "To set it
+// up" list.
+func TestE2E_ALoaderRefusalWithNoSetupStepsShowsOnlyItsSentence(t *testing.T) {
+	f, idx := newE2EIndexFixture(t, nil)
+	f.Svc.RegisterSource(&e2eRefusingFetchSource{e2eIndexSource: idx, refusal: &core.LoaderRequiredError{
+		GameID: "lethal", Kind: domain.LoaderKindBepInEx, ModName: "Skinwalkers",
+		GameLoader: core.LoaderUE4SS, Setup: []string{},
+	}})
+
+	var failure string
+	var setups int
+	f.runInBrowser(t,
+		chromedp.Navigate(f.HomePath()),
+		chromedp.WaitVisible(`.mission-control[data-hydrated="true"]`, chromedp.ByQuery),
+		chromedp.SendKeys(`.omnibar`, "Skinwalkers", chromedp.ByQuery),
+		chromedp.Click(`.omnibar__fanout`, chromedp.ByQuery),
+		chromedp.WaitVisible(searchResultRow(e2eIndexSourceID, e2eIndexModID), chromedp.ByQuery),
+		chromedp.Click(searchResultRow(e2eIndexSourceID, e2eIndexModID)+" .search-result__install", chromedp.ByQuery),
+		chromedp.WaitVisible(`.modal[data-kind="install"] .plan`, chromedp.ByQuery),
+		chromedp.Click(`.modal [data-action="confirm"]`, chromedp.ByQuery),
+		waitGone(`.modal`),
+		chromedp.WaitVisible(`.job-progress[data-state="failed"] .job-progress__text`, chromedp.ByQuery),
+		textContent(`.job-progress[data-state="failed"] .job-progress__text`, &failure),
+		chromedp.Evaluate(`document.querySelectorAll('[data-testid="loader-setup"]').length`, &setups),
+	)
+
+	assert.Contains(t, failure, "runs on UE4SS")
+	assert.Zero(t, setups)
+	assert.Empty(t, f.BrowserErrors())
+}
+
 // TestE2E_SetupSources_APruneThatCouldNotRemoveSaysWhy: a removal the
 // source refused is shown with its reason after the prune - a prune that
 // removed nothing must never read as one that had nothing to do - and the

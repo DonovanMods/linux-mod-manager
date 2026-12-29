@@ -761,6 +761,14 @@ everywhere lmm asks it, including the loader requirement a source or an
 archive claim makes: BepInEx installed in the game directory satisfies it
 exactly as a declaration does.
 
+One game never has BepInEx, whatever it declares or has lying in its
+directory: one that is not Unity's and has UE4SS installed (#697). BepInEx is
+a Unity loader and cannot load there, so nothing derives `bepinex` for such a
+game, verify's loader tier stays quiet, and a BepInEx mod is refused with
+`game_loader: ue4ss` and no setup steps. `lmm game show` says to remove the
+declaration. An explicit `adapter: bepinex` still wins, as any explicit
+adapter does.
+
 A game can still have BepInEx and resolve elsewhere: an explicit
 `adapter:` always wins, `deploy_mode: compile` selects `icarus`, and a
 `mod_path` off the game root keeps `generic-files` (below). Such a game gets

@@ -369,6 +369,52 @@ func TestUE4SSGame_IsNotABepInExGameAnywhere(t *testing.T) {
 	}
 }
 
+// #697 review: a BepInEx mod cannot load in a UE4SS game, so it is refused as
+// it is for a game without the loader - but the setup steps would be a loop:
+// installing and declaring BepInEx there changes nothing, and `lmm game show`
+// says to take the declaration back.
+func TestUE4SSGame_RefusesABepInExModWithNoSetupSteps(t *testing.T) {
+	svc := newFlowsTestService(t)
+	root := unrealGameDir(t, domain.BepInExPreloaderPath, "Project/Binaries/Win64/dwmapi.dll", "Project/Binaries/Win64/ue4ss/UE4SS.dll")
+	game := &domain.Game{
+		ID: "g", Name: "G", InstallPath: root, ModPath: root,
+		Loader: &domain.GameLoader{Kind: domain.LoaderKindBepInEx},
+	}
+	require.NoError(t, svc.SaveGame(context.Background(), game))
+	archive := filepath.Join(t.TempDir(), "Cool-1.0.0.zip")
+	createImportTestZip(t, archive, map[string]string{"BepInEx/plugins/Cool.dll": "assembly"})
+
+	_, err := svc.PlanImportArchive(context.Background(), game, "default", archive, core.ImportArchiveOptions{})
+	var loaderErr *core.LoaderRequiredError
+	require.ErrorAs(t, err, &loaderErr)
+	assert.Equal(t, core.LoaderUE4SS, loaderErr.GameLoader)
+	assert.Empty(t, loaderErr.Setup)
+	assert.Contains(t, loaderErr.Error(), "runs on UE4SS")
+	assert.NotContains(t, loaderErr.Error(), "lmm game edit")
+}
+
+// A preloader nobody declared derives bepinex for any other game, and moves
+// the default mod_path to the game root with it (#413); not for this one.
+func TestUE4SSGame_AStrayPreloaderDerivesNothing(t *testing.T) {
+	svc := newFlowsTestService(t)
+	ue4ss := []string{"Project/Binaries/Win64/dwmapi.dll", "Project/Binaries/Win64/ue4ss/UE4SS.dll"}
+	for _, tc := range []struct {
+		name    string
+		files   []string
+		adapter string
+		modPath string
+	}{
+		{"with UE4SS", ue4ss, "generic-files", "mods"},
+		{"without", nil, "bepinex", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := unrealGameDir(t, append([]string{domain.BepInExPreloaderPath}, tc.files...)...)
+			assert.Equal(t, tc.adapter, svc.AdapterName(&domain.Game{ID: "g", InstallPath: root, ModPath: root}))
+			assert.Equal(t, filepath.Join(root, tc.modPath), core.GameSpec{InstallPath: root}.DefaultModPath())
+		})
+	}
+}
+
 // On a Unity game BepInEx keeps the report, whatever else is lying there:
 // UE4SS is an Unreal loader and cannot be what loads its mods.
 func TestLoaderStatus_AUnityGameIsNeverUE4SS(t *testing.T) {

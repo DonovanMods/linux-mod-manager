@@ -677,7 +677,8 @@ func requireDir(path string) error {
 // adapter, or compiles its mods, has made its own choice and keeps
 // <install>/mods.
 //
-// It is one os.Stat, and only for a spec that declares nothing.
+// It is one os.Stat, and only for a spec that declares nothing - plus
+// usesUE4SS's look at a directory that does hold BepInEx.
 func (spec GameSpec) DefaultModPath() string {
 	installPath := config.ExpandPath(strings.TrimSpace(spec.InstallPath))
 	if spec.declaresBepInEx() || spec.findsBepInEx(installPath) {
@@ -695,7 +696,7 @@ func (spec GameSpec) findsBepInEx(installPath string) bool {
 	if mode, ok := domain.ParseDeployMode(strings.TrimSpace(spec.DeployMode)); ok && mode == domain.DeployCompile {
 		return false
 	}
-	return regularFileAt(installPath, domain.BepInExPreloaderPath)
+	return hasBepInEx(&domain.Game{InstallPath: installPath})
 }
 
 // declaresBepInEx reports whether spec says the game loads its mods through

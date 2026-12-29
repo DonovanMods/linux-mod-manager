@@ -936,7 +936,8 @@ func (s *Service) ListGameEntries(ctx context.Context) ([]GameListEntry, error) 
 // straight into its list.
 //
 // Resolving the adapter can cost one stat per game (the BepInEx
-// derivation's preloader test), which is the price of the row telling the
+// derivation's preloader test) and a few more for one that has BepInEx
+// (usesUE4SS), which is the price of the row telling the
 // truth about a game with BepInEx installed but not declared. ModPathError
 // costs the same again plus one DB read (ModPathProblem), and its failure
 // is the entry's.

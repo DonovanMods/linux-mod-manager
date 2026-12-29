@@ -1,0 +1,8 @@
+{
+  "game_id": "surroundead",
+  "kind": "bepinex",
+  "mod_name": "Skinwalkers",
+  "layout": "game-root-relative",
+  "setup": [],
+  "game_loader": "ue4ss"
+}

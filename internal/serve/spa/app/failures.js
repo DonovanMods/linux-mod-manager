@@ -186,7 +186,10 @@ export function loaderSetupFor(details) {
   // Issue 602: an import or install that refused before writing anything
   // carries the loader refusal one level down, beside its per-item list.
   if (details?.loader_required) return loaderSetupFor(details.loader_required);
+  // No steps, no list (issue 697): nothing would make this mod load in this
+  // game, and the message says so.
   if (!details || !Array.isArray(details.setup) || !details.kind) return null;
+  if (details.setup.length === 0) return null;
   return {
     kind: details.kind,
     loaderVersion: details.version ?? "",
