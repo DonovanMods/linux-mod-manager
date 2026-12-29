@@ -208,13 +208,14 @@
   mod_path: FactoryGame/Mods
 # Subnautica 2 - Unreal Engine 5, so none of the first game's Unity tooling
 # applies. Blueprint/pak mods go in <install>/Subnautica2/Content/Paks/
-# LogicMods; UE4SS script mods live elsewhere and are not managed here.
+# LogicMods; the unreal adapter puts UE4SS script mods in UE4SS's own folder.
 # https://github.com/Subnautica2Modding/Subnautica2-UE4SS
 "1962700":
   slug: subnautica-2
   name: Subnautica 2
   nexus_id: subnautica2
   mod_path: Subnautica2/Content/Paks/LogicMods
+  adapter: unreal
 # The Planet Crafter - Unity/Mono; mods are BepInEx plugins, landing in
 # <install>/BepInEx/plugins.
 # BepInEx content is GAME-ROOT-relative - a pack lays down BepInEx/ with
@@ -254,8 +255,8 @@
 # --- #406 story S3: the long tail -------------------------------------------
 # StarRupture - Unreal Engine 5; pak/utoc/ucas bundles go in
 # <install>/StarRupture/Content/Paks/~mods (the tilde is load-order
-# significant to Unreal, not a typo). UE4SS script mods live in
-# StarRupture/Binaries/Win64 and are not managed here.
+# significant to Unreal, not a typo). The unreal adapter puts UE4SS script
+# mods in UE4SS's own folder under StarRupture/Binaries/Win64.
 # https://www.nexusmods.com/starrupture/mods/89
 # https://www.thegamer.com/starrupture-best-mods-installing/
 "1631270":
@@ -263,6 +264,17 @@
   name: StarRupture
   nexus_id: starrupture
   mod_path: StarRupture/Content/Paks/~mods
+  adapter: unreal
+# SurrounDead - Unreal Engine 5. Its mods' readmes ask for
+# <install>/SurrounDead/Content/Paks/Mods, and many add a UE4SS script mod in
+# the same archive, which the unreal adapter puts in UE4SS's own folder.
+# https://www.nexusmods.com/surroundead/mods/165
+"1645820":
+  slug: surroundead
+  name: SurrounDead
+  nexus_id: surroundead
+  mod_path: SurrounDead/Content/Paks/Mods
+  adapter: unreal
 # Windrose - Unreal Engine; the project directory is R5, so single-player
 # mods go in <install>/R5/Content/Paks/~mods. A dedicated server keeps a
 # second copy under R5/Builds/WindowsServer; lmm deploys to the client one.
@@ -273,6 +285,7 @@
   name: Windrose
   nexus_id: windrose
   mod_path: R5/Content/Paks/~mods
+  adapter: unreal
 # Cubic Odyssey - since update 1.0.2 the game reads an additive mod folder,
 # <install>/modded/data, mirroring the layout of its own data/ tree. That
 # is the drop folder here; the older technique of replacing files inside
@@ -295,6 +308,7 @@
   name: The Blood of Dawnwalker
   nexus_id: thebloodofdawnwalker
   mod_path: Dawnwalker/Content/Paks/~mods
+  adapter: unreal
 # Halo: Campaign Evolved - Unreal Engine 5, project directory Meteorite;
 # mods go in <install>/Meteorite/Content/Paks/~mods. No Steam Workshop.
 # https://www.halocampaignevolved.wiki/mods/
@@ -303,6 +317,7 @@
   name: "Halo: Campaign Evolved"
   nexus_id: halocampaignevolved
   mod_path: Meteorite/Content/Paks/~mods
+  adapter: unreal
 # For The King - Unity/Mono; mods are BepInEx plugins, landing in
 # <install>/BepInEx/plugins.
 # BepInEx content is GAME-ROOT-relative - a pack lays down BepInEx/ with
@@ -336,6 +351,7 @@
   name: "LEGO Batman: Legacy of the Dark Knight"
   nexus_id: legobatmanlegacyofthedarkknight
   mod_path: LEGOBatmanLotDK/Content/Paks/~mods
+  adapter: unreal
 
 # --- #409: Thunderstore-first communities -----------------------------------
 # The mapped value is the community slug in a thunderstore.io/c/<slug>/ URL.

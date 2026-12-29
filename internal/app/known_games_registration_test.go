@@ -61,4 +61,11 @@ func TestRegisterKnownGames_ListsTheShippedCatalog(t *testing.T) {
 		assert.Equal(t, "bethesda", bySlug[slug], slug)
 	}
 	assert.Contains(t, bySlug, "witcher3")
+	for _, slug := range []string{
+		"surroundead", "windrose", "subnautica-2", "starrupture", "blood-of-dawnwalker", "halo-campaign-evolved", "lego-batman-lotdk",
+	} {
+		assert.Equal(t, "unreal", bySlug[slug], "%s loads paks from Content/Paks (#697)", slug)
+	}
+	assert.Equal(t, "icarus", bySlug["icarus"], "its paks are compiled into one")
+	assert.Empty(t, bySlug["satisfactory"], "its mods go in FactoryGame/Mods, not Content/Paks")
 }

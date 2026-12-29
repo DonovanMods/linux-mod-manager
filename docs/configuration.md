@@ -415,6 +415,15 @@ whether the game's mods have to be compiled into one artifact, and what
   and carries the game's archive load order, which lmm writes to
   `archive/pc/mod/modlist.txt` from the profile's
   [`load_orders:`](#file-load-orders-load_orders).
+- **`unreal`**: Unreal Engine games, and the UE4SS script mods many of them
+  use (#697). `lmm game detect` sets it for the Unreal games it knows from
+  Steam; one already in games.yaml gets the `adapter_suggested` suggestion.
+  It sorts each archive into the two folders such a game reads: `.pak`,
+  `.utoc` and `.ucas` files into `<Project>/Content/Paks/`, and script mods
+  into UE4SS's `Mods` folder, whichever of the two `mod_path` names. Loose
+  documents stay in the cache. As with `bethesda`, mods already installed
+  keep their layout until they are installed again. See
+  [the guide](guide/add-a-game.md#unreal-engine-games-and-ue4ss-mods).
 
 The adapters that follow are added in the same tree, so `lmm game list`
 always names what this build actually has:
