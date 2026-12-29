@@ -28,7 +28,9 @@ client closed, in an undocumented format, where a bad write loses every
 option for every game in your account. So lmm works out which bootstrap
 your game needs - a native Linux build uses BepInEx's run_bepinex.sh, a
 Proton game uses the Windows winhttp proxy - and prints the exact string
-to paste. 'lmm verify' then tells you whether it worked.
+to paste. 'lmm verify' then tells you whether it worked. For an Unreal
+game with UE4SS installed it prints UE4SS's option instead. A game that is
+not Unity's and uses neither loader gets no loader section.
 
 It also prints the game's Wine/Proton prefix: the one games.yaml names
 (prefix:), or Steam's compatdata prefix for the game, from whichever Steam
@@ -154,7 +156,7 @@ func printPrefixStatus(st *core.PrefixStatus) {
 // printLoaderStatus renders the loader half of `lmm game show`.
 //
 // A game with no declaration still gets a section when its install directory
-// looks like a loader game's, because the useful thing to tell someone who
+// looks like a loader game's (Unity's, or one with UE4SS in it, #697), because the useful thing to tell someone who
 // is about to set BepInEx up is which build and which launch option their
 // game needs - which lmm can answer before anything is declared at all.
 //
@@ -173,6 +175,15 @@ func printLoaderStatus(status *core.LoaderStatus, laysOut bool) {
 	}
 	fmt.Println()
 	fmt.Println(colorBold("Mod loader"))
+
+	// #697: a game on UE4SS has nothing to declare, and the runtime and
+	// bootstrap are Unity's questions, so the section is the loader's name
+	// and its launch option.
+	if status.DetectedLoader == core.LoaderUE4SS {
+		fmt.Printf("  Loader:       %s\n", colorGreen("UE4SS (found in the game directory)"))
+		printLaunchOption(status)
+		return
+	}
 
 	if status.Declared == nil {
 		// An UNDECLARED game with the preloader actually on disk is the
@@ -215,6 +226,12 @@ func printLoaderStatus(status *core.LoaderStatus, laysOut bool) {
 		fmt.Printf("  Last loaded:  %s\n", status.LoadedAt)
 	}
 
+	printLaunchOption(status)
+}
+
+// printLaunchOption ends the loader section: the launch option to paste,
+// when there is one, and the report's own warnings.
+func printLaunchOption(status *core.LoaderStatus) {
 	if status.LaunchOption != "" {
 		fmt.Println()
 		fmt.Println("  Steam launch options for this game:")

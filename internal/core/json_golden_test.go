@@ -5283,6 +5283,17 @@ func TestJSONGoldens(t *testing.T) {
 			},
 		},
 		{
+			// #697: the same report for a game that loads mods through
+			// UE4SS. lmm finds it on disk; a game cannot declare it.
+			"loader_status_ue4ss",
+			core.LoaderStatus{
+				GameID:            "surroundead",
+				DetectedBootstrap: domain.LoaderBootstrapProton, EffectiveBootstrap: domain.LoaderBootstrapProton,
+				DetectedLoader: core.LoaderUE4SS,
+				LaunchOption:   core.UE4SSLaunchOption,
+			},
+		},
+		{
 			// #529: the folder chooser's listing - one symlinked folder, one
 			// hidden, one unreadable - and the Nearest fallback's Requested.
 			"directory_listing",
@@ -5330,6 +5341,15 @@ func TestJSONGoldens(t *testing.T) {
 			core.NewLoaderRequirementForTest(
 				&domain.Game{ID: "lethal-company"}, "Skinwalkers",
 				domain.LoaderKindBepInEx, "", "game-root-relative"),
+		},
+		{
+			// #697: the refusal for a game that runs on UE4SS. "game_loader"
+			// is the additive key, and there are no steps to take.
+			"loader_required_error_ue4ss",
+			&core.LoaderRequiredError{
+				GameID: "surroundead", Kind: domain.LoaderKindBepInEx, ModName: "Skinwalkers",
+				Layout: "game-root-relative", GameLoader: core.LoaderUE4SS, Setup: []string{},
+			},
 		},
 		{
 			// #409: the same refusal, reported by the SOURCE instead of

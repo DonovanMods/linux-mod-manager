@@ -63,6 +63,22 @@ reinstall <mod-id>` puts the installed version's files back from the
   link. Search hits now carry the game's domain, and the first command
   after upgrading repairs the links lmm stored.
 
+- **lmm no longer tells every Windows game to use BepInEx's Steam launch
+  option (#697).** `lmm game show` and the web UI's loader panel printed
+  `WINEDLLOVERRIDES="winhttp=n,b" %command%` for any game with a `.exe` in
+  its folder, Skyrim, Cyberpunk and Unreal games included. On an Unreal
+  game that uses UE4SS, pasting it over the right option stops every UE4SS
+  mod from loading. A game with UE4SS installed now gets UE4SS's own
+  option, `WINEDLLOVERRIDES="dwmapi=n,b" %command%`, even if it declares
+  BepInEx, with a warning that says how to remove that declaration.
+  `lmm verify` and the choice of adapter no longer treat such a game as a
+  BepInEx one, and a BepInEx mod is refused there with the reason instead
+  of steps for installing BepInEx. BepInEx's option is shown only for a
+  Unity game or one that declares BepInEx or has it installed. In `--json`
+  and the API, `loader_status` gains `detected_loader` (`ue4ss`), its
+  `launch_option` is absent for a game that needs neither, and the loader
+  refusal gains `game_loader`.
+
 - **Two web UI import tests no longer fail on a busy machine (#698,
   test-only).** They opened the activity tray while the import job could
   still be running. When the job ends, the page moves to the imported

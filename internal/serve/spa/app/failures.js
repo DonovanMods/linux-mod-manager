@@ -189,6 +189,9 @@ export function loaderSetupFor(details) {
   if (!details || !Array.isArray(details.setup) || !details.kind) return null;
   return {
     kind: details.kind,
+    // Issue 697: the loader the game runs on, when that is why no setup
+    // would make this mod load; the steps are then empty.
+    gameLoader: details.game_loader ?? "",
     loaderVersion: details.version ?? "",
     modName: details.mod_name ?? "",
     // Issue 602: several mods refused as one requirement.

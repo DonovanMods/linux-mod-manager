@@ -38,6 +38,7 @@ import { answerKey, fomodQuestionFor, questionTitle } from "../fomod.js";
 /** loaderLabel spells a loader kind the way its own project does. An
  * unrecognised kind is shown as sent - kind is an open string. */
 function loaderLabel(kind) {
+  if (kind === "ue4ss") return "UE4SS";
   return kind === "bepinex" ? "BepInEx" : kind;
 }
 
@@ -285,7 +286,9 @@ export function DownloadPage({ failure, actions, headed, origin }) {
  * LoaderSetup is a core.LoaderRequiredError's setup steps as an ordered
  * list - each step verbatim, as the terminal prints it, with its commands
  * set in the monospace face (errortext.js) - under a heading that names the
- * loader and, when the mod asked for one, the version.
+ * loader and, when the mod asked for one, the version. With no steps (issue
+ * 697: the game runs on another loader, so nothing would make the mod load)
+ * the heading says that and there is no list.
  */
 export function LoaderSetup({ loader }) {
   const wanted = loader.loaderVersion
@@ -301,17 +304,24 @@ export function LoaderSetup({ loader }) {
       data-version=${loader.loaderVersion || undefined}
     >
       <p class="loader-setup__title">
-        ${loader.modName || "This mod"} ${verb} ${wanted}. To set it up for this
-        game:
+        ${loader.modName || "This mod"} ${verb} ${wanted}.${" "}
+        ${
+          loader.gameLoader
+            ? `This game runs on ${loaderLabel(loader.gameLoader)}, where ${loaderLabel(loader.kind)} mods can't load.`
+            : "To set it up for this game:"
+        }
       </p>
-      <ol class="loader-setup__steps">
-        ${loader.steps.map(
-          (step, i) =>
-            html`<li key=${i} class="loader-setup__step">
-              ${codeSpans(step)}
-            </li>`,
-        )}
-      </ol>
+      ${
+        loader.steps.length > 0 &&
+        html`<ol class="loader-setup__steps">
+          ${loader.steps.map(
+            (step, i) =>
+              html`<li key=${i} class="loader-setup__step">
+                ${codeSpans(step)}
+              </li>`,
+          )}
+        </ol>`
+      }
     </div>
   `;
 }

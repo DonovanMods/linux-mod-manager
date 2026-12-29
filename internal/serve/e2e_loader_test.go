@@ -1,8 +1,12 @@
 package serve_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 
 	"github.com/chromedp/chromedp"
 	"github.com/stretchr/testify/assert"
@@ -88,5 +92,39 @@ func TestE2E_SetupGames_LoaderPanelReportsWhatIsMissing(t *testing.T) {
 
 	assert.Contains(t, installed, "no",
 		"the panel says the preloader is absent rather than implying a working setup")
+	assert.Empty(t, f.BrowserErrors())
+}
+
+// TestE2E_SetupGames_LoaderPanelNamesUE4SS (#697): for a game with UE4SS on
+// disk the panel names UE4SS and offers its dwmapi option. "The preloader is
+// not there" and a Unity runtime are BepInEx's answers, and are left out.
+func TestE2E_SetupGames_LoaderPanelNamesUE4SS(t *testing.T) {
+	f := newE2EFixture(t)
+	win64 := filepath.Join(f.Game.InstallPath, "Project", "Binaries", "Win64")
+	require.NoError(t, os.MkdirAll(filepath.Join(win64, "ue4ss"), 0o755))
+	for _, file := range []string{"dwmapi.dll", filepath.Join("ue4ss", "UE4SS.dll")} {
+		require.NoError(t, os.WriteFile(filepath.Join(win64, file), []byte("pe"), 0o644))
+	}
+	// A log BepInEx left behind says nothing about when UE4SS last ran.
+	require.NoError(t, os.MkdirAll(filepath.Join(f.Game.InstallPath, "BepInEx"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(f.Game.InstallPath, "BepInEx", "LogOutput.log"), []byte("log"), 0o644))
+
+	var installed, launchOption, facts string
+	f.runInBrowser(t,
+		chromedp.Navigate(f.HomePath()+"/setup"),
+		chromedp.WaitVisible(`.setup-page`, chromedp.ByQuery),
+		chromedp.Click(`.setup-nav__tab[data-section="games"]`, chromedp.ByQuery),
+		chromedp.WaitVisible(`[data-testid="setup-games"]`, chromedp.ByQuery),
+		clickWhenSettled(`button[data-action="edit-game"]`),
+		chromedp.WaitVisible(`[data-testid="launch-option"]`, chromedp.ByQuery),
+		chromedp.Text(`[data-testid="loader-installed"]`, &installed, chromedp.ByQuery),
+		chromedp.Text(`[data-testid="launch-option"]`, &launchOption, chromedp.ByQuery),
+		chromedp.Text(`.loader-panel__facts`, &facts, chromedp.ByQuery),
+	)
+
+	assert.Equal(t, "UE4SS", installed)
+	assert.Equal(t, core.UE4SSLaunchOption, launchOption)
+	assert.NotContains(t, facts, "Runtime")
+	assert.NotContains(t, facts, "Last loaded")
 	assert.Empty(t, f.BrowserErrors())
 }

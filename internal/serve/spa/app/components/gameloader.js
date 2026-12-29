@@ -177,6 +177,10 @@ export function GameLoaderPanel({ gameID, refreshKey, onSetModPath }) {
     }
   }
 
+  // Issue 697: UE4SS is found on disk, not declared, and has no preloader,
+  // Unity runtime or bootstrap to report.
+  const ue4ss = status.detected_loader === "ue4ss";
+
   return html`
     <div class="loader-panel" data-testid="loader-panel">
       <${ModPathWarning}
@@ -188,13 +192,23 @@ export function GameLoaderPanel({ gameID, refreshKey, onSetModPath }) {
       <dl class="loader-panel__facts">
         <dt>Installed</dt>
         <dd data-testid="loader-installed">
-          ${status.installed ? "yes" : "no - the preloader is not there"}
+          ${
+            ue4ss
+              ? "UE4SS"
+              : status.installed
+                ? "yes"
+                : "no - the preloader is not there"
+          }
         </dd>
-        <dt>Runtime</dt>
-        <dd>${status.effective_runtime || "unknown"}</dd>
-        <dt>Bootstrap</dt>
-        <dd>${status.effective_bootstrap || "unknown"}</dd>
         ${
+          !ue4ss &&
+          html`<dt>Runtime</dt>
+            <dd>${status.effective_runtime || "unknown"}</dd>
+            <dt>Bootstrap</dt>
+            <dd>${status.effective_bootstrap || "unknown"}</dd>`
+        }
+        ${
+          !ue4ss &&
           status.loaded_at &&
           html`<dt>Last loaded</dt>
             <dd>${status.loaded_at}</dd>`

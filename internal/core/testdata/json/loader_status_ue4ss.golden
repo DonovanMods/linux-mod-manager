@@ -1,0 +1,8 @@
+{
+  "game_id": "surroundead",
+  "detected_bootstrap": "proton",
+  "effective_bootstrap": "proton",
+  "detected_loader": "ue4ss",
+  "launch_option": "WINEDLLOVERRIDES=\"dwmapi=n,b\" %command%",
+  "installed": false
+}

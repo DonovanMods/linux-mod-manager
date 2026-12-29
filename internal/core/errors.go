@@ -725,8 +725,14 @@ type LoaderRequiredError struct {
 	Layout string `json:"layout,omitempty"`
 	// Setup is the ordered steps that resolve it, as complete sentences a
 	// frontend renders verbatim. Data rather than prose because both
-	// frontends show it and neither should be writing its own copy.
+	// frontends show it and neither should be writing its own copy. Empty,
+	// never null, when no step would make the mod load (GameLoader).
 	Setup []string `json:"setup"`
+	// GameLoader names the loader the game runs on when that is why this mod
+	// cannot load there (LoaderUE4SS, #697): BepInEx is a Unity loader, so
+	// installing or declaring it in an Unreal game changes nothing. Omitted
+	// for a game that only lacks the loader.
+	GameLoader string `json:"game_loader,omitempty"`
 }
 
 // Error states the requirement and names the command that records it, so
@@ -738,6 +744,10 @@ func (e *LoaderRequiredError) Error() string {
 	}
 	if len(e.Mods) > 1 {
 		verb = "need"
+	}
+	if e.GameLoader == LoaderUE4SS {
+		return fmt.Sprintf("%s %s the %s mod loader, which is for Unity games; game %q runs on UE4SS, so no %s mod can load there",
+			name, verb, loaderDisplayName(e.Kind), e.GameID, loaderDisplayName(e.Kind))
 	}
 	return fmt.Sprintf("%s %s the %s mod loader, which game %q does not declare: install it into the game directory, then run `lmm game edit %s --loader %s`",
 		name, verb, loaderDisplayName(e.Kind), e.GameID, e.GameID, e.Kind)
@@ -766,8 +776,15 @@ func loaderDisplayName(kind string) string {
 // requirement from an archive's shape and #409's Thunderstore source reads
 // it off a package's own dependency string, but the user is in the same
 // position either way and must be told the same three things - so the
-// sentences live here and nowhere else.
+// sentences live here and nowhere else. Except on a UE4SS game (#697), where
+// they would be a loop: there are no steps, and Error() says why.
 func newLoaderRequirement(game *domain.Game, modName, kind, version, evidence string) *LoaderRequiredError {
+	if kind == domain.LoaderKindBepInEx && usesUE4SS(game) {
+		return &LoaderRequiredError{
+			GameID: game.ID, Kind: kind, Version: version, ModName: modName, Layout: evidence,
+			GameLoader: LoaderUE4SS, Setup: []string{},
+		}
+	}
 	install := "Install BepInEx into the game directory yourself: a native Linux build needs the BepInEx_linux_x64 archive from BepInEx's own GitHub releases, while a Proton/Wine game needs the Windows pack (winhttp.dll plus doorstop_config.ini). lmm does not choose or download it - the wrong build leaves a game that silently loads nothing."
 	if version != "" {
 		install += fmt.Sprintf(" This mod asks for %s %s.", loaderDisplayName(kind), version)

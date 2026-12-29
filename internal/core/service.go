@@ -531,8 +531,10 @@ func (s *Service) ListAdapters() []string {
 // The BepInEx half is the one derivation that touches DISK, which is a cost
 // worth naming, and only for a game that declares no adapter and is not a
 // compile game: one os.Stat for the preloader unless the game declares the
-// loader, then - only where BepInEx is there and the two paths are SPELLED
-// differently - one each for mod_path and install_path (modPathIsGameRoot).
+// loader, then - only where BepInEx is there - a listing of the install
+// directory and, for a game that is not Unity's, a few stats per folder in
+// it (usesUE4SS), and, where the two paths are SPELLED differently, one each
+// for mod_path and install_path (modPathIsGameRoot).
 // Resolution happens once per flow, never per file.
 func (s *Service) AdapterName(game *domain.Game) string {
 	if game.Adapter != "" {
@@ -611,15 +613,19 @@ func hasBepInEx(game *domain.Game) bool {
 // precondition before a download the resolved bepinex adapter would have
 // laid out correctly, and by the archive claim under an explicit adapter.
 // Kind is compared the way DeclaresLoader compares it.
+//
+// A game that runs on UE4SS never has BepInEx, whatever it declares or has
+// lying in its directory (usesUE4SS, #697): BepInEx cannot load there, and
+// its layout, checks and launch option would break the mods that do.
 func hasLoader(game *domain.Game, kind string) bool {
 	if game == nil {
 		return false
 	}
-	if game.DeclaresLoader(kind) {
-		return true
+	bepinex := strings.EqualFold(strings.TrimSpace(kind), domain.LoaderKindBepInEx)
+	if !game.DeclaresLoader(kind) && (!bepinex || !regularFileAt(game.InstallPath, domain.BepInExPreloaderPath)) {
+		return false
 	}
-	return strings.EqualFold(strings.TrimSpace(kind), domain.LoaderKindBepInEx) &&
-		regularFileAt(game.InstallPath, domain.BepInExPreloaderPath)
+	return !bepinex || !usesUE4SS(game)
 }
 
 // bepinexOffRoot reports the refusal AdapterFor makes of an explicit

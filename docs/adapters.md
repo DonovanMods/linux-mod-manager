@@ -278,7 +278,10 @@ Steam launch option, check that it ran — is core's `LoaderStatus`
 resolves the game's effective bootstrap from the declaration or from the
 install directory's own Unity markers, so it is the one place the exact
 launch option is computed, and its `warnings` name what is still missing
-for a BepInEx game.
+for a BepInEx game. An Unreal game with UE4SS on disk gets UE4SS's option
+instead (`detected_loader: ue4ss`, #697), and a game that is neither, nor
+Unity, gets none: a `.exe` says a game runs under Proton, not how it loads
+mods.
 
 An earlier draft of the seam carried a separate guidance capability
 (`Guidance(g)`) that the `bepinex` adapter implemented and nothing
@@ -757,6 +760,14 @@ can read. "Has BepInEx" means the same declared-or-installed test
 everywhere lmm asks it, including the loader requirement a source or an
 archive claim makes: BepInEx installed in the game directory satisfies it
 exactly as a declaration does.
+
+One game never has BepInEx, whatever it declares or has lying in its
+directory: one that is not Unity's and has UE4SS installed (#697). BepInEx is
+a Unity loader and cannot load there, so nothing derives `bepinex` for such a
+game, verify's loader tier stays quiet, and a BepInEx mod is refused with
+`game_loader: ue4ss` and no setup steps. `lmm game show` says to remove the
+declaration. An explicit `adapter: bepinex` still wins, as any explicit
+adapter does.
 
 A game can still have BepInEx and resolve elsewhere: an explicit
 `adapter:` always wins, `deploy_mode: compile` selects `icarus`, and a

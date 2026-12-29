@@ -1,7 +1,8 @@
 // Package core: this file holds the loader BOOTSTRAP detection and the
 // launch-option guidance (#359 unit 3) - lmm's answer to "how do I actually
 // make BepInEx load?", which is to tell the user precisely and then check the
-// result, never to do it for them.
+// result, never to do it for them. It answers for UE4SS too, as far as the
+// launch option (#697).
 //
 // That boundary is the spike's single most important finding (docs/plans/
 // 2026-09-09-bepinex-spike.md §4). Both bootstrap modes are edits to state
@@ -29,7 +30,7 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 )
 
-// The two Steam launch options, verbatim. They are the entire user-facing
+// The Steam launch options, verbatim. They are the entire user-facing
 // output of this file, and getting one wrong is worse than printing nothing:
 // a game with the wrong option launches normally and loads no mods, with no
 // error anywhere to read.
@@ -44,7 +45,17 @@ const (
 	// shorthand for the winecfg library override BepInEx's Proton guide
 	// walks through by hand.
 	BepInExLaunchOptionProton = `WINEDLLOVERRIDES="winhttp=n,b" %command%`
+	// UE4SSLaunchOption makes Wine load UE4SS's dwmapi.dll proxy from beside
+	// the game's executable ahead of its own builtin (#697). UE4SS is a
+	// Windows DLL, so it has no native form.
+	UE4SSLaunchOption = `WINEDLLOVERRIDES="dwmapi=n,b" %command%`
 )
+
+// LoaderUE4SS is LoaderStatus.DetectedLoader's value for UE4SS, the script
+// loader Unreal Engine games use. It is a loader lmm recognises, not one a
+// game can declare: the `loader:` block's runtime and bootstrap are Unity
+// questions, and UE4SS has one launch option whatever the game.
+const LoaderUE4SS = "ue4ss"
 
 // BepInExLaunchOption is the exact Steam launch option for bootstrap, or ""
 // when the bootstrap is not answered.
@@ -103,9 +114,18 @@ func BepInExLaunchOption(bootstrap domain.LoaderBootstrap) string {
 // Exported because both frontends want it for a game they are ABOUT to
 // configure, before there is a declaration to read.
 func DetectLoaderTarget(installPath string) (domain.LoaderRuntime, domain.LoaderBootstrap) {
+	runtime, bootstrap, _ := detectLoaderTarget(installPath)
+	return runtime, bootstrap
+}
+
+// detectLoaderTarget is DetectLoaderTarget plus whether the directory is a
+// UNITY game's at all, which the bootstrap alone does not say: a .exe is a
+// Windows build of anything (#697), and BepInEx is a Unity loader. Unity is
+// its runtime library or a scripting backend, never a launcher's extension.
+func detectLoaderTarget(installPath string) (domain.LoaderRuntime, domain.LoaderBootstrap, bool) {
 	entries, err := os.ReadDir(installPath)
 	if err != nil {
-		return domain.LoaderRuntimeUnknown, domain.LoaderBootstrapUnknown
+		return domain.LoaderRuntimeUnknown, domain.LoaderBootstrapUnknown, false
 	}
 
 	runtime := domain.LoaderRuntimeUnknown
@@ -141,7 +161,54 @@ func DetectLoaderTarget(installPath string) (domain.LoaderRuntime, domain.Loader
 	case launcherWindows:
 		bootstrap = domain.LoaderBootstrapProton
 	}
-	return runtime, bootstrap
+	unity := unityNative || unityWindows || runtime != domain.LoaderRuntimeUnknown
+	return runtime, bootstrap, unity
+}
+
+// usesUE4SS reports whether game loads mods through UE4SS: it is installed
+// (hasUE4SS) in a game that is not Unity's. BepInEx is a Unity loader and
+// UE4SS an Unreal one, so the engine settles which of the two a game with
+// signs of both runs on.
+func usesUE4SS(game *domain.Game) bool {
+	_, _, unity := detectLoaderTarget(game.InstallPath)
+	return !unity && hasUE4SS(game.InstallPath)
+}
+
+// hasUE4SS reports whether UE4SS is installed in the Unreal game at
+// installPath: its dwmapi.dll proxy beside the game's executable, in
+// <Project>/Binaries/Win64, and UE4SS.dll in ue4ss/ there (v4) or beside the
+// proxy (v3). Both are needed. The launch option names the proxy, so without
+// it there is nothing to load, and a dwmapi.dll on its own may be another
+// tool's.
+//
+// The project folder's name is the game's own, so every folder of the
+// install directory is asked, and the directory itself, for an install_path
+// that is the project folder. Names are matched case-insensitively, as Wine
+// does: the user unpacked these files by hand.
+func hasUE4SS(installPath string) bool {
+	roots := []string{installPath}
+	entries, err := os.ReadDir(installPath)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		roots = append(roots, filepath.Join(installPath, e.Name()))
+	}
+	isFile := func(root, rel string) bool {
+		p := foldPath(root, rel)
+		if p == "" {
+			return false
+		}
+		info, err := os.Stat(p)
+		return err == nil && info.Mode().IsRegular()
+	}
+	for _, root := range roots {
+		if isFile(root, "Binaries/Win64/dwmapi.dll") &&
+			(isFile(root, "Binaries/Win64/ue4ss/UE4SS.dll") || isFile(root, "Binaries/Win64/UE4SS.dll")) {
+			return true
+		}
+	}
+	return false
 }
 
 // detectUnityRuntime reads the scripting backend off one <Game>_Data
@@ -172,9 +239,9 @@ type LoaderStatus struct {
 	// GameID is the game this report is about.
 	GameID string `json:"game_id"`
 	// Declared is the game's `loader:` block, or nil when it declares none.
-	// A nil declaration still gets a full report - which build and which
-	// launch option the game WOULD need is exactly what a user setting one
-	// up wants to read.
+	// A nil declaration still gets a report: which build and which launch
+	// option a Unity game WOULD need is exactly what a user setting one up
+	// wants to read.
 	Declared *domain.GameLoader `json:"declared,omitzero"`
 	// DetectedRuntime and DetectedBootstrap are what DetectLoaderTarget read
 	// off the install directory, Unknown when the markers do not say.
@@ -184,8 +251,15 @@ type LoaderStatus struct {
 	// the declaration where it answers, the detection otherwise.
 	EffectiveRuntime   domain.LoaderRuntime   `json:"effective_runtime,omitempty"`
 	EffectiveBootstrap domain.LoaderBootstrap `json:"effective_bootstrap,omitempty"`
+	// DetectedLoader names the loader other than BepInEx found in the game
+	// directory (LoaderUE4SS), which LaunchOption then belongs to. Never set
+	// for a Unity game, and set whatever a game that is not one declares:
+	// Installed and LoadedAt are about BepInEx's files even then.
+	DetectedLoader string `json:"detected_loader,omitempty"`
 	// LaunchOption is the exact string to paste into Steam's launch options
-	// for EffectiveBootstrap, or empty when the bootstrap is unanswered.
+	// for the loader this game uses: UE4SS's when DetectedLoader names it,
+	// otherwise BepInEx's for EffectiveBootstrap. Empty when the bootstrap is
+	// unanswered, and for a game nothing says loads mods through either.
 	//
 	// lmm never writes it anywhere. See this file's package comment.
 	LaunchOption string `json:"launch_option,omitempty"`
@@ -200,6 +274,11 @@ type LoaderStatus struct {
 	// Warnings are the disagreements and gaps worth saying out loud: a
 	// declaration the disk contradicts, or a bootstrap nothing answered.
 	Warnings []string `json:"warnings,omitempty"`
+
+	// unity reports that the install directory is a Unity game's
+	// (detectLoaderTarget): the evidence, for a game that declares nothing
+	// and has no loader installed, that BepInEx is worth talking about.
+	unity bool
 }
 
 // LoaderStatus builds the loader report for gameID. Read-only: it takes no
@@ -214,7 +293,7 @@ func (s *Service) LoaderStatus(_ context.Context, gameID string) (*LoaderStatus,
 	}
 
 	status := &LoaderStatus{GameID: game.ID, Declared: copyGame(game).Loader}
-	status.DetectedRuntime, status.DetectedBootstrap = DetectLoaderTarget(game.InstallPath)
+	status.DetectedRuntime, status.DetectedBootstrap, status.unity = detectLoaderTarget(game.InstallPath)
 
 	status.EffectiveRuntime, status.EffectiveBootstrap = status.DetectedRuntime, status.DetectedBootstrap
 	if game.Loader != nil {
@@ -225,13 +304,32 @@ func (s *Service) LoaderStatus(_ context.Context, gameID string) (*LoaderStatus,
 			status.EffectiveBootstrap = game.Loader.Bootstrap
 		}
 	}
-	status.LaunchOption = BepInExLaunchOption(status.EffectiveBootstrap)
 
 	if info, err := os.Stat(filepath.Join(game.InstallPath, filepath.FromSlash(domain.BepInExPreloaderPath))); err == nil && info.Mode().IsRegular() {
 		status.Installed = true
 	}
 	if info, err := os.Stat(filepath.Join(game.InstallPath, filepath.FromSlash(domain.BepInExLogPath))); err == nil {
 		status.LoadedAt = info.ModTime().UTC().Format(loaderTimeFormat)
+	}
+
+	// UE4SS first (#697): there a declaration, a stray preloader or an old
+	// log is a mistake or a leftover (hasLoader), and none of the BepInEx
+	// advice below applies.
+	if usesUE4SS(game) {
+		status.DetectedLoader = LoaderUE4SS
+		status.LaunchOption = UE4SSLaunchOption
+		if status.Declared != nil {
+			status.Warnings = []string{fmt.Sprintf(
+				"this game declares the %s loader, but it is not a Unity game and has UE4SS installed, so the launch option here is UE4SS's; remove the declaration with `lmm game edit %s --loader \"\"`",
+				status.Declared.Kind, game.ID)}
+		}
+		return status, nil
+	}
+	// Otherwise the option is BepInEx's, for a game that declares it, has it
+	// or has run it, or that is Unity's and could. A .exe alone is none of
+	// those.
+	if status.Declared != nil || status.Installed || status.LoadedAt != "" || status.unity {
+		status.LaunchOption = BepInExLaunchOption(status.EffectiveBootstrap)
 	}
 
 	status.Warnings = loaderStatusWarnings(status)
@@ -343,8 +441,9 @@ func bepinexBuildAdvice(bootstrap domain.LoaderBootstrap) string {
 
 // Relevant reports whether anything about this game says a mod loader is
 // part of the conversation: the game declares one, BepInEx is installed in
-// its directory or has left a log there, or the directory carries a marker
-// DetectLoaderTarget recognised.
+// its directory or has left a log there, UE4SS is installed in it, or the
+// directory is a Unity game's. A bootstrap read off a .exe alone is none of
+// these: it says how a game runs, not how it loads mods (#697).
 //
 // It is a Go predicate with no wire member, and it decides two things: the
 // unanswered-bootstrap WARNING this file appends (so every surface reading
@@ -357,8 +456,8 @@ func bepinexBuildAdvice(bootstrap domain.LoaderBootstrap) string {
 // anything can tell": say nothing, rather than print a section of unknowns
 // followed by BepInEx setup advice.
 //
-// Every piece of evidence LoaderStatus gathers counts, not just the two
-// DETECTED enums (re-review R3). A game whose disk says nothing is relevant
+// Every piece of evidence about a LOADER counts, not just what is detected
+// about the game (re-review R3). A game whose disk says nothing is relevant
 // the moment it DECLARES a loader - that is exactly when the unanswered
 // questions are worth asking - and a game that declares nothing is relevant
 // the moment BepInEx is actually THERE, which is the undeclared, mid-setup
@@ -366,8 +465,7 @@ func bepinexBuildAdvice(bootstrap domain.LoaderBootstrap) string {
 func (l *LoaderStatus) Relevant() bool {
 	return l != nil && (l.Declared != nil ||
 		l.Installed || l.LoadedAt != "" ||
-		l.DetectedRuntime != domain.LoaderRuntimeUnknown ||
-		l.DetectedBootstrap != domain.LoaderBootstrapUnknown)
+		l.DetectedLoader != "" || l.unity)
 }
 
 // GameDetail is `lmm game show <id>`'s document and the web game page's
@@ -381,9 +479,9 @@ func (l *LoaderStatus) Relevant() bool {
 // "loader_status" rather than shadowing it.
 type GameDetail struct {
 	GameListEntry
-	// Loader is the loader report. Always present - a game that declares no
-	// loader still gets one, because "here is the build and the launch
-	// option you would need" is exactly what someone setting one up reads.
+	// Loader is the loader report. Always present - a Unity game that
+	// declares no loader still gets the build and the launch option it would
+	// need, which is what someone setting one up reads.
 	Loader *LoaderStatus `json:"loader_status,omitzero"`
 	// Prefix is the game's Wine/Proton prefix, resolved (#605): where it
 	// is, whether games.yaml named it or lmm derived it (and from which
