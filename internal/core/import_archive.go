@@ -173,8 +173,8 @@ type ImportArchiveResult struct {
 	FileIDs []string `json:"file_ids,omitempty"`
 	// Deployed is the number of files the archive contributed to the game
 	// directory: ImportResult.FilesExtracted, without the files the game's
-	// adapter keeps in the cache (#697) and the ones the deploy skipped. Zero is legitimate for a
-	// DeployCompile ".exmodz" import, which is validate+retain only and
+	// adapter keeps in the cache (#697) and the ones the deploy skipped.
+	// Zero is legitimate for a DeployCompile ".exmodz" import, which is validate+retain only and
 	// reaches the game through the merged pak instead.
 	Deployed int `json:"deployed"`
 	// MergedPakSynced reports that the end-of-import merged-pak sync
@@ -458,14 +458,19 @@ func (s *Service) PlanImportArchive(ctx context.Context, game *domain.Game, prof
 	// #607: an archive imported over a typed reference deploys by its type,
 	// so the preview checks the root the files will take.
 	plan.Mod.ModType = statedType(s.recordedRef(ctx, game.ID, profileName, plan.Mod.SourceID, plan.Mod.ID))
-	conflicts, err := installer.conflictsForPaths(ctx, game, &plan.Mod, profileName, pathsOf(deployItems(installer.adapter, game, plan.Mod.ModType, files)))
+	// Only what the linker deploys can conflict, as the apply's own check
+	// (conflictsIn) judges it; routing looks at the whole listing first.
+	keyed := make(itemIndex, len(files))
+	for _, it := range deployItems(installer.adapter, game, plan.Mod.ModType, files) {
+		keyed[it.member] = it
+	}
+	conflicts, err := installer.conflictsForPaths(ctx, game, &plan.Mod, profileName, pathsOf(keyed.of(routeDeployables(installer.adapter, game, files))))
 	if err != nil {
 		return nil, err
 	}
 	if len(conflicts) > 0 {
 		plan.Conflicts = conflicts
 	}
-	// Last: routing looks at the whole listing.
 	plan.Files = withoutCacheOnly(installer.adapter, game, files)
 
 	plan.Hooks = installHookNames(s.resolvedHooksForPlan(ctx, game, profileName), opts.SkipHooks)

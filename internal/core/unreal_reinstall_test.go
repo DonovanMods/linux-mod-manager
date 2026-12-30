@@ -156,3 +156,30 @@ func TestUnreal_FilesKeptInTheCacheAreNotCountedAsDeployed(t *testing.T) {
 		assert.Equal(t, []string{unrealPaks + "/SD_Radio_P.pak"}, plan.Files)
 	})
 }
+
+// A mod installed before the game had its adapter may have deployed a file the
+// adapter now keeps in the cache. Another mod that has that file too does not
+// overwrite it, so it is no conflict: the plan used to name one the import
+// itself did not find, and the import was refused as out of date every time.
+func TestUnreal_AFileKeptInTheCacheIsNoConflict(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newOriginalsService(t)
+	game := newUnrealGame(t, svc, domain.LinkSymlink)
+	game.Adapter = adapter.GenericID
+	require.NoError(t, svc.SaveGame(ctx, game))
+	seedNamedInstalledMod(t, svc, game, "src", "x", "X", "1.0", true, map[string][]byte{"not-deployed/README.txt": []byte("x's")})
+	seedProfileWithMod(t, svc, game.ID, "default", "src", "x", "1.0")
+	_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+	require.NoError(t, err)
+	game.Adapter = unreal.ID
+	require.NoError(t, svc.SaveGame(ctx, game))
+
+	archive := filepath.Join(t.TempDir(), "SD_Radio-1.0.zip")
+	createImportTestZip(t, archive, map[string]string{"SD_Radio_P.pak": "pak", "README.txt": "read me"})
+	plan, err := svc.PlanImportArchive(ctx, game, "default", archive, core.ImportArchiveOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, plan.Conflicts)
+	_, err = svc.ApplyImportArchive(ctx, game, "default", plan, core.ImportArchiveOptions{}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "x's", readFileString(t, filepath.Join(game.ModPath, "not-deployed", "README.txt")))
+}

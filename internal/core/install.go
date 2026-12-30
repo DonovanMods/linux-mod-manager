@@ -922,7 +922,8 @@ type InstallResult struct {
 	// FilesDeployed is the number of files the STRICT path's PRIMARY mod
 	// has for the game: its cache entry's, without the ones the game's
 	// adapter keeps in the cache (#697) - the CLI's final
-	// "Files deployed: %d" line. Always 0 in the BATCH path (batchInstallMods' terminal summary
+	// "Files deployed: %d" line. Always 0 in the BATCH path
+	// (batchInstallMods' terminal summary
 	// never printed a file count, only Installed/Failed - see Failed).
 	FilesDeployed int `json:"files_deployed"`
 
