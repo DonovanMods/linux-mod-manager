@@ -1345,6 +1345,11 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 		}
 		i.restoreReplacedOriginal(item.path, dstPath)
 	}
+	// #697: a file the new side has elsewhere, or not at all, may have been
+	// the last in its folder. Pruned as Uninstall prunes, and here because
+	// only now is it settled what stays: the new files, a restored original
+	// and a handed-on path each keep their folder.
+	cleanupRemoved(ctx, i.db, i.log, game, pathsOf(removedOld))
 
 	return nil
 }
@@ -1366,6 +1371,7 @@ func (i *Installer) ReconcileMissingCacheDepartures(ctx context.Context, game *d
 	}
 	judge := i.judgeFor(game, profileName, others, nil)
 	var errs []error
+	var removed []domain.DeployPath
 	for _, rec := range oldOnlyRecords {
 		file := rec.Path
 		if !underCurrentRoot(game, rec.ModPath) {
@@ -1405,12 +1411,14 @@ func (i *Installer) ReconcileMissingCacheDepartures(ctx context.Context, game *d
 			errs = append(errs, fmt.Errorf("removing obsolete file %s: %w", file, err))
 			continue
 		}
+		removed = append(removed, file)
 		if err := i.db.DeleteDeployedFile(ctx, game.ID, profileName, file); err != nil {
 			errs = append(errs, fmt.Errorf("clearing obsolete file record %s: %w", file, err))
 			continue
 		}
 		i.restoreReplacedOriginal(file, dst)
 	}
+	cleanupRemoved(ctx, i.db, i.log, game, removed) // #697
 	return errors.Join(errs...)
 }
 

@@ -476,6 +476,24 @@ func routeDeployables(a adapter.GameAdapter, game *domain.Game, files []string) 
 	return out
 }
 
+// withoutCacheOnly drops from files every member the game's adapter routes
+// RouteSkip: what lmm keeps in its cache and never writes into the game. It is
+// what a count or a preview of a mod's deployed files goes by (#697). A
+// RouteCopyOnce member stays, because a deploy does write it.
+func withoutCacheOnly(a adapter.GameAdapter, game *domain.Game, files []string) []string {
+	rt, ok := a.(adapter.FileRouter)
+	if !ok {
+		return files
+	}
+	out := make([]string, 0, len(files))
+	for _, f := range files {
+		if rt.RouteFile(game, filepath.ToSlash(f)) != adapter.RouteSkip {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // adapterCopyOnceFiles is routeDeployables' complement: the members the
 // adapter wants written as real, never-overwritten files, which is
 // applyProfileOverrides' existing semantics reused (design §1, decision 4).

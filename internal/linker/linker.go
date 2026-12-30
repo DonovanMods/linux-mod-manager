@@ -70,8 +70,8 @@ func New(method domain.LinkMethod) Linker {
 //
 // Strictly smaller cuts both ways, deliberately. lmm has several other
 // places that remove deployed files and have never called this - core's
-// convergeDeployedFiles, replaceWithCaches' obsolete-file loop,
-// restoreOldFiles/rollbackDeploy and the snapshot restore - and the old
+// convergeDeployedFiles, restoreOldFiles/rollbackDeploy and the snapshot
+// restore (an in-place replace does since #697) - and the old
 // whole-tree sweep used to tidy their leftovers away as a side effect of
 // the next unrelated uninstall or purge. It does not any more, so an empty
 // directory one of those leaves behind now persists. That is the trade:

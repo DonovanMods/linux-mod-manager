@@ -415,7 +415,11 @@ func (s *Service) PlanUpdateFromArchive(ctx context.Context, game *domain.Game, 
 	if err != nil {
 		return nil, err
 	}
-	plan.Files = contents.files
+	gameAdapter, err := s.AdapterFor(game)
+	if err != nil {
+		return nil, err
+	}
+	plan.Files = withoutCacheOnly(gameAdapter, game, contents.files)
 	plan.Warnings = append(plan.Warnings, contents.warnings...)
 	if plan.Files == nil {
 		plan.Files = []string{}
