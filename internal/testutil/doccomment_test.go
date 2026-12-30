@@ -24,6 +24,7 @@ func TestExportedIdentifiersHaveDocComments(t *testing.T) {
 		"internal/adapter/cyberpunk2077",
 		"internal/adapter/d2r",
 		"internal/adapter/modtypes",
+		"internal/adapter/unreal",
 		"internal/adapter/icarus",
 		"internal/fomod",
 		"internal/wineprefix",

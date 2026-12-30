@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
@@ -51,6 +52,11 @@ type ConvergeResult struct {
 	// reports each as a cache_incomplete finding. Not part of the wire
 	// document.
 	lastCopies []lastCopy
+
+	// moved is every removal candidate the row pass kept because its mod now
+	// belongs somewhere it is not deployed yet (#697, movedTo): verify
+	// reports each, and a deploy moves it. Not part of the wire document.
+	moved []ConvergedFile
 }
 
 // lastCopy is a deployed path convergence kept because it is the last copy
@@ -110,6 +116,12 @@ type lastCopy struct {
 //     as cache_incomplete. A symlink into a lost member still goes:
 //     removing a dangling link loses nothing.
 //
+//     A file whose mod now provides it somewhere no record of the profile
+//     names (#697, movedTo) - the game's adapter changed, or the entry was
+//     filled again with another layout - is kept too, and returned in
+//     ConvergeResult.moved: this pass never deploys, so removing it would
+//     take the file out of the game.
+//
 //  2. Sweep pass: walks gameDir for symlinks with no CLAIMED DB row - "no
 //     surviving row" (a row the row pass judged and kept, or deleted) OR
 //     "an unknown-provenance mod's row, deliberately left unclaimed" (the
@@ -167,6 +179,7 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 	// provides, for lostCacheFiles' judgement of an entry that cannot vouch
 	// for its files by their markers.
 	own := make(map[string]map[domain.DeployPath]bool, len(mods))
+	items := make(map[string][]deployItem, len(mods)) // the same, for movedTo
 	for _, m := range mods {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -185,6 +198,7 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 			mine[f.path] = true
 		}
 		own[domain.ModKey(m.SourceID, m.ID)] = mine
+		items[domain.ModKey(m.SourceID, m.ID)] = files
 	}
 
 	method, err := s.GetEffectiveLinkMethod(ctx, game, profileName)
@@ -206,12 +220,12 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 	if err != nil {
 		return nil, err
 	}
+	records, err := s.db.DeployedPathRecords(ctx, game.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing deployed files: %w", err)
+	}
 	var kept func(path domain.DeployPath, m domain.InstalledMod, jd deployedJudge) (PurgeKeptPath, bool)
 	if recordedOnly {
-		records, err := s.db.DeployedPathRecords(ctx, game.ID)
-		if err != nil {
-			return nil, fmt.Errorf("listing deployed files: %w", err)
-		}
 		listed, err := s.liveListedMods(game.ID, live)
 		if err != nil {
 			return nil, err
@@ -237,6 +251,11 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 	strandedPaths, err := s.strandedRowPaths(ctx, game, profileName)
 	if err != nil {
 		return nil, err
+	}
+
+	// #697: what the profile has deployed, for movedTo.
+	waiting := func(it deployItem) bool {
+		return !slices.ContainsFunc(records[it.path], func(r db.PathRecord) bool { return r.Profile == profileName })
 	}
 
 	result := &ConvergeResult{}
@@ -308,6 +327,20 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 				ModID:    m.ID,
 			}
 			dstPath := deployTarget(game, path)
+			if m.Enabled && !recordedOnly {
+				to, same, ok := movedTo(path, dstPath, items[domain.ModKey(m.SourceID, m.ID)], waiting, func(member string) string {
+					return gameCache.GetFilePath(modCacheKey(game.ID, m.Mod), member)
+				})
+				// #645: a last copy is that before it is a moved file.
+				if ok && (same || !irreplaceable() || !lastCopyKept(m.LinkMethod, method, dstPath)) {
+					cf.Reason = fmt.Sprintf("%s/%s now belongs at %s", m.SourceID, m.ID, to)
+					if !same {
+						cf.Reason += "; its content there is different, so a deploy leaves this copy for you to delete"
+					}
+					result.moved = append(result.moved, cf)
+					continue
+				}
+			}
 			// #466: the user's file is kept, reported, and no longer
 			// tracked, as a purge does it - asked first, so a changed file
 			// another game also records is reported as the user's (review
@@ -513,6 +546,41 @@ func (s *Service) entryLostFiles(gameCache *cache.Cache, game *domain.Game, m *d
 		return true
 	}
 	return len(lost) > 0
+}
+
+// movedTo is where the file recorded at stale, standing at dst, belongs now
+// (#697): the item of its mod's current files with the same file name that is
+// waiting to be deployed. same reports that removing dst loses nothing - it
+// is a link, or has the content of the item's cached copy - and such an item
+// is preferred: a name alone proves little.
+func movedTo(stale domain.DeployPath, dst string, items []deployItem, waiting func(deployItem) bool, cached func(member string) string) (to domain.DeployPath, same, ok bool) {
+	for _, it := range items {
+		if !strings.EqualFold(filepath.Base(it.member), filepath.Base(stale.Rel)) || !waiting(it) {
+			continue
+		}
+		if losesNothing(dst, cached(it.member)) {
+			return it.path, true, true
+		}
+		if !ok {
+			to, ok = it.path, true
+		}
+	}
+	return to, false, ok
+}
+
+// losesNothing reports whether dst can go without losing content: it is a
+// link, or a regular file with the content of cached.
+func losesNothing(dst, cached string) bool {
+	info, err := os.Lstat(dst)
+	if err != nil || !info.Mode().IsRegular() {
+		return err == nil && info.Mode()&fs.ModeSymlink != 0
+	}
+	sum, size, err := hashFile(dst)
+	if err != nil {
+		return false
+	}
+	cachedSum, cachedSize, err := hashFile(cached)
+	return err == nil && size == cachedSize && sum == cachedSum
 }
 
 // cannotRedownload reports whether no download can rebuild m's cache entry

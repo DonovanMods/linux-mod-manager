@@ -718,6 +718,9 @@ func renderVerifyFinding(ev core.VerifyEvent) {
 		// #168/#212 - FileID carries the deployed path (convergeDeployedFiles
 		// reports per-path, not per-mod-file).
 		fmt.Printf("%s %s - STALE DEPLOYMENT (%s)\n", colorYellow("?"), domain.DisplayDeployPath(f.Root, f.FileID), f.Note)
+		if f.FixableReason != "" {
+			fmt.Printf("  %s\n", f.FixableReason)
+		}
 
 	case "mod_path_missing":
 		// #427: the game's mod_path is gone; the note names the repair.

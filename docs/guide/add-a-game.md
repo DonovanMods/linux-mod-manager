@@ -349,6 +349,49 @@ To lay one out again, uninstall it (from every profile that has it) and
 install it again. When the game has mods installed, Mission Control asks
 before it switches, and `lmm game edit` prints the same warning.
 
+## Unreal Engine games and UE4SS mods
+
+An Unreal game loads mods from two folders, and one download often has files
+for both:
+
+| What is in the archive | Where lmm puts it |
+| --- | --- |
+| `.pak` files, with their `.utoc` and `.ucas` | `<Project>/Content/Paks/`, in `Mods`, `~mods` or `LogicMods` |
+| A UE4SS mod: a folder with `Scripts/main.lua` or `dlls/main.dll` | `<Project>/Binaries/Win64/ue4ss/Mods/` |
+| Readmes and other loose documents | lmm's cache only; they are not deployed |
+
+`<Project>` is the game's own folder name, such as `SurrounDead`. The
+`unreal` adapter does this sorting. `lmm game detect` sets it for the Unreal
+games it knows from Steam: SurrounDead, Windrose, Subnautica 2, StarRupture,
+The Blood of Dawnwalker, Halo: Campaign Evolved and LEGO Batman: Legacy of
+the Dark Knight. For another one, add the game with its pak folder as the
+mod path, and the adapter:
+
+```bash
+lmm game edit mygame --adapter unreal
+```
+
+Both halves belong to one mod: uninstalling it, purging or switching profiles
+removes the scripts and the paks together.
+
+When an archive says which pak folder it wants, lmm uses that one. Otherwise
+paks go to the game's mod path if that is a pak folder, then to `Mods` or
+`~mods`, whichever the game already has.
+
+You install UE4SS itself, once, into the game's `Binaries/Win64` folder; lmm
+refuses it as a mod, and never lets a mod replace UE4SS's own files or
+anything in the game's `Engine` folder. `lmm game show <game>` then prints
+the Steam launch option it needs. If a script mod has no `enabled.txt`, lmm
+warns you: UE4SS loads it only when you add it to the `mods.txt` in its
+`Mods` folder.
+
+{: .warning }
+Mods you installed before switching a game to `unreal` keep the layout they
+were installed with. To sort one into the right folders, uninstall it (from
+every profile that has it) and install it again. The exception is a mod whose
+archive already spelled out the whole path from `<Project>/`: the next
+`lmm deploy` moves it, and `lmm verify` says so until then.
+
 ## The Witcher 3 and Baldur's Gate 3
 
 The Witcher 3 uses the `witcher3` adapter, and Baldur's Gate 3 the

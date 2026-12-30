@@ -1891,13 +1891,15 @@ func (i *Installer) anotherModHolds(ctx context.Context, game *domain.Game, mod 
 // deployed_files rows record for mod of a listed member under ANOTHER path
 // (#629): the file a deploy made before the game's adapter routed it
 // differently is where that deploy put it, and a removal must find it
-// there. A record of a member the listing does not name adds nothing -
-// except a prefix record (#636), which is always kept: its path is where
-// the adapter placed a member (a wrapped pak's folder dropped), so it need
-// not name one, and it is lmm's own record of a file it put in the user's
-// prefix. Dropping it would forget the file for good. It is paired with
-// the listed member of the same file name (case-insensitively), else
-// stands for itself (recordedItem).
+// there. A record of a member the listing does not name adds nothing, unless
+// the entry was laid out again and the file belongs elsewhere now (#697,
+// movedTo) - the cache alone included, for a file the adapter no longer
+// deploys - and then only when removing it loses nothing. A prefix record
+// (#636) is always kept: its path is where the adapter placed a member (a
+// wrapped pak's folder dropped), so it need not name one, and it is lmm's
+// own record of a file it put in the user's prefix. Dropping it would forget
+// the file for good. It is paired with the listed member of the same file
+// name (case-insensitively), else stands for itself (recordedItem).
 func (i *Installer) withRecordedRoots(ctx context.Context, game *domain.Game, mod *domain.Mod, profileName string, listed []deployItem) []deployItem {
 	if i.db == nil {
 		return listed
@@ -1905,6 +1907,10 @@ func (i *Installer) withRecordedRoots(ctx context.Context, game *domain.Game, mo
 	rows, err := i.db.GetDeployedFilesForMod(ctx, game.ID, profileName, mod.SourceID, mod.ID)
 	if err != nil || len(rows) == 0 {
 		return listed
+	}
+	recorded := make(map[domain.DeployPath]bool, len(rows))
+	for _, r := range rows {
+		recorded[r] = true
 	}
 	have := make(map[domain.DeployPath]bool, len(listed))
 	named := make(map[string]bool, len(listed))
@@ -1917,6 +1923,10 @@ func (i *Installer) withRecordedRoots(ctx context.Context, game *domain.Game, mo
 			byBase[base] = it.member
 		}
 	}
+	waiting := func(it deployItem) bool {
+		return !recorded[it.path] && !i.anotherModHolds(ctx, game, mod, profileName, it.path)
+	}
+	cached := func(member string) string { return i.cache.GetFilePath(modCacheKey(game.ID, *mod), member) }
 	out := listed
 	for _, r := range rows {
 		if have[r] {
@@ -1937,6 +1947,13 @@ func (i *Installer) withRecordedRoots(ctx context.Context, game *domain.Game, mo
 				have[r] = true
 				break
 			}
+		}
+		if have[r] {
+			continue
+		}
+		if _, same, _ := movedTo(r, deployTarget(game, r), listed, waiting, cached); same {
+			out = append(out, recordedItem(r))
+			have[r] = true
 		}
 	}
 	return out

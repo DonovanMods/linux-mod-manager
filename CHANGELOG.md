@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Unreal games: paks and UE4SS script mods each go to their own folder
+  (#697).** One mod often ships both, and lmm put everything in the game's
+  one mod path, where half of it never loaded. The new `unreal` adapter
+  sends `.pak`, `.utoc` and `.ucas` files to `<Project>/Content/Paks/` and
+  script mods to UE4SS's `Mods` folder, including archives that carry their
+  own `ue4ss/Mods/` or have no mod folder at all. Uninstall, purge and
+  profile switch remove both halves together. Loose readmes are not
+  deployed, a script mod UE4SS will not load by itself is pointed out, and
+  UE4SS itself is refused as a mod. `lmm game detect` sets the adapter for
+  SurrounDead (new in the catalog), Windrose, Subnautica 2, StarRupture, The
+  Blood of Dawnwalker, Halo: Campaign Evolved and LEGO Batman: Legacy of the
+  Dark Knight; for a game you already have, run
+  `lmm game edit <game> --adapter unreal`. Mods already installed keep their
+  layout until you install them again.
+
 - **Reinstall a mod, or reset its installation (#689, #694).** `lmm mod
 reinstall <mod-id>` puts the installed version's files back from the
   cache. With `--reset`, lmm resets the mod's installation - what mod
@@ -62,6 +77,13 @@ reinstall <mod-id>` puts the installed version's files back from the
   game, in every game, and a mod installed from a search result kept that
   link. Search hits now carry the game's domain, and the first command
   after upgrading repairs the links lmm stored.
+
+- **`lmm verify --fix` no longer removes a file that only has to move
+  (#697).** When a mod's file belonged in another folder than the one it was
+  deployed to, for instance after switching the game's adapter, `--fix`
+  deleted the deployed copy, put nothing in its place and then reported the
+  mod as fine. It now keeps the file, says where it belongs, and points to
+  `lmm deploy`, which moves it.
 
 - **lmm no longer tells every Windows game to use BepInEx's Steam launch
   option (#697).** `lmm game show` and the web UI's loader panel printed
