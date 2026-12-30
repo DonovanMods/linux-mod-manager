@@ -24,8 +24,8 @@ const notDeployedDir = "not-deployed/"
 var pakExts = []string{".pak", ".utoc", ".ucas", ".sig"}
 
 // docExts are the files a mod ships for its reader, left undeployed without
-// a warning.
-var docExts = []string{".txt", ".md", ".html", ".htm", ".csv", ".pdf", ".rtf", ".url", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
+// a warning (isDoc).
+var docExts = []string{".txt", ".csv", ".md", ".html", ".htm", ".pdf", ".rtf", ".url", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
 
 // ue4ssRefusal says why UE4SS itself is not installed as a mod.
 const ue4ssRefusal = "it is UE4SS itself, which is set up once per game rather than installed as a mod: as a mod, a profile switch or an uninstall would remove it from under every script mod - unpack it into the game's Binaries/Win64 folder yourself (`lmm game show <game>` then prints the launch option to paste)"
@@ -40,21 +40,32 @@ const ue4ssRefusal = "it is UE4SS itself, which is set up once per game rather t
 //     goes to UE4SS's Mods folder whole, however deep the archive has it. An
 //     archive that IS such a folder's content gets one named after the mod;
 //   - a file already under <Project>/, Content/ or Binaries/Win64/ keeps its
-//     path from there;
+//     path from there, one wrapper folder allowed;
 //   - a file beside a pak in a folder of its own goes along with it;
 //   - anything else is kept in the cache and not deployed (notDeployedDir),
 //     with a warning unless it is only documentation.
 //
 // An archive in which nothing is recognised is left as packaged, with a
-// warning, and so is one where two files would land in one place.
-func (*Adapter) NormalizeArchive(req adapter.NormalizeRequest) (adapter.Layout, error) {
+// warning, and so is one where two files would land in one place. The files
+// no mod may replace (offLimits) are never deployed either way.
+func (a *Adapter) NormalizeArchive(req adapter.NormalizeRequest) (adapter.Layout, error) {
 	for _, m := range req.Members {
 		if strings.EqualFold(path.Base(m), "UE4SS.dll") {
 			return adapter.Layout{}, fmt.Errorf("%w: %s", adapter.ErrNotAMod, ue4ssRefusal)
 		}
 	}
 	asPackaged := func(format string, args ...any) (adapter.Layout, error) {
-		return adapter.Layout{Kind: layoutKind, Warnings: []string{fmt.Sprintf(format, args...)}}, nil
+		l := adapter.Layout{Kind: layoutKind, Warnings: []string{fmt.Sprintf(format, args...)}}
+		var held []string
+		for _, m := range req.Members {
+			if !strings.HasPrefix(m, notDeployedDir) && a.RouteFile(req.Game, m) == adapter.RouteSkip {
+				held = append(held, m)
+			}
+		}
+		if len(held) > 0 {
+			l.Warnings = append(l.Warnings, "lmm never replaces the engine's own files or UE4SS's, so it does not deploy "+strings.Join(held, ", "))
+		}
+		return l, nil
 	}
 	s, ok := siteOf(req.Game)
 	if !ok {
@@ -78,7 +89,7 @@ func (*Adapter) NormalizeArchive(req adapter.NormalizeRequest) (adapter.Layout, 
 			dest = m
 		case dest == "":
 			dest = notDeployedDir + m
-			if !hasExt(m, docExts) || strings.EqualFold(path.Base(m), "mods.txt") {
+			if !isDoc(m) {
 				unplaced = append(unplaced, m)
 			}
 		default:
@@ -134,7 +145,7 @@ func (p *placer) read(members []string) {
 		kind := path.Base(dir)
 		if (strings.EqualFold(kind, "Scripts") && strings.EqualFold(file, "main.lua")) ||
 			(strings.EqualFold(kind, "dlls") && strings.EqualFold(file, "main.dll")) {
-			if root := parentDir(dir); !slices.Contains(p.scriptRoots, root) {
+			if root := parentDir(dir); !foldContains(p.scriptRoots, root) {
 				p.scriptRoots = append(p.scriptRoots, root)
 			}
 		}
@@ -150,8 +161,16 @@ func (p *placer) read(members []string) {
 }
 
 // place is where member goes, relative to the game folder; "" when nothing
-// says.
+// says, or no mod may write there.
 func (p *placer) place(member string) string {
+	if dest := p.find(member); !offLimits(member) && !offLimits(dest) {
+		return dest
+	}
+	return ""
+}
+
+// find is place before that last check.
+func (p *placer) find(member string) string {
 	if hasExt(member, pakExts) {
 		return p.placePak(member)
 	}
@@ -159,12 +178,9 @@ func (p *placer) place(member string) string {
 		return path.Join(p.site.scripts, p.scriptFolder(root), rest)
 	}
 	parts := strings.Split(member, "/")
-	if strings.EqualFold(parts[0], engineDir) {
-		return ""
-	}
 	if rest, ok := p.underScripts(parts); ok {
 		if len(rest) < 2 {
-			return "" // mods.txt and mods.json are UE4SS's own
+			return "" // UE4SS loads folders, not files
 		}
 		return path.Join(p.site.scripts, path.Join(rest...))
 	}
@@ -223,8 +239,8 @@ func (p *placer) scriptRootOf(member string) (root, rest string, ok bool) {
 		if r == "" {
 			return "", member, true
 		}
-		if rest, ok := strings.CutPrefix(member, r+"/"); ok {
-			return r, rest, true
+		if foldPrefix(member, r) {
+			return r, member[len(r)+1:], true
 		}
 	}
 	return "", "", false
@@ -259,8 +275,9 @@ func (p *placer) underScripts(parts []string) ([]string, bool) {
 
 // underProject is the path of a file the archive already places in the
 // project folder, "" for any other: <Project>/Content or
-// <Project>/Binaries anywhere in it, or an archive that starts at Content/,
-// Binaries/Win64/ or Win64/. UE4SS's own folder is never written through it.
+// <Project>/Binaries anywhere in it, or Content/, Binaries/Win64/ or Win64/
+// at the top of the archive or of its one wrapper folder. A file in a folder
+// every mod's paks go to has no place there: two mods' would be one file.
 func (p *placer) underProject(parts []string) string {
 	var in []string
 	for i := 0; i+2 < len(parts) && in == nil; i++ {
@@ -269,33 +286,32 @@ func (p *placer) underProject(parts []string) string {
 			in = parts[i+1:]
 		}
 	}
-	switch {
-	case in != nil:
-	case len(parts) > 1 && strings.EqualFold(parts[0], contentDir):
-		in = parts
-	case len(parts) > 2 && strings.EqualFold(parts[0], binariesDir) && strings.EqualFold(parts[1], win64Dir):
-		in = parts
-	case len(parts) > 1 && strings.EqualFold(parts[0], win64Dir):
-		in = append([]string{binariesDir}, parts...)
-	default:
+	for i := 0; i < 2 && i+1 < len(parts) && in == nil; i++ {
+		switch top := parts[i:]; {
+		case strings.EqualFold(top[0], contentDir),
+			len(top) > 2 && strings.EqualFold(top[0], binariesDir) && strings.EqualFold(top[1], win64Dir):
+			in = top
+		case strings.EqualFold(top[0], win64Dir):
+			in = append([]string{binariesDir}, top...)
+		}
+	}
+	if in == nil {
 		return ""
 	}
-	in = slices.Clone(in)
-	if strings.EqualFold(in[0], contentDir) {
-		in[0] = contentDir
-		if len(in) > 2 && strings.EqualFold(in[1], paksDir) {
-			return path.Join(p.site.pakFolder(in[2]), path.Join(in[3:]...))
+	if !strings.EqualFold(in[0], contentDir) {
+		if strings.EqualFold(in[1], win64Dir) {
+			return path.Join(p.site.project, binariesDir, win64Dir, path.Join(in[2:]...))
 		}
-		return path.Join(p.site.project, path.Join(in...))
+		return path.Join(p.site.project, binariesDir, path.Join(in[1:]...))
 	}
-	in[0] = binariesDir
-	if len(in) > 2 && strings.EqualFold(in[1], win64Dir) {
-		in[1] = win64Dir
-		if strings.EqualFold(in[2], ue4ssDir) {
-			return ""
-		}
+	if len(in) < 3 || !strings.EqualFold(in[1], paksDir) {
+		return path.Join(p.site.project, contentDir, path.Join(in[1:]...))
 	}
-	return path.Join(p.site.project, path.Join(in...))
+	dest := path.Join(p.site.pakFolder(in[2]), path.Join(in[3:]...))
+	if p.isSharedPakDir(parentDir(dest)) {
+		return ""
+	}
+	return dest
 }
 
 // isUE4SSParent reports whether a Mods folder inside name is UE4SS's rather
@@ -352,6 +368,16 @@ func parentDir(p string) string {
 		return d
 	}
 	return ""
+}
+
+// isDoc reports whether member is only for the mod's reader. A .txt or .csv
+// inside a folder may be configuration instead, unless it is named a readme.
+func isDoc(member string) bool {
+	base := strings.ToLower(path.Base(member))
+	if ext := path.Ext(base); (ext == ".txt" || ext == ".csv") && parentDir(member) != "" {
+		return strings.Contains(base, "readme")
+	}
+	return hasExt(member, docExts) && !foldContains(modLists, base)
 }
 
 // hasExt reports whether member's extension is one of exts, ignoring case.

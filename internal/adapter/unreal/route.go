@@ -9,14 +9,17 @@ import (
 )
 
 // RouteRoots sends every file NormalizeArchive laid out to the game folder,
-// which it is relative to. The shape says which those are: <Project>/Content
-// or <Project>/Binaries. Anything else is from an entry installed before the
-// game used this adapter, and stays relative to the mod_path.
-func (*Adapter) RouteRoots(_ *domain.Game, files []string) []adapter.DeployRoot {
+// which it is relative to: those in the game's own <Project>/Content or
+// <Project>/Binaries, spelled as it spells them. Anything else is packaged
+// some other way, and stays relative to the mod_path.
+func (*Adapter) RouteRoots(g *domain.Game, files []string) []adapter.DeployRoot {
 	out := make([]adapter.DeployRoot, len(files))
+	project := projectOf(g)
+	if project == "" {
+		return out
+	}
 	for i, f := range files {
-		if parts := strings.Split(f, "/"); len(parts) > 2 &&
-			(strings.EqualFold(parts[1], contentDir) || strings.EqualFold(parts[1], binariesDir)) {
+		if strings.HasPrefix(f, project+"/"+contentDir+"/") || strings.HasPrefix(f, project+"/"+binariesDir+"/") {
 			out[i] = adapter.RootInstallPath
 		}
 	}
@@ -29,13 +32,40 @@ func (*Adapter) RootForModType(*domain.Game, string) (adapter.DeployRoot, bool) 
 	return adapter.RootModPath, false
 }
 
-// RouteFile keeps the files NormalizeArchive found no place for in the cache
-// and out of the game.
-func (*Adapter) RouteFile(_ *domain.Game, rel string) adapter.FileRoute {
-	if strings.HasPrefix(rel, notDeployedDir) {
+// RouteFile keeps out of the game the files NormalizeArchive found no place
+// for, and any that would land on the engine's own files or UE4SS's
+// (offLimits) - asked of rel from both folders it can be relative to, so an
+// archive left as packaged is held to it too.
+func (*Adapter) RouteFile(g *domain.Game, rel string) adapter.FileRoute {
+	if strings.HasPrefix(rel, notDeployedDir) || offLimits(rel) || offLimits(path.Join(modPathUnder(g), rel)) {
 		return adapter.RouteSkip
 	}
 	return adapter.RouteLink
+}
+
+// offLimits reports whether p, relative to the game folder, is a file no mod
+// may replace: anything of the engine's, and what the user set up with UE4SS
+// - its DLLs and settings, and the lists of which mods it loads.
+func offLimits(p string) bool {
+	parts := strings.Split(p, "/")
+	if len(parts) > 1 && strings.EqualFold(parts[0], engineDir) {
+		return true
+	}
+	for i := 0; i < 2 && i+2 < len(parts); i++ {
+		if !strings.EqualFold(parts[i], binariesDir) || !strings.EqualFold(parts[i+1], win64Dir) {
+			continue
+		}
+		rest := parts[i+2:]
+		v4 := strings.EqualFold(rest[0], ue4ssDir)
+		if v4 {
+			rest = rest[1:]
+		}
+		if len(rest) > 1 && strings.EqualFold(rest[0], modsDir) {
+			return len(rest) == 2 && foldContains(modLists, rest[1])
+		}
+		return v4 || len(rest) == 1 && foldContains(ue4ssFiles, rest[0])
+	}
+	return false
 }
 
 // structuralDirs are the folders mods install into, relative to the project

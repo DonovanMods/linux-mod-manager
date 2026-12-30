@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter"
@@ -258,6 +259,91 @@ func TestNormalizeArchive_Warnings(t *testing.T) {
 	})
 }
 
+// lmm never writes UE4SS's own files or the engine's, whichever way an
+// archive is laid out: with nothing else in it, with two files that clash,
+// or for either UE4SS layout (#697 review).
+func TestOffLimitsFilesAreNeverDeployed(t *testing.T) {
+	const win64 = "SurrounDead/Binaries/Win64/"
+	for _, file := range []string{
+		win64 + "ue4ss/Mods/mods.txt", win64 + "ue4ss/Mods/mods.json", win64 + "ue4ss/UE4SS-settings.ini",
+		win64 + "Mods/mods.txt", win64 + "UE4SS-settings.ini", win64 + "dwmapi.dll",
+		"Binaries/Win64/dwmapi.dll", "MyMod v1/Binaries/Win64/dwmapi.dll", "Engine/Binaries/Win64/stock.dll", "engine/Content/x.bin",
+	} {
+		for name, others := range map[string][]string{
+			"alone": nil, "with a pak": {"a_P.pak"}, "with two that clash": {"a_P.pak", "Mods/A_P.pak"},
+		} {
+			for _, g := range []*domain.Game{surroundead(t), gameAt(t, "SurrounDead", "")} {
+				t.Run(file+" "+name, func(t *testing.T) {
+					got, warnings := layOut(t, g, "Named", append([]string{file}, others...)...)
+					dest := got[file]
+					if root := New().RouteRoots(g, []string{dest})[0]; root == adapter.RootInstallPath || g.ModPath == g.InstallPath {
+						assert.Equal(t, adapter.RouteSkip, New().RouteFile(g, dest), "%s would be written", dest)
+					}
+					assert.Contains(t, strings.Join(warnings, "\n"), file, "and the user is told")
+				})
+			}
+		}
+	}
+}
+
+// An archive of nothing but a mods.txt deploys as packaged, which for a
+// mod_path at UE4SS's Mods folder would be over UE4SS's own.
+func TestOffLimits_AModsTxtAlone(t *testing.T) {
+	g := surroundead(t)
+	got, warnings := layOut(t, g, "Named", "mods.txt")
+	assert.Equal(t, adapter.RouteSkip, New().RouteFile(g, got["mods.txt"]))
+	assert.Contains(t, strings.Join(warnings, "\n"), "never replaces")
+}
+
+// Only the game's own project folder is routed to the game folder: a path
+// that merely looks like one stays under the mod_path.
+func TestRouteRoots_OnlyTheProjectFolder(t *testing.T) {
+	g := surroundead(t)
+	for _, f := range []string{"Engine/Binaries/Win64/x.dll", "MyMod v1/Content/Movies/i.mp4", "Other/Binaries/Win64/x.dll"} {
+		assert.Equal(t, []adapter.DeployRoot{adapter.RootModPath}, New().RouteRoots(g, []string{f}), f)
+	}
+}
+
+// #697 review: odd but real shapes.
+func TestNormalizeArchive_OddShapes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		want map[string]string
+		warn string // in the warnings; "" for none
+	}{
+		"a wrapper folder over project content": {map[string]string{
+			"MyMod v1/a.pak":                      sdPaks + "MyMod v1/a.pak",
+			"MyMod v1/Content/Movies/i.mp4":       "SurrounDead/Content/Movies/i.mp4",
+			"MyMod v1/Binaries/Win64/version.dll": "SurrounDead/Binaries/Win64/version.dll",
+		}, ""},
+		"a readme in a shared pak folder": {map[string]string{
+			"SurrounDead/Content/Paks/~mods/a_P.pak":    "SurrounDead/Content/Paks/~mods/a_P.pak",
+			"SurrounDead/Content/Paks/~mods/README.txt": "not-deployed/SurrounDead/Content/Paks/~mods/README.txt",
+		}, ""},
+		"a text file that may be configuration": {map[string]string{
+			"LogicMods/M.pak":        "SurrounDead/Content/Paks/LogicMods/M.pak",
+			"LogicMods/M/config.txt": "not-deployed/LogicMods/M/config.txt",
+		}, "LogicMods/M/config.txt"},
+		"a script mod's folder spelled two ways": {map[string]string{
+			"M/scripts/main.lua": sdScripts + "M/scripts/main.lua",
+			"m/enabled.txt":      sdScripts + "M/enabled.txt",
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			members := make([]string, 0, len(tc.want))
+			for m := range tc.want {
+				members = append(members, m)
+			}
+			got, warnings := layOut(t, surroundead(t), "Named", members...)
+			assert.Equal(t, tc.want, got)
+			if tc.warn == "" {
+				assert.Empty(t, warnings)
+			} else {
+				assert.Contains(t, strings.Join(warnings, "\n"), tc.warn)
+			}
+		})
+	}
+}
+
 // UE4SS itself is installed once per game by the user, like BepInEx: as a
 // mod, a profile switch would remove the loader from under every script mod.
 func TestNormalizeArchive_RefusesUE4SSItself(t *testing.T) {
@@ -284,7 +370,9 @@ func TestRouting(t *testing.T) {
 
 	assert.Equal(t, adapter.RouteSkip, a.RouteFile(g, "not-deployed/README.txt"))
 	assert.Equal(t, adapter.RouteLink, a.RouteFile(g, sdPaks+"a_P.pak"))
-	assert.Equal(t, adapter.RouteLink, a.RouteFile(g, "README.txt"))
+	for _, installed := range []string{"README.txt", "SD_Crafting_P.pak", "ue4ss/Mods/BetterUI/Scripts/main.lua"} {
+		assert.Equal(t, adapter.RouteLink, a.RouteFile(g, installed), "%s: installed before the switch, it stays", installed)
+	}
 
 	_, known := a.RootForModType(g, "ue4ss")
 	assert.False(t, known, "no Vortex type is known to mean one of these folders")

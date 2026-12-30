@@ -1891,8 +1891,10 @@ func (i *Installer) anotherModHolds(ctx context.Context, game *domain.Game, mod 
 // deployed_files rows record for mod of a listed member under ANOTHER path
 // (#629): the file a deploy made before the game's adapter routed it
 // differently is where that deploy put it, and a removal must find it
-// there. A record of a member the listing does not name adds nothing -
-// except a prefix record (#636), which is always kept: its path is where
+// there. A record of a member the listing does not name adds nothing, unless
+// the listing has the same file name at a path the profile has not deployed
+// (#697): the entry was laid out again, and that is where the file belongs
+// now. A prefix record (#636) is always kept: its path is where
 // the adapter placed a member (a wrapped pak's folder dropped), so it need
 // not name one, and it is lmm's own record of a file it put in the user's
 // prefix. Dropping it would forget the file for good. It is paired with
@@ -1906,15 +1908,23 @@ func (i *Installer) withRecordedRoots(ctx context.Context, game *domain.Game, mo
 	if err != nil || len(rows) == 0 {
 		return listed
 	}
+	recorded := make(map[domain.DeployPath]bool, len(rows))
+	for _, r := range rows {
+		recorded[r] = true
+	}
 	have := make(map[domain.DeployPath]bool, len(listed))
 	named := make(map[string]bool, len(listed))
 	byBase := make(map[string]string, len(listed))
+	moved := make(map[string]string)
 	for _, it := range listed {
 		have[it.path] = true
 		named[filepath.ToSlash(it.member)] = true
 		base := strings.ToLower(filepath.Base(it.member))
 		if _, dup := byBase[base]; !dup {
 			byBase[base] = it.member
+		}
+		if _, dup := moved[base]; !dup && !recorded[it.path] {
+			moved[base] = it.member
 		}
 	}
 	out := listed
@@ -1937,6 +1947,10 @@ func (i *Installer) withRecordedRoots(ctx context.Context, game *domain.Game, mo
 				have[r] = true
 				break
 			}
+		}
+		if member, ok := moved[strings.ToLower(filepath.Base(r.Rel))]; ok && !have[r] {
+			out = append(out, deployItem{path: r, member: member})
+			have[r] = true
 		}
 	}
 	return out

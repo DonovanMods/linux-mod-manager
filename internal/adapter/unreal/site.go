@@ -24,6 +24,13 @@ const (
 // itself.
 var pakFolders = []string{"LogicMods", "~mods", modsDir}
 
+// ue4ssFiles are the files UE4SS v3 keeps beside the game's executable, and
+// the proxy DLL that loads either version.
+var ue4ssFiles = []string{"dwmapi.dll", "UE4SS.dll", "UE4SS-settings.ini"}
+
+// modLists are the files in UE4SS's Mods folder that say which mods it loads.
+var modLists = []string{"mods.txt", "mods.json"}
+
 // site is where a game loads each kind of mod from, relative to its install
 // directory and slash-separated.
 type site struct {
@@ -36,22 +43,13 @@ type site struct {
 // siteOf reads g's folders off its mod_path and install directory. It
 // reports false when neither shows a project folder.
 func siteOf(g *domain.Game) (site, bool) {
-	if g == nil || g.InstallPath == "" {
+	project := projectOf(g)
+	if project == "" {
 		return site{}, false
 	}
-	s := site{root: g.InstallPath}
+	s := site{root: g.InstallPath, project: project}
 	modRel := modPathUnder(g)
 	mod := strings.Split(modRel, "/")
-
-	switch {
-	case len(mod) > 1 && !strings.EqualFold(mod[0], engineDir) &&
-		(strings.EqualFold(mod[1], contentDir) || strings.EqualFold(mod[1], binariesDir)):
-		s.project = mod[0]
-	default:
-		if s.project = projectOnDisk(g.InstallPath); s.project == "" {
-			return site{}, false
-		}
-	}
 
 	win64 := path.Join(s.project, binariesDir, win64Dir)
 	switch {
@@ -63,9 +61,9 @@ func siteOf(g *domain.Game) (site, bool) {
 		s.scripts = path.Join(win64, s.spelled(win64, ue4ssDir), modsDir)
 	}
 
-	// Mods before ~mods, and Mods when there is neither: lmm removes a folder
-	// its last file leaves, so the answer after a purge has to be the answer
-	// before it.
+	// Mods before ~mods, and Mods when there is neither, so that a purge,
+	// which removes a folder it empties, does not send the next pak from Mods
+	// to ~mods.
 	paks := path.Join(s.project, contentDir, paksDir)
 	switch {
 	case strings.EqualFold(modRel, paks) || foldPrefix(modRel, paks):
@@ -80,8 +78,7 @@ func siteOf(g *domain.Game) (site, bool) {
 
 // pakFolder is the game-relative path of the folder named name under
 // Content/Paks: one of pakFolders in its own spelling, or as the folder
-// already on disk spells it - on Linux ~mods and ~Mods are two folders, and
-// the game, under Wine, would see only one of them.
+// already on disk spells it, since on Linux ~mods and ~Mods are two folders.
 func (s site) pakFolder(name string) string {
 	paks := path.Join(s.project, contentDir, paksDir)
 	for _, f := range pakFolders {
@@ -117,6 +114,20 @@ func (s site) spelled(dir, name string) string {
 		return e
 	}
 	return name
+}
+
+// projectOf is g's project folder: the one its mod_path is in, else the one
+// on disk; "" when neither says.
+func projectOf(g *domain.Game) string {
+	if g == nil || g.InstallPath == "" {
+		return ""
+	}
+	mod := strings.Split(modPathUnder(g), "/")
+	if len(mod) > 1 && !strings.EqualFold(mod[0], engineDir) &&
+		(strings.EqualFold(mod[1], contentDir) || strings.EqualFold(mod[1], binariesDir)) {
+		return mod[0]
+	}
+	return projectOnDisk(g.InstallPath)
 }
 
 // projectOnDisk is the one folder of the install directory that holds both

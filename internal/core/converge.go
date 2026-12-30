@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
@@ -51,6 +52,11 @@ type ConvergeResult struct {
 	// reports each as a cache_incomplete finding. Not part of the wire
 	// document.
 	lastCopies []lastCopy
+
+	// moved is every removal candidate the row pass kept because its mod now
+	// belongs somewhere it is not deployed yet (#697, movedTo): verify
+	// reports each, and a deploy moves it. Not part of the wire document.
+	moved []ConvergedFile
 }
 
 // lastCopy is a deployed path convergence kept because it is the last copy
@@ -109,6 +115,12 @@ type lastCopy struct {
 //     all, and returned in ConvergeResult.lastCopies for verify to report
 //     as cache_incomplete. A symlink into a lost member still goes:
 //     removing a dangling link loses nothing.
+//
+//     A file whose mod now provides it somewhere no record of the profile
+//     names (#697, movedTo) - the game's adapter changed, or the entry was
+//     filled again with another layout - is kept too, and returned in
+//     ConvergeResult.moved: this pass never deploys, so removing it would
+//     take the file out of the game.
 //
 //  2. Sweep pass: walks gameDir for symlinks with no CLAIMED DB row - "no
 //     surviving row" (a row the row pass judged and kept, or deleted) OR
@@ -206,12 +218,12 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 	if err != nil {
 		return nil, err
 	}
+	records, err := s.db.DeployedPathRecords(ctx, game.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing deployed files: %w", err)
+	}
 	var kept func(path domain.DeployPath, m domain.InstalledMod, jd deployedJudge) (PurgeKeptPath, bool)
 	if recordedOnly {
-		records, err := s.db.DeployedPathRecords(ctx, game.ID)
-		if err != nil {
-			return nil, fmt.Errorf("listing deployed files: %w", err)
-		}
 		listed, err := s.liveListedMods(game.ID, live)
 		if err != nil {
 			return nil, err
@@ -237,6 +249,11 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 	strandedPaths, err := s.strandedRowPaths(ctx, game, profileName)
 	if err != nil {
 		return nil, err
+	}
+
+	// #697: what the profile has deployed, for movedTo.
+	deployed := func(p domain.DeployPath) bool {
+		return slices.ContainsFunc(records[p], func(r db.PathRecord) bool { return r.Profile == profileName })
 	}
 
 	result := &ConvergeResult{}
@@ -306,6 +323,13 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 				Reason:   fmt.Sprintf("no longer provided by %s/%s", m.SourceID, m.ID),
 				SourceID: m.SourceID,
 				ModID:    m.ID,
+			}
+			if m.Enabled && !recordedOnly {
+				if to, ok := movedTo(path, own[domain.ModKey(m.SourceID, m.ID)], deployed); ok {
+					cf.Reason = fmt.Sprintf("%s/%s now belongs at %s", m.SourceID, m.ID, to)
+					result.moved = append(result.moved, cf)
+					continue
+				}
 			}
 			dstPath := deployTarget(game, path)
 			// #466: the user's file is kept, reported, and no longer
@@ -513,6 +537,18 @@ func (s *Service) entryLostFiles(gameCache *cache.Cache, game *domain.Game, m *d
 		return true
 	}
 	return len(lost) > 0
+}
+
+// movedTo is where a mod's stale deployed path belongs now: the path of the
+// same file name among provided, its current deployable set, that is not
+// deployed. The first by name when there are several.
+func movedTo(stale domain.DeployPath, provided map[domain.DeployPath]bool, deployed func(domain.DeployPath) bool) (to domain.DeployPath, ok bool) {
+	for p := range provided {
+		if strings.EqualFold(filepath.Base(p.Rel), filepath.Base(stale.Rel)) && !deployed(p) && (!ok || p.String() < to.String()) {
+			to, ok = p, true
+		}
+	}
+	return to, ok
 }
 
 // cannotRedownload reports whether no download can rebuild m's cache entry

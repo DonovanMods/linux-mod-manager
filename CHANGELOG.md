@@ -78,6 +78,13 @@ reinstall <mod-id>` puts the installed version's files back from the
   link. Search hits now carry the game's domain, and the first command
   after upgrading repairs the links lmm stored.
 
+- **`lmm verify --fix` no longer removes a file that only has to move
+  (#697).** When a mod's file belonged in another folder than the one it was
+  deployed to, for instance after switching the game's adapter, `--fix`
+  deleted the deployed copy, put nothing in its place and then reported the
+  mod as fine. It now keeps the file, says where it belongs, and points to
+  `lmm deploy`, which moves it.
+
 - **lmm no longer tells every Windows game to use BepInEx's Steam launch
   option (#697).** `lmm game show` and the web UI's loader panel printed
   `WINEDLLOVERRIDES="winhttp=n,b" %command%` for any game with a `.exe` in

@@ -379,14 +379,18 @@ paks go to the game's mod path if that is a pak folder, then to `Mods` or
 `~mods`, whichever the game already has.
 
 You install UE4SS itself, once, into the game's `Binaries/Win64` folder; lmm
-refuses it as a mod. `lmm game show <game>` then prints the Steam launch
-option it needs. If a script mod has no `enabled.txt`, lmm warns you: UE4SS
-loads it only when you add it to the `mods.txt` in its `Mods` folder.
+refuses it as a mod, and never lets a mod replace UE4SS's own files or
+anything in the game's `Engine` folder. `lmm game show <game>` then prints
+the Steam launch option it needs. If a script mod has no `enabled.txt`, lmm
+warns you: UE4SS loads it only when you add it to the `mods.txt` in its
+`Mods` folder.
 
 {: .warning }
 Mods you installed before switching a game to `unreal` keep the layout they
 were installed with. To sort one into the right folders, uninstall it (from
-every profile that has it) and install it again.
+every profile that has it) and install it again. The exception is a mod whose
+archive already spelled out the whole path from `<Project>/`: the next
+`lmm deploy` moves it, and `lmm verify` says so until then.
 
 ## The Witcher 3 and Baldur's Gate 3
 

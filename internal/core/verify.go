@@ -135,7 +135,9 @@ type VerifyFinding struct {
 	// The full table, derived from the engine (this file and
 	// verify_repair.go):
 	//
-	//	stale_deployment      always: convergePass removes it under --fix
+	//	stale_deployment      convergePass removes it under --fix, except one
+	//	                      whose mod now belongs somewhere it is not
+	//	                      deployed yet (#697, MovedReason)
 	//	stale_compile         always, on a plain run: --fix's merged-pak
 	//	                      resync (syncMergedPakPass) regenerates it
 	//	missing               a non-local source: redownloadModFile
@@ -1795,6 +1797,11 @@ func (r *verifyRun) convergencePass() {
 	convResult, convErr := r.svc.convergeDeployedFiles(r.ctx, r.game, r.profile, !r.opts.Fix)
 	if convResult != nil {
 		r.lastCopyFindings(convResult.lastCopies)
+		for _, cf := range convResult.moved {
+			r.result.Warnings++
+			r.finding(VerifyFinding{ModID: cf.ModID, FileID: cf.Path, Root: cf.Root, Status: "stale_deployment",
+				Note: cf.Reason, FixableReason: MovedReason}, VerifyEvent{})
+		}
 		for _, cf := range convResult.Removed {
 			if r.opts.Fix {
 				r.finding(VerifyFinding{ModID: cf.ModID, FileID: cf.Path, Root: cf.Root, Status: "fixed_stale_deployment", Note: cf.Reason}, VerifyEvent{})
@@ -1811,6 +1818,10 @@ func (r *verifyRun) convergencePass() {
 		}
 	}
 }
+
+// MovedReason is why --fix leaves a stale_deployment row whose file belongs
+// somewhere else now (#697): it only ever removes, and a deploy moves it.
+const MovedReason = "--fix only removes files, and this one has to move: run `lmm deploy`"
 
 // lastCopyFindings reports each deployed copy convergence kept because it
 // is the only one left (#645) as a cache_incomplete issue, not fixable -
