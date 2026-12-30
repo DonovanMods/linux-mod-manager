@@ -85,6 +85,18 @@ reinstall <mod-id>` puts the installed version's files back from the
   mod as fine. It now keeps the file, says where it belongs, and points to
   `lmm deploy`, which moves it.
 
+- **Installing a mod over itself no longer leaves empty folders behind
+  (#697).** When the new copy put a file somewhere else, or did not have it,
+  the folder the old one was in stayed, empty. A reinstall, an update, a
+  rollback and a profile switch now remove the folders they emptied, as an
+  uninstall does. A folder with anything left in it stays.
+
+- **"Files deployed" counts only the files that go to the game (#697).** A
+  pak with a readme was reported as 2 files after an install or an import,
+  and `lmm import --dry-run` and the web UI's plan listed both, though lmm
+  keeps the readme in its cache. The same goes for the `info.json` in a
+  Baldur's Gate 3 mod.
+
 - **lmm no longer tells every Windows game to use BepInEx's Steam launch
   option (#697).** `lmm game show` and the web UI's loader panel printed
   `WINEDLLOVERRIDES="winhttp=n,b" %command%` for any game with a `.exe` in

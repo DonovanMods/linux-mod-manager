@@ -65,8 +65,8 @@ func TestUnreal_OneArchiveDeploysToBothFoldersAndEveryRemovalClearsThem(t *testi
 			require.NoError(t, err)
 			assert.ElementsMatch(t, []string{
 				unrealScripts + "/SD_Crafting/enabled.txt", unrealScripts + "/SD_Crafting/Scripts/main.lua",
-				unrealPaks + "/SD_Crafting_P.pak", "not-deployed/README.txt",
-			}, plan.Files)
+				unrealPaks + "/SD_Crafting_P.pak",
+			}, plan.Files, "the readme stays in the cache, so it is not listed")
 
 			res, err := svc.ImportArchive(ctx, game, "default", archive, core.ImportArchiveOptions{Force: true}, nil)
 			require.NoError(t, err)

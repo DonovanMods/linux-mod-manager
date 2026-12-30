@@ -919,10 +919,10 @@ type InstallResult struct {
 	// STRICT (no-deps) path.
 	Failed []InstalledRef `json:"failed,omitempty"`
 
-	// FilesDeployed is the number of files extracted for the STRICT path's
-	// PRIMARY mod across all of plan.Files - mirrors doInstall's
-	// totalFileCount / the pre-extraction CLI's final "Files deployed: %d"
-	// line. Always 0 in the BATCH path (batchInstallMods' terminal summary
+	// FilesDeployed is the number of files the STRICT path's PRIMARY mod
+	// has for the game: its cache entry's, without the ones the game's
+	// adapter keeps in the cache (#697) - the CLI's final
+	// "Files deployed: %d" line. Always 0 in the BATCH path (batchInstallMods' terminal summary
 	// never printed a file count, only Installed/Failed - see Failed).
 	FilesDeployed int `json:"files_deployed"`
 
@@ -2266,15 +2266,18 @@ func (s *Service) commitBatchMod(ctx context.Context, game *domain.Game, plan *I
 	}
 
 	fileIDs := make([]string, 0, len(st.files))
-	filesExtracted := 0
 	for _, a := range st.files {
-		res, err := s.commitAcquired(ctx, a)
-		if err != nil {
+		if _, err := s.commitAcquired(ctx, a); err != nil {
 			skip("Error", fmt.Sprintf("download failed: %v", err))
 			return nil
 		}
-		filesExtracted += res.FilesExtracted
 		fileIDs = append(fileIDs, a.file.ID)
+	}
+	// Counted as fillPrimaryCache counts it: the whole entry, read once,
+	// without what the adapter keeps in the cache (#697).
+	filesExtracted := 0
+	if files, err := s.GetGameCache(game).ListFiles(modCacheKey(game.ID, *mod)); err == nil {
+		filesExtracted = len(withoutCacheOnly(installer.adapter, game, files))
 	}
 	checksums := st.checksums
 
@@ -2821,7 +2824,7 @@ func (s *Service) fillPrimaryCache(ctx context.Context, game *domain.Game, plan 
 	}
 
 	if files, lerr := downloadCache.ListFiles(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}); lerr == nil {
-		result.FilesDeployed += len(files)
+		result.FilesDeployed += len(withoutCacheOnly(st.installer.adapter, game, files))
 	}
 
 	// A retained-for-merge file was never "extracted" - announce the step
