@@ -155,6 +155,37 @@ func TestUnreal_RemovingAModInstalledBeforeTheSwitchRestoresModsTxt(t *testing.T
 	}
 }
 
+// The same mod downloaded again after the switch: its mods.txt is now a file
+// lmm keeps in the cache, and the deploy takes the old one away and gives
+// UE4SS's back.
+func TestUnreal_ADeployAfterARedownloadRestoresModsTxt(t *testing.T) {
+	ctx := context.Background()
+	for _, method := range rootMethods {
+		t.Run(method.String(), func(t *testing.T) {
+			svc, _ := newOriginalsService(t)
+			game := newUnrealGame(t, svc, method)
+			game.Adapter = adapter.GenericID
+			require.NoError(t, svc.SaveGame(ctx, game))
+			files := map[string][]byte{"mods.txt": []byte("the mod's"), "M/enabled.txt": nil, "M/Scripts/main.lua": []byte("lua")}
+			seedNamedInstalledMod(t, svc, game, "src", "x", "X", "1.0", true, files)
+			seedProfileWithMod(t, svc, game.ID, "default", "src", "x", "1.0")
+			_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+			require.NoError(t, err)
+
+			game.Adapter = unreal.ID
+			require.NoError(t, svc.SaveGame(ctx, game))
+			entry, key := svc.GetGameCache(game), cache.Key{GameID: game.ID, SourceID: "src", ModID: "x", Version: "1.0"}
+			require.NoError(t, os.Remove(entry.GetFilePath(key, "mods.txt")))
+			require.NoError(t, entry.Store(key, "not-deployed/mods.txt", files["mods.txt"]))
+
+			_, err = svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+			require.NoError(t, err)
+			assert.Equal(t, "Keybinds : 1", readFileString(t, filepath.Join(game.ModPath, "mods.txt")))
+			assert.Equal(t, "lua", readFileString(t, filepath.Join(game.ModPath, "M", "Scripts", "main.lua")))
+		})
+	}
+}
+
 // For any adapter: a deployed file whose cache member is gone is not taken
 // for a moved one because another member has its name. It may be the last
 // copy, and a deploy leaves it.

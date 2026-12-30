@@ -1893,12 +1893,13 @@ func (i *Installer) anotherModHolds(ctx context.Context, game *domain.Game, mod 
 // differently is where that deploy put it, and a removal must find it
 // there. A record of a member the listing does not name adds nothing, unless
 // the entry was laid out again and the file belongs elsewhere now (#697,
-// movedTo) - and then only when removing it loses nothing. A prefix record (#636) is always kept: its path is where
-// the adapter placed a member (a wrapped pak's folder dropped), so it need
-// not name one, and it is lmm's own record of a file it put in the user's
-// prefix. Dropping it would forget the file for good. It is paired with
-// the listed member of the same file name (case-insensitively), else
-// stands for itself (recordedItem).
+// movedTo) - the cache alone included, for a file the adapter no longer
+// deploys - and then only when removing it loses nothing. A prefix record
+// (#636) is always kept: its path is where the adapter placed a member (a
+// wrapped pak's folder dropped), so it need not name one, and it is lmm's
+// own record of a file it put in the user's prefix. Dropping it would forget
+// the file for good. It is paired with the listed member of the same file
+// name (case-insensitively), else stands for itself (recordedItem).
 func (i *Installer) withRecordedRoots(ctx context.Context, game *domain.Game, mod *domain.Mod, profileName string, listed []deployItem) []deployItem {
 	if i.db == nil {
 		return listed
@@ -1923,7 +1924,7 @@ func (i *Installer) withRecordedRoots(ctx context.Context, game *domain.Game, mo
 		}
 	}
 	waiting := func(it deployItem) bool {
-		return !recorded[it.path] && !i.notLinkerOwned(game, it.member) && !i.anotherModHolds(ctx, game, mod, profileName, it.path)
+		return !recorded[it.path] && !i.anotherModHolds(ctx, game, mod, profileName, it.path)
 	}
 	cached := func(member string) string { return i.cache.GetFilePath(modCacheKey(game.ID, *mod), member) }
 	out := listed
