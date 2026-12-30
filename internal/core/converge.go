@@ -179,6 +179,7 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 	// provides, for lostCacheFiles' judgement of an entry that cannot vouch
 	// for its files by their markers.
 	own := make(map[string]map[domain.DeployPath]bool, len(mods))
+	items := make(map[string][]deployItem, len(mods)) // the same, for movedTo
 	for _, m := range mods {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -197,6 +198,7 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 			mine[f.path] = true
 		}
 		own[domain.ModKey(m.SourceID, m.ID)] = mine
+		items[domain.ModKey(m.SourceID, m.ID)] = files
 	}
 
 	method, err := s.GetEffectiveLinkMethod(ctx, game, profileName)
@@ -252,8 +254,8 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 	}
 
 	// #697: what the profile has deployed, for movedTo.
-	deployed := func(p domain.DeployPath) bool {
-		return slices.ContainsFunc(records[p], func(r db.PathRecord) bool { return r.Profile == profileName })
+	waiting := func(it deployItem) bool {
+		return !slices.ContainsFunc(records[it.path], func(r db.PathRecord) bool { return r.Profile == profileName })
 	}
 
 	result := &ConvergeResult{}
@@ -324,14 +326,18 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 				SourceID: m.SourceID,
 				ModID:    m.ID,
 			}
+			dstPath := deployTarget(game, path)
 			if m.Enabled && !recordedOnly {
-				if to, ok := movedTo(path, own[domain.ModKey(m.SourceID, m.ID)], deployed); ok {
+				to, same, ok := movedTo(path, dstPath, items[domain.ModKey(m.SourceID, m.ID)], waiting, func(member string) string {
+					return gameCache.GetFilePath(modCacheKey(game.ID, m.Mod), member)
+				})
+				// #645: a last copy is that before it is a moved file.
+				if ok && (same || !irreplaceable() || !lastCopyKept(m.LinkMethod, method, dstPath)) {
 					cf.Reason = fmt.Sprintf("%s/%s now belongs at %s", m.SourceID, m.ID, to)
 					result.moved = append(result.moved, cf)
 					continue
 				}
 			}
-			dstPath := deployTarget(game, path)
 			// #466: the user's file is kept, reported, and no longer
 			// tracked, as a purge does it - asked first, so a changed file
 			// another game also records is reported as the user's (review
@@ -539,16 +545,39 @@ func (s *Service) entryLostFiles(gameCache *cache.Cache, game *domain.Game, m *d
 	return len(lost) > 0
 }
 
-// movedTo is where a mod's stale deployed path belongs now: the path of the
-// same file name among provided, its current deployable set, that is not
-// deployed. The first by name when there are several.
-func movedTo(stale domain.DeployPath, provided map[domain.DeployPath]bool, deployed func(domain.DeployPath) bool) (to domain.DeployPath, ok bool) {
-	for p := range provided {
-		if strings.EqualFold(filepath.Base(p.Rel), filepath.Base(stale.Rel)) && !deployed(p) && (!ok || p.String() < to.String()) {
-			to, ok = p, true
+// movedTo is where the file recorded at stale, standing at dst, belongs now
+// (#697): the item of its mod's current files with the same file name that is
+// waiting to be deployed. same reports that removing dst loses nothing - it
+// is a link, or has the content of the item's cached copy - and such an item
+// is preferred: a name alone proves little.
+func movedTo(stale domain.DeployPath, dst string, items []deployItem, waiting func(deployItem) bool, cached func(member string) string) (to domain.DeployPath, same, ok bool) {
+	for _, it := range items {
+		if !strings.EqualFold(filepath.Base(it.member), filepath.Base(stale.Rel)) || !waiting(it) {
+			continue
+		}
+		if losesNothing(dst, cached(it.member)) {
+			return it.path, true, true
+		}
+		if !ok {
+			to, ok = it.path, true
 		}
 	}
-	return to, ok
+	return to, false, ok
+}
+
+// losesNothing reports whether dst can go without losing content: it is a
+// link, or a regular file with the content of cached.
+func losesNothing(dst, cached string) bool {
+	info, err := os.Lstat(dst)
+	if err != nil || !info.Mode().IsRegular() {
+		return err == nil && info.Mode()&fs.ModeSymlink != 0
+	}
+	sum, size, err := hashFile(dst)
+	if err != nil {
+		return false
+	}
+	cachedSum, cachedSize, err := hashFile(cached)
+	return err == nil && size == cachedSize && sum == cachedSum
 }
 
 // cannotRedownload reports whether no download can rebuild m's cache entry

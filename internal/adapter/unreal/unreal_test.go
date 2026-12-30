@@ -275,10 +275,7 @@ func TestOffLimitsFilesAreNeverDeployed(t *testing.T) {
 			for _, g := range []*domain.Game{surroundead(t), gameAt(t, "SurrounDead", "")} {
 				t.Run(file+" "+name, func(t *testing.T) {
 					got, warnings := layOut(t, g, "Named", append([]string{file}, others...)...)
-					dest := got[file]
-					if root := New().RouteRoots(g, []string{dest})[0]; root == adapter.RootInstallPath || g.ModPath == g.InstallPath {
-						assert.Equal(t, adapter.RouteSkip, New().RouteFile(g, dest), "%s would be written", dest)
-					}
+					assert.Equal(t, "not-deployed/"+file, got[file])
 					assert.Contains(t, strings.Join(warnings, "\n"), file, "and the user is told")
 				})
 			}
@@ -291,7 +288,7 @@ func TestOffLimitsFilesAreNeverDeployed(t *testing.T) {
 func TestOffLimits_AModsTxtAlone(t *testing.T) {
 	g := surroundead(t)
 	got, warnings := layOut(t, g, "Named", "mods.txt")
-	assert.Equal(t, adapter.RouteSkip, New().RouteFile(g, got["mods.txt"]))
+	assert.Equal(t, "not-deployed/mods.txt", got["mods.txt"])
 	assert.Contains(t, strings.Join(warnings, "\n"), "never replaces")
 }
 
@@ -370,8 +367,12 @@ func TestRouting(t *testing.T) {
 
 	assert.Equal(t, adapter.RouteSkip, a.RouteFile(g, "not-deployed/README.txt"))
 	assert.Equal(t, adapter.RouteLink, a.RouteFile(g, sdPaks+"a_P.pak"))
-	for _, installed := range []string{"README.txt", "SD_Crafting_P.pak", "ue4ss/Mods/BetterUI/Scripts/main.lua"} {
-		assert.Equal(t, adapter.RouteLink, a.RouteFile(g, installed), "%s: installed before the switch, it stays", installed)
+	// An entry installed before the switch stays lmm's to remove, off-limits
+	// files included, and none of those is moved over the real one.
+	for _, installed := range []string{"README.txt", "SD_Crafting_P.pak", "ue4ss/Mods/BetterUI/Scripts/main.lua",
+		"mods.txt", "SurrounDead/Binaries/Win64/ue4ss/Mods/mods.txt", "SurrounDead/Binaries/Win64/dwmapi.dll"} {
+		assert.Equal(t, adapter.RouteLink, a.RouteFile(g, installed), installed)
+		assert.Equal(t, []adapter.DeployRoot{mod}, a.RouteRoots(g, []string{installed}), installed)
 	}
 
 	_, known := a.RootForModType(g, "ue4ss")

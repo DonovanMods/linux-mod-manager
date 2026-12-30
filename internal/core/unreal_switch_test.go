@@ -6,6 +6,7 @@ package core_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -110,6 +111,80 @@ func TestUnreal_VerifyFixKeepsAFileItsRedownloadLaysOutElsewhere(t *testing.T) {
 			result = verifyFix()
 			assert.Equal(t, "pak", readFileString(t, after))
 			assert.Zero(t, result.Warnings+result.Issues, "%+v", result.Findings)
+		})
+	}
+}
+
+// A mod installed before the switch that had replaced UE4SS's own mods.txt
+// still gives it back: what lmm would not deploy today is still lmm's to
+// remove.
+func TestUnreal_RemovingAModInstalledBeforeTheSwitchRestoresModsTxt(t *testing.T) {
+	ctx := context.Background()
+	for _, method := range rootMethods {
+		for _, removal := range []string{"uninstall", "purge"} {
+			t.Run(method.String()+" "+removal, func(t *testing.T) {
+				svc, _ := newOriginalsService(t)
+				game := newUnrealGame(t, svc, method)
+				game.Adapter = adapter.GenericID
+				require.NoError(t, svc.SaveGame(ctx, game))
+				seedNamedInstalledMod(t, svc, game, "src", "x", "X", "1.0", true, map[string][]byte{"mods.txt": []byte("the mod's")})
+				seedProfileWithMod(t, svc, game.ID, "default", "src", "x", "1.0")
+				_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+				require.NoError(t, err)
+				list := filepath.Join(game.ModPath, "mods.txt")
+				require.Equal(t, "the mod's", readFileString(t, list))
+
+				game.Adapter = unreal.ID
+				require.NoError(t, svc.SaveGame(ctx, game))
+				_, err = svc.VerifyReport(ctx, game, "default", core.VerifyOptions{Fix: true, Force: true}, nil)
+				require.NoError(t, err)
+				require.Equal(t, "the mod's", readFileString(t, list), "verify leaves it")
+
+				if removal == "purge" {
+					plan, err := svc.PlanPurge(ctx, game, "default", core.PurgeOptions{})
+					require.NoError(t, err)
+					_, err = svc.ApplyPurge(ctx, game, plan, core.PurgeOptions{}, nil)
+					require.NoError(t, err)
+				} else {
+					_, err = svc.UninstallMod(ctx, game, "default", "src", "x", core.UninstallOptions{})
+					require.NoError(t, err)
+				}
+				assert.Equal(t, "Keybinds : 1", readFileString(t, list))
+			})
+		}
+	}
+}
+
+// For any adapter: a deployed file whose cache member is gone is not taken
+// for a moved one because another member has its name. It may be the last
+// copy, and a deploy leaves it.
+func TestDeploy_KeepsALastCopyThatSharesAnotherMembersName(t *testing.T) {
+	ctx := context.Background()
+	for _, overridden := range []bool{false, true} {
+		t.Run(fmt.Sprintf("overridden=%v", overridden), func(t *testing.T) {
+			svc, _ := newOriginalsService(t)
+			game := newUnrealGame(t, svc, domain.LinkCopy)
+			game.Adapter = adapter.GenericID
+			require.NoError(t, svc.SaveGame(ctx, game))
+			seedNamedInstalledMod(t, svc, game, "local", "p", "P", "1.0", true, map[string][]byte{"a/config.ini": []byte("only copy")})
+			seedProfileWithMod(t, svc, game.ID, "default", "local", "p", "1.0")
+			if overridden {
+				seedNamedInstalledMod(t, svc, game, "src", "q", "Q", "1.0", true, map[string][]byte{"b/config.ini": []byte("Q's")})
+				seedProfileWithMod(t, svc, game.ID, "default", "src", "q", "1.0")
+			}
+			_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+			require.NoError(t, err)
+
+			entry, key := svc.GetGameCache(game), cache.Key{GameID: game.ID, SourceID: "local", ModID: "p", Version: "1.0"}
+			require.NoError(t, os.Remove(entry.GetFilePath(key, "a/config.ini")))
+			require.NoError(t, entry.Store(key, "b/config.ini", []byte("another file")))
+			require.NoError(t, cache.StampKey(entry.ModPath(key), key)) // as an import does
+
+			_, err = svc.VerifyReport(ctx, game, "default", core.VerifyOptions{Fix: true, Force: true}, nil)
+			require.NoError(t, err)
+			_, err = svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+			require.NoError(t, err)
+			assert.Equal(t, "only copy", readFileString(t, filepath.Join(game.ModPath, "a", "config.ini")))
 		})
 	}
 }

@@ -11,7 +11,8 @@ import (
 // RouteRoots sends every file NormalizeArchive laid out to the game folder,
 // which it is relative to: those in the game's own <Project>/Content or
 // <Project>/Binaries, spelled as it spells them. Anything else is packaged
-// some other way, and stays relative to the mod_path.
+// some other way, and stays relative to the mod_path - as does an offLimits
+// file, which only an entry from before the game used this adapter still has.
 func (*Adapter) RouteRoots(g *domain.Game, files []string) []adapter.DeployRoot {
 	out := make([]adapter.DeployRoot, len(files))
 	project := projectOf(g)
@@ -19,7 +20,7 @@ func (*Adapter) RouteRoots(g *domain.Game, files []string) []adapter.DeployRoot 
 		return out
 	}
 	for i, f := range files {
-		if strings.HasPrefix(f, project+"/"+contentDir+"/") || strings.HasPrefix(f, project+"/"+binariesDir+"/") {
+		if (strings.HasPrefix(f, project+"/"+contentDir+"/") || strings.HasPrefix(f, project+"/"+binariesDir+"/")) && !offLimits(f) {
 			out[i] = adapter.RootInstallPath
 		}
 	}
@@ -33,11 +34,11 @@ func (*Adapter) RootForModType(*domain.Game, string) (adapter.DeployRoot, bool) 
 }
 
 // RouteFile keeps out of the game the files NormalizeArchive found no place
-// for, and any that would land on the engine's own files or UE4SS's
-// (offLimits) - asked of rel from both folders it can be relative to, so an
-// archive left as packaged is held to it too.
-func (*Adapter) RouteFile(g *domain.Game, rel string) adapter.FileRoute {
-	if strings.HasPrefix(rel, notDeployedDir) || offLimits(rel) || offLimits(path.Join(modPathUnder(g), rel)) {
+// for. It never asks offLimits: a skipped file is one lmm never deployed,
+// and a mod installed before the game used this adapter may have deployed
+// one that lmm still has to take away.
+func (*Adapter) RouteFile(_ *domain.Game, rel string) adapter.FileRoute {
+	if strings.HasPrefix(rel, notDeployedDir) {
 		return adapter.RouteSkip
 	}
 	return adapter.RouteLink

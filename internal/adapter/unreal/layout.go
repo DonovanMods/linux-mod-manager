@@ -48,20 +48,25 @@ const ue4ssRefusal = "it is UE4SS itself, which is set up once per game rather t
 // An archive in which nothing is recognised is left as packaged, with a
 // warning, and so is one where two files would land in one place. The files
 // no mod may replace (offLimits) are never deployed either way.
-func (a *Adapter) NormalizeArchive(req adapter.NormalizeRequest) (adapter.Layout, error) {
+func (*Adapter) NormalizeArchive(req adapter.NormalizeRequest) (adapter.Layout, error) {
 	for _, m := range req.Members {
 		if strings.EqualFold(path.Base(m), "UE4SS.dll") {
 			return adapter.Layout{}, fmt.Errorf("%w: %s", adapter.ErrNotAMod, ue4ssRefusal)
 		}
 	}
 	asPackaged := func(format string, args ...any) (adapter.Layout, error) {
-		l := adapter.Layout{Kind: layoutKind, Warnings: []string{fmt.Sprintf(format, args...)}}
 		var held []string
+		var rewrites map[string]string
 		for _, m := range req.Members {
-			if !strings.HasPrefix(m, notDeployedDir) && a.RouteFile(req.Game, m) == adapter.RouteSkip {
-				held = append(held, m)
+			if offLimits(m) || offLimits(path.Join(modPathUnder(req.Game), m)) {
+				if rewrites == nil {
+					rewrites = make(map[string]string)
+				}
+				held, rewrites[m] = append(held, m), notDeployedDir+m
 			}
 		}
+		l := adapter.NewLayout(layoutKind, rewrites)
+		l.Warnings = []string{fmt.Sprintf(format, args...)}
 		if len(held) > 0 {
 			l.Warnings = append(l.Warnings, "lmm never replaces the engine's own files or UE4SS's, so it does not deploy "+strings.Join(held, ", "))
 		}

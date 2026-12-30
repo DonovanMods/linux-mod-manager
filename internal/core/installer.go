@@ -1892,9 +1892,8 @@ func (i *Installer) anotherModHolds(ctx context.Context, game *domain.Game, mod 
 // (#629): the file a deploy made before the game's adapter routed it
 // differently is where that deploy put it, and a removal must find it
 // there. A record of a member the listing does not name adds nothing, unless
-// the listing has the same file name at a path the profile has not deployed
-// (#697): the entry was laid out again, and that is where the file belongs
-// now. A prefix record (#636) is always kept: its path is where
+// the entry was laid out again and the file belongs elsewhere now (#697,
+// movedTo) - and then only when removing it loses nothing. A prefix record (#636) is always kept: its path is where
 // the adapter placed a member (a wrapped pak's folder dropped), so it need
 // not name one, and it is lmm's own record of a file it put in the user's
 // prefix. Dropping it would forget the file for good. It is paired with
@@ -1915,7 +1914,6 @@ func (i *Installer) withRecordedRoots(ctx context.Context, game *domain.Game, mo
 	have := make(map[domain.DeployPath]bool, len(listed))
 	named := make(map[string]bool, len(listed))
 	byBase := make(map[string]string, len(listed))
-	moved := make(map[string]string)
 	for _, it := range listed {
 		have[it.path] = true
 		named[filepath.ToSlash(it.member)] = true
@@ -1923,10 +1921,11 @@ func (i *Installer) withRecordedRoots(ctx context.Context, game *domain.Game, mo
 		if _, dup := byBase[base]; !dup {
 			byBase[base] = it.member
 		}
-		if _, dup := moved[base]; !dup && !recorded[it.path] {
-			moved[base] = it.member
-		}
 	}
+	waiting := func(it deployItem) bool {
+		return !recorded[it.path] && !i.notLinkerOwned(game, it.member) && !i.anotherModHolds(ctx, game, mod, profileName, it.path)
+	}
+	cached := func(member string) string { return i.cache.GetFilePath(modCacheKey(game.ID, *mod), member) }
 	out := listed
 	for _, r := range rows {
 		if have[r] {
@@ -1948,8 +1947,11 @@ func (i *Installer) withRecordedRoots(ctx context.Context, game *domain.Game, mo
 				break
 			}
 		}
-		if member, ok := moved[strings.ToLower(filepath.Base(r.Rel))]; ok && !have[r] {
-			out = append(out, deployItem{path: r, member: member})
+		if have[r] {
+			continue
+		}
+		if _, same, _ := movedTo(r, deployTarget(game, r), listed, waiting, cached); same {
+			out = append(out, recordedItem(r))
 			have[r] = true
 		}
 	}

@@ -160,7 +160,7 @@ func projectOnDisk(root string) string {
 // slash-separated: "" when they are the same folder, or when the mod_path is
 // not inside it.
 func modPathUnder(g *domain.Game) string {
-	if g.ModPath == "" || g.InstallPath == "" {
+	if g == nil || g.ModPath == "" || g.InstallPath == "" {
 		return ""
 	}
 	rel, err := filepath.Rel(g.InstallPath, g.ModPath)
