@@ -272,3 +272,75 @@ func TestUnreal_AFailedUpdateAfterTheSwitchPutsTheOldFilesBack(t *testing.T) {
 		})
 	}
 }
+
+// Wherever the update fails and whatever 2.0 ships, the old files end up
+// where they were, by their records, and nowhere else (#700 review).
+func TestUnreal_AFailedUpdateAfterTheSwitchLeavesOneCopy(t *testing.T) {
+	ctx := context.Background()
+	const pak = "SurrounDead/Content/Paks/Mods/A_P.pak"
+	for name, tc := range map[string]struct {
+		files map[string]string // 2.0's, beside the one that cannot be placed
+		mine  bool              // the user has a file at the pak's new place
+		anew  bool              // the cached copy was laid out again since
+	}{
+		"2.0 drops the pak":                                   {files: map[string]string{"B_P.pak": "b"}},
+		"2.0 placed its pak":                                  {files: map[string]string{"A_P.pak": "pak 2"}},
+		"2.0 placed its pak over the users":                   {files: map[string]string{"A_P.pak": "pak 2"}, mine: true},
+		"2.0 ships a file at an old place":                    {files: map[string]string{"Foo/enabled.txt": "", "Foo/Scripts/main.lua": "lua", "Foo/notes.txt": "notes 2"}},
+		"the cached copy was laid out anew":                   {files: map[string]string{"A_P.pak": "pak 2"}, anew: true},
+		"laid out anew, and 2.0 ships a file at an old place": {anew: true, files: map[string]string{"Foo/enabled.txt": "", "Foo/Scripts/main.lua": "lua", "Foo/notes.txt": "notes 2"}},
+	} {
+		for _, method := range rootMethods {
+			t.Run(name+"/"+method.String(), func(t *testing.T) {
+				svc, _ := newOriginalsService(t)
+				game := newUnrealGame(t, svc, method)
+				game.Adapter = adapter.GenericID
+				require.NoError(t, svc.SaveGame(ctx, game))
+				seedNamedInstalledMod(t, svc, game, domain.SourceLocal, "a", "A", "1.0", true, map[string][]byte{
+					pak: []byte("pak 1"), "Foo/notes.txt": []byte("notes 1"),
+				})
+				seedProfileWithMod(t, svc, game.ID, "default", domain.SourceLocal, "a", "1.0")
+				_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+				require.NoError(t, err)
+				before := filepath.Join(game.ModPath, filepath.FromSlash(pak))
+				notes := filepath.Join(game.ModPath, "Foo", "notes.txt")
+				now := filepath.Join(game.InstallPath, filepath.FromSlash(pak))
+
+				game.Adapter = unreal.ID
+				require.NoError(t, svc.SaveGame(ctx, game))
+				if tc.mine {
+					require.NoError(t, os.WriteFile(now, []byte("mine"), 0o644))
+				}
+				if tc.anew {
+					entry, key := svc.GetGameCache(game), cache.Key{GameID: game.ID, SourceID: domain.SourceLocal, ModID: "a", Version: "1.0"}
+					require.NoError(t, os.Remove(entry.GetFilePath(key, pak)))
+					require.NoError(t, entry.Store(key, "A_P.pak", []byte("pak 1")))
+					require.NoError(t, os.Remove(entry.GetFilePath(key, "Foo/notes.txt")))
+					require.NoError(t, entry.Store(key, "not-deployed/notes.txt", []byte("notes 1")))
+				}
+
+				// A regular file where 2.0 needs a folder, last in its order.
+				require.NoError(t, os.WriteFile(filepath.Join(game.InstallPath, "SurrounDead", "Content", "Paks", "~mods"), []byte("in the way"), 0o644))
+				files := map[string]string{"~mods/z_P.pak": "z"}
+				for n, body := range tc.files {
+					files[n] = body
+				}
+				archive := filepath.Join(t.TempDir(), "A-2.0.zip")
+				createImportTestZip(t, archive, files)
+				opts := core.UpdateFromArchiveOptions{Version: "2.0"}
+				plan, err := svc.PlanUpdateFromArchive(ctx, game, "default", domain.SourceLocal, "a", archive, opts)
+				require.NoError(t, err)
+				_, err = svc.ApplyUpdateFromArchive(ctx, game, plan, opts, nil)
+				require.Error(t, err)
+
+				assert.Equal(t, "pak 1", readFileString(t, before), "back where it was")
+				assert.Equal(t, "notes 1", readFileString(t, notes))
+				if tc.mine {
+					assert.Equal(t, "mine", readFileString(t, now), "the user's file is back")
+				} else {
+					assertAbsent(t, now, "only where it was")
+				}
+			})
+		}
+	}
+}

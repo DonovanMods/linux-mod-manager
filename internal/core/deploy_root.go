@@ -65,6 +65,18 @@ func routesToGameRoot(game *domain.Game) bool {
 type deployItem struct {
 	path   domain.DeployPath
 	member string
+	// now is the member that holds the file's content since its entry was
+	// laid out again, for a path known only from its record (#700): what a
+	// rollback puts back there. Empty when that is member.
+	now string
+}
+
+// restorable is it as a rollback deploys it.
+func (it deployItem) restorable() deployItem {
+	if it.now != "" {
+		it.member, it.now = it.now, ""
+	}
+	return it
 }
 
 // recordedItem is the item a deployed path known only from its record

@@ -333,9 +333,9 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 				})
 				// #645: a last copy is that before it is a moved file.
 				if ok && (same || !irreplaceable() || !lastCopyKept(m.LinkMethod, method, dstPath)) {
-					cf.Reason = fmt.Sprintf("%s/%s now belongs at %s", m.SourceID, m.ID, to)
+					cf.Reason = fmt.Sprintf("%s/%s now belongs at %s", m.SourceID, m.ID, to.path)
 					if _, err := os.Lstat(dstPath); errors.Is(err, fs.ErrNotExist) {
-						cf.Reason += "; no file is at its old place, so a deploy only has to put it there"
+						cf.Reason += "; no file is at its old place, so a deploy only has to put it at the new one"
 					} else if !same {
 						cf.Reason += "; its content there is different, so a deploy leaves this copy for you to delete"
 					}
@@ -555,16 +555,16 @@ func (s *Service) entryLostFiles(gameCache *cache.Cache, game *domain.Game, m *d
 // waiting to be deployed. same reports that removing dst loses nothing - it
 // is a link, or has the content of the item's cached copy - and such an item
 // is preferred: a name alone proves little.
-func movedTo(stale domain.DeployPath, dst string, items []deployItem, waiting func(deployItem) bool, cached func(member string) string) (to domain.DeployPath, same, ok bool) {
+func movedTo(stale domain.DeployPath, dst string, items []deployItem, waiting func(deployItem) bool, cached func(member string) string) (to deployItem, same, ok bool) {
 	for _, it := range items {
 		if !strings.EqualFold(filepath.Base(it.member), filepath.Base(stale.Rel)) || !waiting(it) {
 			continue
 		}
 		if losesNothing(dst, cached(it.member)) {
-			return it.path, true, true
+			return it, true, true
 		}
 		if !ok {
-			to, ok = it.path, true
+			to, ok = it, true
 		}
 	}
 	return to, false, ok
