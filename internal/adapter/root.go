@@ -119,14 +119,16 @@ func RootForModType(a GameAdapter, g *domain.Game, modType string) (DeployRoot, 
 // FolderSpeller is the optional capability of an adapter whose RootRouter
 // sends files to folders the game or the user also makes (#704). A cache
 // entry keeps the spelling such a folder had when the mod was installed, and
-// on Linux the folder spelled another way is a second one, so the adapter
-// says how each is spelled now. It may read the disk to answer, and its
-// answer must not depend on which mod asks.
+// on Linux the folder spelled another way is a second one. It reads the disk
+// to answer.
 type FolderSpeller interface {
 	// SpellFolders is files - which RouteRoots sent to RootInstallPath,
-	// relative to it and slash-separated - with the folders mods share
-	// spelled as the game has them, in the same order. Only the case of a
-	// path may change.
+	// relative to it and slash-separated - in the same order, with each
+	// folder mods share that is on disk only under another spelling spelled
+	// that way. One that is there as the file has it, or not at all, stays:
+	// a file must not move between two folders that both exist, since what
+	// deployed it to the first may be another profile's to remove. Only the
+	// case of a path may change.
 	SpellFolders(g *domain.Game, files []string) []string
 }
 

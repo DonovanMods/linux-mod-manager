@@ -212,7 +212,7 @@ func deployItemsForType(a adapter.GameAdapter, game *domain.Game, modType string
 		}
 	}
 	toRoot := routesToGameRoot(game)
-	inRoot := spelledInRoot(a, game, toRoot, files, roots)
+	inRoot := spelledInRoot(a, game, files, roots)
 	out := make([]deployItem, len(files))
 	for i, f := range files {
 		out[i] = deployItem{path: domain.ModPathFile(f), member: f}
@@ -220,6 +220,8 @@ func deployItemsForType(a adapter.GameAdapter, game *domain.Game, modType string
 		case adapter.RootInstallPath:
 			if toRoot {
 				out[i].path = gameRootPath(game, inRoot[f])
+			} else {
+				out[i].path = domain.ModPathFile(inRoot[f])
 			}
 		case adapter.RootPrefix:
 			// #636: where the adapter places it under the prefix's user
@@ -241,10 +243,7 @@ func deployItemsForType(a adapter.GameAdapter, game *domain.Game, modType string
 
 // spelledInRoot is each of files routed to the game root as it is spelled
 // there now (adapter.FolderSpeller, #704).
-func spelledInRoot(a adapter.GameAdapter, game *domain.Game, toRoot bool, files []string, roots []adapter.DeployRoot) map[string]string {
-	if !toRoot {
-		return nil
-	}
+func spelledInRoot(a adapter.GameAdapter, game *domain.Game, files []string, roots []adapter.DeployRoot) map[string]string {
 	var routed []string
 	for i, f := range files {
 		if roots[i] == adapter.RootInstallPath {
@@ -627,7 +626,7 @@ func copyAt(dir *os.File, name, src string, perm fs.FileMode) (err error) {
 
 // cachedMembersOf is the cache members a deployed path known only from its
 // record may have come from, most likely first, in the record's spelling -
-// cachedCopies finds them in an entry: a prefix file's name
+// cachedCopy finds the one an entry has: a prefix file's name
 // (#636); else its relative path, and -
 // for a mod_path file of a game whose mod_path lies inside its install_path
 // - that path under the mod_path's own folders, where a whole-mod game-root
@@ -649,25 +648,63 @@ func cachedMembersOf(game *domain.Game, p domain.DeployPath) []string {
 	return out
 }
 
-// memberMayFold reports whether member, one of cachedMembersOf(p), may be
-// spelled another way in the cache entry than in p: every one but a mod_path
-// file's own name, since the folders above it may be spelled as the game has
-// them rather than as the entry does (adapter.FolderSpeller, #704).
-func memberMayFold(p domain.DeployPath, member string) bool {
-	return p.IsGameRoot() || member != filepath.FromSlash(p.Rel)
+// foldsMember reports whether an entry may spell the folders of member, one of
+// cachedMembersOf(game, p), another way than p does: every member relative to
+// the game folder, where a deploy goes by the folders on disk
+// (adapter.FolderSpeller, #704).
+func foldsMember(game *domain.Game, p domain.DeployPath, member string) bool {
+	return p.IsGameRoot() || member != filepath.FromSlash(p.Rel) || (game != nil && p.Root == domain.RootModPath && !routesToGameRoot(game))
 }
 
-// cachedCopies is where in the cache entry at dir a deployed path known only
-// from its record may have come from (cachedMembersOf), as absolute paths
-// spelled as the entry spells them. They need not exist.
-func cachedCopies(dir string, game *domain.Game, p domain.DeployPath) []string {
+// cachedCopy is the file in the cache entry at dir that a deployed path known
+// only from its record came from (cachedMembersOf), "" when there is none. A
+// member spelled as the record has it comes first, then one whose folders the
+// entry spells another way (#704).
+func cachedCopy(dir string, game *domain.Game, p domain.DeployPath) string {
 	members := cachedMembersOf(game, p)
-	for i, m := range members {
-		if memberMayFold(p, m) {
-			members[i] = prefixTarget(dir, m)
-		} else {
-			members[i] = filepath.Join(dir, m)
+	for _, m := range members {
+		if path := filepath.Join(dir, m); regularInEntry(path) {
+			return path
 		}
 	}
-	return members
+	for _, m := range members {
+		if !foldsMember(game, p, m) {
+			continue
+		}
+		folders := strings.Split(filepath.ToSlash(m), "/")
+		if path := foldedFile(dir, folders[:len(folders)-1], filepath.Base(m)); path != "" {
+			return path
+		}
+	}
+	return ""
+}
+
+// regularInEntry reports whether path is itself a regular file, not a link to
+// one.
+func regularInEntry(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// foldedFile is the regular file name beneath dir in folders, each matched
+// ignoring case; an entry may hold two spellings of one, so all are tried.
+func foldedFile(dir string, folders []string, name string) string {
+	if len(folders) == 0 {
+		if path := filepath.Join(dir, name); regularInEntry(path) {
+			return path
+		}
+		return ""
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if e.IsDir() && strings.EqualFold(e.Name(), folders[0]) {
+			if path := foldedFile(filepath.Join(dir, e.Name()), folders[1:], name); path != "" {
+				return path
+			}
+		}
+	}
+	return ""
 }

@@ -480,12 +480,7 @@ func (c *cachedMod) fileFor(st db.DeployedFileState, rel domain.DeployPath) stri
 		return ""
 	}
 	k := cache.Key{GameID: c.game.ID, SourceID: c.mod.SourceID, ModID: c.mod.ID, Version: c.mod.Version, Variant: c.mod.Variant}
-	for _, path := range cachedCopies(c.cache.ModPath(k), c.game, rel) {
-		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
-			return path
-		}
-	}
-	return ""
+	return cachedCopy(c.cache.ModPath(k), c.game, rel)
 }
 
 // removalCheck is keepOnRemoval's answer.
@@ -2007,12 +2002,20 @@ func (i *Installer) withRecordedRoots(ctx context.Context, game *domain.Game, mo
 	}
 	have := make(map[domain.DeployPath]bool, len(listed))
 	named := make(map[string]bool, len(listed))
-	folded := make(map[string]string, len(listed)) // #704: by any spelling
+	// #704: the members by any spelling of their folders, for an adapter
+	// that deploys by the folders on disk.
+	_, spells := i.adapter.(adapter.FolderSpeller)
+	anyFolder := func(member string) string {
+		return strings.ToLower(filepath.ToSlash(filepath.Dir(member))) + "/" + filepath.Base(member)
+	}
+	folded := map[string]string{}
 	byBase := make(map[string]string, len(listed))
 	for _, it := range listed {
 		have[it.path] = true
 		named[filepath.ToSlash(it.member)] = true
-		folded[strings.ToLower(filepath.ToSlash(it.member))] = it.member
+		if spells {
+			folded[anyFolder(it.member)] = it.member
+		}
 		base := strings.ToLower(filepath.Base(it.member))
 		if _, dup := byBase[base]; !dup {
 			byBase[base] = it.member
@@ -2038,8 +2041,8 @@ func (i *Installer) withRecordedRoots(ctx context.Context, game *domain.Game, mo
 		}
 		for _, member := range cachedMembersOf(game, r) {
 			ok := named[filepath.ToSlash(member)]
-			if !ok && memberMayFold(r, member) {
-				member, ok = folded[strings.ToLower(filepath.ToSlash(member))]
+			if !ok && spells && foldsMember(game, r, member) {
+				member, ok = folded[anyFolder(member)]
 			}
 			if ok {
 				out = append(out, deployItem{path: r, member: member})

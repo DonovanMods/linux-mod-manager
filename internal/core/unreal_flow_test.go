@@ -312,14 +312,47 @@ func TestUnreal_APakFollowsTheFoldersSpelling(t *testing.T) {
 				assertUnrealPaks(t, svc, game, paks, "mods", "ModA")
 			})
 
-			t.Run("two spellings an earlier version left become one", func(t *testing.T) {
+			// Two folders already there stay as they are: a file that moved
+			// from one to the other would leave a copy behind in any flow
+			// that does not remove the first (a profile switch).
+			t.Run("each mod stays in its own of two folders", func(t *testing.T) {
 				svc, game, paks := start(t, "mods")
-				unrealPakImport(t, svc, game, "", "ModA")
-				require.NoError(t, svc.ExecForTest(ctx, "UPDATE dir_baselines SET created = 1"))
+				a := unrealPakImport(t, svc, game, "", "ModA")
+				_, err := svc.DuplicateProfile(ctx, game.ID, "default", "two")
+				require.NoError(t, err)
 				require.NoError(t, os.Mkdir(filepath.Join(paks, "Mods"), 0o755))
-				unrealPakImport(t, svc, game, "", "ModB")
+				assertOne := func(msg string) {
+					t.Helper()
+					assert.Equal(t, "ModA", readFileString(t, filepath.Join(paks, "mods", "ModA_P.pak")), msg)
+					assertAbsent(t, filepath.Join(paks, "Mods", "ModA_P.pak"), msg)
+				}
 				deploy(t, svc, game)
-				assertUnrealPaks(t, svc, game, paks, "Mods", "ModA", "ModB")
+				assertOne("deploy")
+				plan, err := svc.PlanProfileSwitch(ctx, game, "two")
+				require.NoError(t, err)
+				_, err = svc.ApplyProfileSwitch(ctx, game, plan, nil)
+				require.NoError(t, err)
+				assertOne("switch")
+				_, err = svc.UninstallMod(ctx, game, "two", a.Mod.SourceID, a.Mod.ID, core.UninstallOptions{})
+				require.NoError(t, err)
+				assertAbsent(t, filepath.Join(paks, "mods", "ModA_P.pak"), "uninstalled")
+			})
+
+			t.Run("the mod_path is the install directory", func(t *testing.T) {
+				svc, game, paks := start(t, "")
+				game.ModPath = game.InstallPath
+				require.NoError(t, svc.SaveGame(ctx, game))
+				a := unrealPakImport(t, svc, game, "", "ModA")
+				unrealPurge(t, svc, game)
+				require.NoError(t, os.Mkdir(filepath.Join(paks, "mods"), 0o755))
+				deploy(t, svc, game)
+				assertUnrealPaks(t, svc, game, paks, "mods", "ModA")
+				reset, err := svc.PlanReinstall(ctx, game, "default", domain.SourceLocal, a.Mod.ID, core.ReinstallPlanOptions{Reset: true})
+				require.NoError(t, err)
+				assert.Equal(t, method != domain.LinkSymlink, reset.CacheUnverified == "", "a link proves nothing about the cache: %s", reset.CacheUnverified)
+				_, err = svc.UninstallMod(ctx, game, "default", a.Mod.SourceID, a.Mod.ID, core.UninstallOptions{})
+				require.NoError(t, err)
+				assertAbsent(t, filepath.Join(paks, "mods", "ModA_P.pak"), "uninstalled")
 			})
 		})
 	}
