@@ -525,7 +525,7 @@ func (i *Installer) placeHeir(ctx context.Context, game *domain.Game, profileNam
 		return false
 	}
 	if i.db != nil {
-		if err := i.recordDeployed(ctx, game, profileName, file, mod, i.placedFingerprint(file, dstPath)); err != nil {
+		if err := i.recordDeployed(ctx, game, profileName, file, mod, i.placedFingerprint(file, srcPath, dstPath)); err != nil {
 			_ = i.unplace(game, file, dstPath)
 			i.noteHeld(fmt.Sprintf("%s: could not record %s's file there in place of the removed mod's (%v); the next deploy puts it in place", file, modLabel(mod), err))
 			return false

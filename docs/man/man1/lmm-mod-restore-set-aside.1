@@ -2,7 +2,7 @@
 .TH "LMM" "1" "Dec 2026" "lmm 2.4.0" "User Commands"
 
 .SH NAME
-lmm-mod-restore-set-aside - Put back the files a reset installation set aside
+lmm-mod-restore-set-aside - Put back the files lmm set aside for a mod
 
 
 .SH SYNOPSIS
@@ -10,9 +10,11 @@ lmm-mod-restore-set-aside - Put back the files a reset installation set aside
 
 
 .SH DESCRIPTION
-Put back the files resetting a mod's installation set aside - its
-settings, logs and caches, moved to lmm's set-aside folder - where they
-were.
+Put back the files lmm set aside for a mod where they were: its
+settings, logs and caches, which resetting its installation moves to lmm's
+set-aside folder, and any of its files you edited, which lmm copies there
+before it deletes the cached copy your edit was in (uninstalling the mod,
+say).
 
 .PP
 It restores the newest set-aside of the mod; run it again for an older

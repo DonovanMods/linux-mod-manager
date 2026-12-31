@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -234,7 +235,7 @@ func applyOneOverride(base, realBase, relPath string, profile *domain.Profile, e
 		}
 	}
 	write := func(perm os.FileMode) error {
-		if err := replaceAt(dir, name, content, perm); err != nil {
+		if err := replaceAt(dir, name, bytes.NewReader(content), perm); err != nil {
 			return fmt.Errorf("writing it: %w", err)
 		}
 		return nil

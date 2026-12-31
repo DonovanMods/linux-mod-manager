@@ -199,8 +199,6 @@ type resetInstall struct {
 	// cached copy before and after: the set-aside keeps a copy of each
 	// the user's edit changed through a link (#689 ruling).
 	staged func(p domain.DeployPath) (old, fresh string)
-	// onCommit runs once the new install is in place.
-	onCommit func()
 }
 
 // answerFirst drops the recorded choices from fx, so the installer is
@@ -256,9 +254,6 @@ func (f *resetInstall) at(stage string) error {
 func (f *resetInstall) commit() {
 	if f != nil {
 		f.committed = true
-		if f.onCommit != nil {
-			f.onCommit()
-		}
 	}
 }
 
@@ -474,9 +469,8 @@ func (s *Service) editedFiles(ctx context.Context, game *domain.Game, profileNam
 	if err != nil {
 		return nil, nil, err
 	}
-	dir := s.cachedEntryDir(game, row)
 	for p, e := range links {
-		out = append(out, Leftover{Root: p.Root, Path: filepath.ToSlash(p.Rel), Size: e.Size, Reason: LeftoverEdited, from: filepath.Join(dir, e.Member)})
+		out = append(out, Leftover{Root: p.Root, Path: filepath.ToSlash(p.Rel), Size: e.Size, Reason: LeftoverEdited, from: e.path()})
 		if downloads {
 			reacquireOnly[p] = true
 		}
@@ -806,7 +800,6 @@ func (s *Service) ApplyReinstall(ctx context.Context, game *domain.Game, plan *R
 				}
 			}
 			sa = moved
-			reset.onCommit = func() { s.markEditsSetAside(game, &row, list) }
 			return nil
 		}
 	}

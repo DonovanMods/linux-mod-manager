@@ -137,7 +137,9 @@ func TestEdits_AnUpdatePlanSaysItWillKeepTheEdit(t *testing.T) {
 			plan, err := f.svc.PlanUpdate(context.Background(), f.game, "default", "src", "mod2")
 			require.NoError(t, err)
 			if method == domain.LinkHardlink {
-				return // an edit through a hard link is reported by the result
+				// Still the cached copy itself: verify and the result name it.
+				assert.Empty(t, plan.ReplacedFiles)
+				return
 			}
 			require.Len(t, plan.ReplacedFiles, 1)
 			assert.Equal(t, []string{editedConfig}, pathsOf(plan.ReplacedFiles[0].Paths))
@@ -408,4 +410,190 @@ func TestEdits_RestoreReachesPastACopyInTheWay(t *testing.T) {
 	_, err = f.install(t, "mod2", nil)
 	require.NoError(t, err)
 	assert.Equal(t, core.SetAsidePurposeReset, newest().Purpose)
+}
+
+func (f *fomodFixture) rollback(t *testing.T) *core.RollbackResult {
+	t.Helper()
+	plan, err := f.svc.PlanRollback(context.Background(), f.game, "default", "src", "mod2")
+	require.NoError(t, err)
+	res, err := f.svc.ApplyRollback(context.Background(), f.game, plan, core.RollbackOptions{}, nil)
+	require.NoError(t, err)
+	return res
+}
+
+// That an edit was once kept in the game does not excuse deleting the last
+// copy of it: here the user gave the kept file up, then rolled back.
+func TestEdits_AnUninstallSetsAsideAnEditKeptOnceAndGivenUp(t *testing.T) {
+	ctx := context.Background()
+	f := editedFixture(t, domain.LinkSymlink)
+	f.update(t, "2.0")
+	restore, err := f.svc.PlanRestoreReplaced(ctx, f.game, "default", "src", "mod2")
+	require.NoError(t, err)
+	_, err = f.svc.ApplyRestoreReplaced(ctx, f.game, restore, nil)
+	require.NoError(t, err)
+	f.rollback(t)
+	require.Equal(t, "my edit", f.deployed(t, editedConfig), "version 1.0's cached copy has the edit")
+	res, err := f.svc.UninstallMod(ctx, f.game, "default", "src", "mod2", core.UninstallOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, "my edit", f.setAsideCopy(t))
+	assert.Len(t, res.Warnings, 1)
+}
+
+// A restore cannot give the mod's version from a cached copy that holds the
+// edit, and says what does.
+func TestEdits_ARestoreFromAnEditedCachedCopySaysSo(t *testing.T) {
+	ctx := context.Background()
+	f := editedFixture(t, domain.LinkSymlink)
+	f.update(t, "2.0")
+	f.rollback(t)
+	plan, err := f.svc.PlanRestoreReplaced(ctx, f.game, "default", "src", "mod2")
+	require.NoError(t, err)
+	assert.Empty(t, plan.Restore)
+	require.Len(t, plan.Skipped, 1)
+	assert.Contains(t, plan.Skipped[0].Reason, "--reset")
+}
+
+// importLocal imports version of an archive mod with a config file.
+func (f *fomodFixture) importLocal(t *testing.T, version string) *core.ImportArchiveResult {
+	t.Helper()
+	ctx := context.Background()
+	archive := filepath.Join(t.TempDir(), "Local Mod-55-"+version+".zip")
+	require.NoError(t, os.WriteFile(archive, createTestZipBytes(t, map[string]string{"MyMod/a.esp": "ESP " + version, editedConfig: "default " + version}), 0o644))
+	opts := core.ImportArchiveOptions{SourceID: "local", ModID: "local-mod", Force: true}
+	plan, err := f.svc.PlanImportArchive(ctx, f.game, "default", archive, opts)
+	require.NoError(t, err)
+	require.Equal(t, version, plan.Mod.Version)
+	res, err := f.svc.ApplyImportArchive(ctx, f.game, "default", plan, opts, nil)
+	require.NoError(t, err)
+	return res
+}
+
+func TestEdits_ImportingANewerVersionKeepsAnEditedConfig(t *testing.T) {
+	for _, method := range rootMethods {
+		t.Run(method.String(), func(t *testing.T) {
+			f := newReinstallFixture(t)
+			f.game.LinkMethod, f.game.LinkMethodExplicit = method, true
+			require.NoError(t, f.svc.SaveGame(context.Background(), f.game))
+			f.importLocal(t, "1.0")
+			f.write(t, editedConfig, "my edit")
+			res := f.importLocal(t, "2.0")
+			assert.Equal(t, "ESP 2.0", f.deployed(t, "MyMod/a.esp"))
+			f.assertKeptWarning(t, res.Warnings)
+		})
+	}
+}
+
+// The files deployed from an edited cached copy under another link method
+// are the user's too.
+func TestEdits_AChangedLinkMethodKeepsTheEditAnEdit(t *testing.T) {
+	ctx := context.Background()
+	for _, method := range []domain.LinkMethod{domain.LinkHardlink, domain.LinkCopy} {
+		t.Run(method.String(), func(t *testing.T) {
+			f := editedFixture(t, domain.LinkSymlink)
+			f.game.LinkMethod = method
+			require.NoError(t, f.svc.SaveGame(ctx, f.game))
+			_, err := f.svc.DeployProfile(ctx, f.game, "default", core.DeployOptions{}, nil)
+			require.NoError(t, err)
+			require.False(t, isLink(t, filepath.Join(f.gameDir, "MyMod", "readme.txt")))
+			_, res := f.update(t, "2.0")
+			assert.Equal(t, "my edit", f.deployed(t, editedConfig))
+			assert.Equal(t, "readme 2.0", f.deployed(t, "MyMod/readme.txt"))
+			assert.NotEmpty(t, append(res.Warnings, res.Notes...), "and says so")
+		})
+	}
+}
+
+func TestEdits_UpdatingADisabledModSetsTheEditAside(t *testing.T) {
+	ctx := context.Background()
+	f := editedFixture(t, domain.LinkSymlink)
+	_, err := f.svc.DisableMod(ctx, f.game, "default", "src", "mod2")
+	require.NoError(t, err)
+	_, res := f.update(t, "2.0")
+	assert.Equal(t, "my edit", f.setAsideCopy(t))
+	require.NotEmpty(t, res.Warnings)
+	assert.Contains(t, res.Warnings[0], "config.ini")
+}
+
+// A re-linked mod's files move to the new id's cache entry, and its links
+// with them, so an edit made before or after is still found.
+func TestEdits_ARelinkedModKeepsItsEdits(t *testing.T) {
+	ctx := context.Background()
+	for _, when := range []string{"before", "after"} {
+		t.Run(when, func(t *testing.T) {
+			f := newReinstallFixture(t)
+			f.game.SourceIDs = map[string]string{"src": "g1"}
+			require.NoError(t, f.svc.SaveGame(ctx, f.game))
+			f.serveConfig(t, "1.0")
+			_, err := f.install(t, "mod2", nil)
+			require.NoError(t, err)
+			if when == "before" {
+				f.write(t, editedConfig, "my edit")
+			}
+			newConfig := func(version string) {
+				f.mock.AddDownload("mod9", createTestZipBytes(t, map[string]string{"MyMod/mod2.esp": "ESP-" + version, editedConfig: "default " + version, "MyMod/readme.txt": "r"}))
+				f.mock.AddMod("g1", &domain.Mod{ID: "mod9", SourceID: "src", Name: "Mod mod2", Version: version, GameID: "g1"})
+			}
+			newConfig("1.0")
+			plan, err := f.svc.PlanRelinkMod(ctx, f.game, "default", "src", "mod2", "src", "mod9")
+			require.NoError(t, err)
+			_, err = f.svc.ApplyRelinkMod(ctx, f.game, plan, core.RelinkOptions{}, nil)
+			require.NoError(t, err)
+			if when == "after" {
+				f.write(t, editedConfig, "my edit")
+			}
+			report, err := f.svc.VerifyReport(ctx, f.game, "default", core.VerifyOptions{}, nil)
+			require.NoError(t, err)
+			assert.Len(t, replacedFindings(report.Result), 1)
+			newConfig("2.0")
+			up, err := f.svc.PlanUpdate(ctx, f.game, "default", "src", "mod9")
+			require.NoError(t, err)
+			res, err := f.svc.ApplyUpdate(ctx, f.game, up, core.UpdateOptions{}, nil)
+			require.NoError(t, err)
+			f.assertKept(t, res.ReplacedFiles)
+		})
+	}
+}
+
+// Installing with another installer answer can write over the tree another
+// profile has, and edited.
+func TestEdits_AFomodReinstallKeepsAnotherProfilesEdit(t *testing.T) {
+	ctx := context.Background()
+	f := newFomodFixture(t)
+	require.NoError(t, f.svc.SaveGame(ctx, f.game))
+	f.serve(t, "mod1", "1.0", "4K", "v1")
+	to := func(profile string) {
+		plan, err := f.svc.PlanProfileSwitch(ctx, f.game, profile)
+		require.NoError(t, err)
+		_, err = f.svc.ApplyProfileSwitch(ctx, f.game, plan, nil)
+		require.NoError(t, err)
+	}
+	install := func(option string) *core.InstallResult {
+		res, err := f.install(t, "mod1", map[string]domain.FomodChoices{"src:mod1": answer(option)})
+		require.NoError(t, err)
+		return res
+	}
+	_, err := f.svc.NewProfileManager().CreateOrResetDefaultAfterGameSave(ctx, "g1")
+	require.NoError(t, err)
+	install("2K")
+	_, err = f.svc.DuplicateProfile(ctx, "g1", "default", "alt")
+	require.NoError(t, err)
+	to("alt")
+	alt, err := f.svc.PlanInstall(ctx, f.game, "alt", "src", "mod1", false)
+	require.NoError(t, err)
+	_, err = f.svc.ApplyInstall(ctx, f.game, alt, core.InstallOptions{Fomod: map[string]domain.FomodChoices{"src:mod1": answer("4K")}}, nil)
+	require.NoError(t, err)
+	f.write(t, "plugin.esp", "my edit")
+	to("default")
+	require.Equal(t, "PLUGIN-v1", f.deployed(t, "plugin.esp"))
+
+	res := install("4K")
+	require.Equal(t, "4K-v1", f.deployed(t, "textures/t.dds"))
+	found, err := filepath.Glob(filepath.Join(f.svc.DataDirForTest(), "set-aside", "g1", "*", "mod_path", "plugin.esp"))
+	require.NoError(t, err)
+	if len(found) == 1 {
+		assert.Equal(t, "my edit", readFileString(t, found[0]))
+		assert.Len(t, res.Warnings, 1)
+		return
+	}
+	assert.Equal(t, "my edit", f.deployed(t, "plugin.esp"), "the edit is nowhere")
 }

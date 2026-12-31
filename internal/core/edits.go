@@ -47,69 +47,120 @@ func editsByMember(dir string) (map[string]cache.Edit, error) {
 	return out, nil
 }
 
-// linkedEdit is the edit the deployed path p of game shows: p is a symlink
-// to a member of the cache entry at dir that edits names.
-func linkedEdit(game *domain.Game, p domain.DeployPath, dir string, edits map[string]cache.Edit) (cache.Edit, bool) {
-	if len(edits) == 0 || (p.IsPrefix() && game.PrefixRoot == nil) {
-		return cache.Edit{}, false
-	}
-	dst := deployTarget(game, p)
-	if info, err := os.Lstat(dst); err != nil || info.Mode()&os.ModeSymlink == 0 {
-		return cache.Edit{}, false
-	}
-	live, err := os.Stat(dst)
-	if err != nil {
-		return cache.Edit{}, false
-	}
-	for _, member := range cachedMembersOf(game, p) {
-		e, ok := edits[member]
-		if !ok {
-			continue
-		}
-		if cached, err := os.Lstat(filepath.Join(dir, member)); err == nil && os.SameFile(live, cached) {
-			return e, true
-		}
-	}
-	return cache.Edit{}, false
+// shownEdit is an edit a deployed link shows: one member of the cache entry
+// at dir.
+type shownEdit struct {
+	cache.Edit
+	dir string
 }
 
-// linkedEditsOf is the deployed paths of a mod in profileName that show an
-// edit of the cache entry at dir through lmm's link to it.
-func linkedEditsOf(ctx context.Context, d *db.DB, game *domain.Game, profileName, sourceID, modID, dir string) (map[domain.DeployPath]cache.Edit, error) {
+// path is the edited file.
+func (e shownEdit) path() string { return filepath.Join(e.dir, e.Member) }
+
+// editFinder finds cached files' entries and their edits, reading each entry
+// once. It lives for one question: an edit made later is not in it.
+type editFinder struct {
+	entries map[string]entryAt
+	edits   map[string]map[string]cache.Edit
+}
+
+// entryAt is where a directory's files are cached: the entry, and the
+// directory's own path in it.
+type entryAt struct {
+	dir, sub string
+	ok       bool
+}
+
+func newEditFinder() *editFinder {
+	return &editFinder{entries: map[string]entryAt{}, edits: map[string]map[string]cache.Edit{}}
+}
+
+// at is the edit of the cached file at path, if it is one's.
+func (f *editFinder) at(path string) (e shownEdit, ok bool, err error) {
+	parent := filepath.Dir(path)
+	where, seen := f.entries[parent]
+	if !seen {
+		var member string
+		where.dir, member, where.ok = cache.EntryOf(path)
+		where.sub = filepath.Dir(member)
+		f.entries[parent] = where
+	}
+	if !where.ok {
+		return shownEdit{}, false, nil
+	}
+	edits, seen := f.edits[where.dir]
+	if !seen {
+		if edits, err = editsByMember(where.dir); err != nil {
+			return shownEdit{}, false, err
+		}
+		f.edits[where.dir] = edits
+	}
+	found, ok := edits[filepath.Join(where.sub, filepath.Base(path))]
+	return shownEdit{Edit: found, dir: where.dir}, ok, nil
+}
+
+// linkedEditsOf is the deployed paths of a mod in profileName whose link
+// shows an edit of the mod's cached copy. The link says which copy: it can
+// be another entry than own, the one the mod's row names - a re-linked mod's
+// links may still lead to its former id's - and is the mod's as long as no
+// other mod records the path.
+func linkedEditsOf(ctx context.Context, d *db.DB, game *domain.Game, profileName, sourceID, modID, own string) (map[domain.DeployPath]shownEdit, error) {
 	if d == nil {
-		return nil, nil
-	}
-	edits, err := editsByMember(dir)
-	if err != nil {
-		return nil, fmt.Errorf("looking for files you edited: %w", err)
-	}
-	if len(edits) == 0 {
 		return nil, nil
 	}
 	paths, err := d.GetDeployedFilesForMod(ctx, game.ID, profileName, sourceID, modID)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s's deployed files: %w", modID, err)
 	}
-	out := map[domain.DeployPath]cache.Edit{}
+	f := newEditFinder()
+	var out map[domain.DeployPath]shownEdit
 	for _, p := range paths {
-		if e, ok := linkedEdit(game, p, dir, edits); ok {
-			out[p] = e
+		if p.IsPrefix() && game.PrefixRoot == nil {
+			continue
 		}
+		dst := deployTarget(game, p)
+		target, err := os.Readlink(dst)
+		if err != nil {
+			continue // not a link
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(dst), target)
+		}
+		e, ok, err := f.at(target)
+		if err != nil {
+			return nil, fmt.Errorf("looking for files you edited: %w", err)
+		}
+		if !ok {
+			continue
+		}
+		if !samePath(e.dir, own) {
+			states, err := d.DeployedFileStates(ctx, game.ID, p)
+			if err != nil {
+				return nil, fmt.Errorf("reading the records of %s: %w", p, err)
+			}
+			if slices.ContainsFunc(states, func(st db.DeployedFileState) bool { return st.SourceID != sourceID || st.ModID != modID }) {
+				continue
+			}
+		}
+		if out == nil {
+			out = map[domain.DeployPath]shownEdit{}
+		}
+		out[p] = e
 	}
 	return out, nil
 }
 
-// keepLinkedEdits turns each deployed path of mod in profileName that links
-// to an edited member of the cache entry at dir into a file of its own
-// holding the edit, before the flow this Installer runs puts another file
-// there or writes over the entry. The rest of the flow leaves the file as
-// the user's (keepOnRemoval, keepOnDeploy). skip, when set, names an edit
-// that needs no keeping: what takes the path's place has the same content.
-func (i *Installer) keepLinkedEdits(ctx context.Context, game *domain.Game, profileName string, mod *domain.Mod, dir string, skip func(domain.DeployPath, cache.Edit) bool) error {
+// keepLinkedEdits turns each deployed path of mod in profileName whose link
+// shows an edit (linkedEditsOf; own is mod's entry) into a file of its own
+// holding it, before the flow this Installer runs puts another file there or
+// writes over the entry. The rest of the flow leaves the file as the user's
+// (keepOnRemoval, keepOnDeploy). skip, when set, names an edit that needs no
+// keeping.
+func (i *Installer) keepLinkedEdits(ctx context.Context, game *domain.Game, profileName string, mod *domain.Mod, own string, skip func(domain.DeployPath, shownEdit) bool) error {
 	if i.editsSetAside {
 		return nil
 	}
-	linked, err := linkedEditsOf(ctx, i.db, game, profileName, mod.SourceID, mod.ID, dir)
+	linked, err := linkedEditsOf(ctx, i.db, game, profileName, mod.SourceID, mod.ID, own)
 	if err != nil {
 		return err
 	}
@@ -117,25 +168,22 @@ func (i *Installer) keepLinkedEdits(ctx context.Context, game *domain.Game, prof
 		if skip != nil && skip(p, e) {
 			continue
 		}
-		if err := copyOverLink(game, p, filepath.Join(dir, e.Member)); err != nil {
+		if err := copyOverLink(game, p, e.path()); err != nil {
 			return fmt.Errorf("keeping your edit of %s: %w", p, err)
 		}
 		i.rememberKept(p, keptFile{reason: contentChangedNote, replacement: true, detached: true})
-		if err := cache.MarkEditKept(dir, e); err != nil {
-			// Kept all the same: a later prune only keeps it twice.
-			i.log.Warn("could not record that an edited file was kept", "path", p.String(), "err", err)
-		}
 	}
 	return nil
 }
 
 // copyOverLink replaces the link at p with a copy of member, in one rename.
 func copyOverLink(game *domain.Game, p domain.DeployPath, member string) error {
-	info, err := os.Stat(member)
+	src, err := os.Open(member)
 	if err != nil {
 		return err
 	}
-	content, err := os.ReadFile(member)
+	defer func() { _ = src.Close() }()
+	info, err := src.Stat()
 	if err != nil {
 		return err
 	}
@@ -144,16 +192,23 @@ func copyOverLink(game *domain.Game, p domain.DeployPath, member string) error {
 	if err != nil {
 		return err
 	}
-	if err := writeOverriddenCopy(root, rel, content); err != nil {
+	dir, name, _, _, err := openPlace(root, rel)
+	if err != nil {
 		return err
 	}
-	return os.Chmod(deployTarget(game, p), info.Mode().Perm())
+	defer func() { _ = dir.Close() }()
+	return replaceAt(dir, name, src, info.Mode().Perm())
 }
 
-// sameContent is a keepLinkedEdits skip: an edit whose content is what c's
-// entry k has for the path already.
-func sameContent(game *domain.Game, c *cache.Cache, k cache.Key) func(domain.DeployPath, cache.Edit) bool {
-	return func(p domain.DeployPath, e cache.Edit) bool {
+// inOrLike is a keepLinkedEdits skip for a flow that deploys c's entry k: an
+// edit in that very entry, whose link stays, or one whose content is what k
+// has for the path already.
+func inOrLike(game *domain.Game, c *cache.Cache, k cache.Key) func(domain.DeployPath, shownEdit) bool {
+	dir := c.ModPath(k)
+	return func(p domain.DeployPath, e shownEdit) bool {
+		if samePath(e.dir, dir) {
+			return true
+		}
 		for _, member := range cachedMembersOf(game, p) {
 			if path := c.GetFilePath(k, member); isRegularFile(path) {
 				sum, _, err := hashFile(path)
@@ -197,24 +252,41 @@ func (s *Service) keepEditsOverwritten(ctx context.Context, game *domain.Game, i
 		if err != nil {
 			return nil, fmt.Errorf("listing what uses the cache entry of %s: %w", domain.ModKey(k.SourceID, k.ModID), err)
 		}
+		notLost := func(_ domain.DeployPath, e shownEdit) bool { return !lost[e.Member] || !samePath(e.dir, dir) }
 		for _, row := range rows {
+			at, in := game, installer
 			if row.GameID != game.ID {
-				continue
+				// Another game may share the cache directory, and so the
+				// entry its links lead to.
+				if at, err = s.GetGame(row.GameID); err != nil {
+					continue // no longer configured: lmm has no folder of its to look in
+				}
+				other := k
+				other.GameID = at.ID
+				if !samePath(s.GetGameCache(at).ModPath(other), dir) {
+					continue
+				}
+				in = s.getInstaller(at)
 			}
-			if installer.editsSetAside {
-				linked, err := linkedEditsOf(ctx, s.db, game, row.Profile, k.SourceID, k.ModID, dir)
+			if in.editsSetAside {
+				linked, err := linkedEditsOf(ctx, s.db, at, row.Profile, k.SourceID, k.ModID, dir)
 				if err != nil {
 					return nil, err
 				}
-				for _, e := range linked {
-					delete(lost, e.Member)
+				for p, e := range linked {
+					if !notLost(p, e) {
+						delete(lost, e.Member)
+					}
 				}
 				continue
 			}
-			err := installer.keepLinkedEdits(ctx, game, row.Profile, &domain.Mod{SourceID: k.SourceID, ID: k.ModID}, dir,
-				func(_ domain.DeployPath, e cache.Edit) bool { return !lost[e.Member] })
-			if err != nil {
+			if err := in.keepLinkedEdits(ctx, at, row.Profile, &domain.Mod{SourceID: k.SourceID, ID: k.ModID}, dir, notLost); err != nil {
 				return nil, err
+			}
+			if at.ID != game.ID {
+				// Its own next deploy or verify reports the file: this flow's
+				// report is about game.
+				s.takeReplacedFiles(at.ID)
 			}
 		}
 	}
@@ -237,7 +309,7 @@ func (s *Service) setAsideEdits(ctx context.Context, game *domain.Game, k cache.
 	if err != nil {
 		return "", fmt.Errorf("looking for files you edited: %w", err)
 	}
-	edits = slices.DeleteFunc(edits, func(e cache.Edit) bool { return e.Kept || (only != nil && !only(e.Member)) })
+	edits = slices.DeleteFunc(edits, func(e cache.Edit) bool { return only != nil && !only(e.Member) })
 	if len(edits) == 0 {
 		return "", nil
 	}
@@ -254,6 +326,10 @@ func (s *Service) setAsideEdits(ctx context.Context, game *domain.Game, k cache.
 	for _, it := range deployItems(a, game, mod.ModType, members) {
 		index[it.member] = it.path
 	}
+	aside, err := s.setAsidesFor(game.ID, k.SourceID, k.ModID)
+	if err != nil {
+		return "", fmt.Errorf("reading the set-aside folder: %w", err)
+	}
 	files := make([]Leftover, 0, len(edits))
 	names := make([]string, 0, len(edits))
 	for _, e := range edits {
@@ -261,8 +337,10 @@ func (s *Service) setAsideEdits(ctx context.Context, game *domain.Game, k cache.
 		if !ok {
 			p = domain.DeployPath{Rel: e.Member}
 		}
-		if holdsEdit(game, p, e) {
-			continue // the user's own file in the game has it already
+		// Kept already? Only a copy that is there now counts: one an earlier
+		// flow made may be gone since.
+		if holdsEdit(game, p, e) || heldAside(aside, p, e) {
+			continue
 		}
 		files = append(files, Leftover{Root: p.Root, Path: filepath.ToSlash(p.Rel), Size: e.Size, Reason: LeftoverEdited, from: filepath.Join(dir, e.Member)})
 		names = append(names, p.String())
@@ -276,11 +354,6 @@ func (s *Service) setAsideEdits(ctx context.Context, game *domain.Game, k cache.
 	}
 	if err != nil {
 		return "", fmt.Errorf("keeping the files you edited: %w", err)
-	}
-	for _, e := range edits {
-		if err := cache.MarkEditKept(dir, e); err != nil {
-			s.logger().Warn("could not record that an edited file was kept", "mod", k.ModID, "file", e.Member, "err", err)
-		}
 	}
 	shown := strings.Join(names[:min(len(names), replacedSampleSize)], ", ")
 	if n := len(names) - replacedSampleSize; n > 0 {
@@ -306,6 +379,21 @@ func holdsEdit(game *domain.Game, p domain.DeployPath, e cache.Edit) bool {
 	}
 	sum, _, err := hashFile(dst)
 	return err == nil && sum == e.Sum
+}
+
+// heldAside reports whether one of aside's set-asides has e's content for p.
+func heldAside(aside []setAsideEntry, p domain.DeployPath, e cache.Edit) bool {
+	for _, a := range aside {
+		for _, f := range a.manifest.Files {
+			if f.Size != e.Size || f.DeployPath() != p {
+				continue
+			}
+			if sum, _, err := hashFile(filepath.Join(a.dir, filepath.FromSlash(f.Stored))); err == nil && sum == e.Sum {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // anyRowOf is an installed row of k's mod in game to name a set-aside by,
@@ -335,7 +423,7 @@ func (s *Service) anyRowOf(ctx context.Context, game *domain.Game, k cache.Key) 
 
 // editedLinks is the deployed paths of m in profileName that show an edit
 // made through lmm's link to m's cached copy.
-func (s *Service) editedLinks(ctx context.Context, game *domain.Game, profileName string, m *domain.InstalledMod) (map[domain.DeployPath]cache.Edit, error) {
+func (s *Service) editedLinks(ctx context.Context, game *domain.Game, profileName string, m *domain.InstalledMod) (map[domain.DeployPath]shownEdit, error) {
 	if m.External || m.ManagedElsewhere {
 		return nil, nil
 	}
@@ -347,28 +435,49 @@ func (s *Service) cachedEntryDir(game *domain.Game, m *domain.InstalledMod) stri
 	return s.GetGameCache(game).ModPath(modCacheKey(game.ID, m.Mod))
 }
 
-// markEditsSetAside records that files, a set-aside's, hold the edits they
-// were copied from in m's cache entry, once nothing puts them back.
-func (s *Service) markEditsSetAside(game *domain.Game, m *domain.InstalledMod, files []Leftover) {
-	from := map[string]bool{}
-	for _, l := range files {
-		if l.from != "" {
-			from[l.from] = true
-		}
-	}
-	if len(from) == 0 {
-		return
-	}
-	dir := s.cachedEntryDir(game, m)
-	edits, err := cache.Edits(dir)
-	for _, e := range edits {
-		if from[filepath.Join(dir, e.Member)] {
-			err = errors.Join(err, cache.MarkEditKept(dir, e))
-		}
-	}
+// setAsideLeft is setAsideEdits for a flow that moved game's mod off its
+// cache entry k and put its new files down: the edits no file in the game
+// shows - the mod was disabled, say, so none was a link to turn into one.
+func (s *Service) setAsideLeft(ctx context.Context, game *domain.Game, k cache.Key) (string, error) {
+	return s.setAsideEdits(ctx, game, k, s.GetGameCache(game).ModPath(k), nil)
+}
+
+// repointLinks points the deployed links of m in profileName that lead into
+// the cache entry at from to the same members of the one at to, m's own now
+// (a re-link copied it): an edit made through one is then an edit of the
+// entry m is updated and removed by. A link it cannot move still leads to
+// the old entry, which stays.
+func (s *Service) repointLinks(ctx context.Context, game *domain.Game, profileName string, m *domain.Mod, from, to string) error {
+	paths, err := s.db.GetDeployedFilesForMod(ctx, game.ID, profileName, m.SourceID, m.ID)
 	if err != nil {
-		s.logger().Warn("could not record that edited files were set aside", "mod", m.ID, "err", err)
+		return fmt.Errorf("reading %s's deployed files: %w", m.ID, err)
 	}
+	var errs []error
+	for _, p := range paths {
+		if p.IsPrefix() && game.PrefixRoot == nil {
+			continue
+		}
+		dst := deployTarget(game, p)
+		target, err := os.Readlink(dst)
+		if err != nil {
+			continue
+		}
+		member, err := filepath.Rel(from, target)
+		if err != nil || !filepath.IsLocal(member) || !isRegularFile(filepath.Join(to, member)) {
+			continue
+		}
+		tmp := dst + ".lmm-relink"
+		_ = os.Remove(tmp)
+		if err := os.Symlink(filepath.Join(to, member), tmp); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if err := os.Rename(tmp, dst); err != nil {
+			_ = os.Remove(tmp)
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // warnEdits puts a set-aside's note (setAsideEdits) on the result and emit.

@@ -895,6 +895,7 @@ func (s *Service) applyProfileSwitch(ctx context.Context, game *domain.Game, pla
 	// once.
 	fromInstaller.readOverridesOnce()
 	toInstaller.readOverridesOnce()
+	toInstaller.editsStay = true
 	// #633: a path a disabled mod gives up passes to the next mod in the
 	// TARGET profile's load order that stays deployed through the switch,
 	// placed by the target's Installer and recorded under the target - not

@@ -58,23 +58,33 @@ func TestEdits_AMissingEntryOrAFileInItsPlaceHasNone(t *testing.T) {
 	assert.Empty(t, editNames(t, filepath.Join(dir, "file")))
 }
 
-func TestMarkEditKept_CoversThatContentOnly(t *testing.T) {
+func TestEdits_SaysWhatWasCommitted(t *testing.T) {
 	dir := recorded(t, map[string]string{"a.ini": "a"})
 	writeMembers(t, dir, map[string]string{"a.ini": "mine"})
 	edits, err := Edits(dir)
 	require.NoError(t, err)
 	require.Len(t, edits, 1)
-	assert.False(t, edits[0].Kept)
-	require.NoError(t, MarkEditKept(dir, edits[0]))
-	edits, err = Edits(dir)
-	require.NoError(t, err)
-	require.Len(t, edits, 1)
-	assert.True(t, edits[0].Kept)
-	writeMembers(t, dir, map[string]string{"a.ini": "mine again"})
-	edits, err = Edits(dir)
-	require.NoError(t, err)
-	require.Len(t, edits, 1)
-	assert.False(t, edits[0].Kept, "a later edit is a new one")
+	assert.Equal(t, "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb", edits[0].Was, "sha256 of a")
+}
+
+func TestEntryOf_IsTheNearestEntryAbove(t *testing.T) {
+	dir := recorded(t, map[string]string{"in/a.ini": "a"})
+	got, member, ok := EntryOf(filepath.Join(dir, "in", "a.ini"))
+	require.True(t, ok)
+	assert.Equal(t, dir, got)
+	assert.Equal(t, filepath.Join("in", "a.ini"), member)
+	_, _, ok = EntryOf(filepath.Join(t.TempDir(), "a.ini"))
+	assert.False(t, ok)
+}
+
+// An archive can carry a modification time from the future, and extracting
+// it keeps that: not an edit.
+func TestEdits_AFutureModificationTimeIsNotAnEdit(t *testing.T) {
+	dir := t.TempDir()
+	writeMembers(t, dir, map[string]string{"a.ini": "a", "b.ini": "b", ReservedPrefix + "committed": "x"})
+	future := time.Now().Add(6 * time.Hour)
+	require.NoError(t, os.Chtimes(filepath.Join(dir, "a.ini"), future, future))
+	assert.Empty(t, editNames(t, dir))
 }
 
 // A later file of the same mod is committed over a copy of the entry: an

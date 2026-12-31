@@ -21,7 +21,6 @@ import (
 	"strings"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
-	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/db"
 )
 
@@ -288,7 +287,7 @@ func (s *Service) replacedFilesOf(ctx context.Context, game *domain.Game, profil
 // to that copy becomes a file of its own then (keepLinkedEdits, #702), so
 // the plan lists it too.
 func (s *Service) replacedFilesLeaving(ctx context.Context, game *domain.Game, profileName string, mods []domain.InstalledMod, leaves func(*domain.InstalledMod) bool, note func(ReplacedFiles) string) ([]ReplacedFiles, error) {
-	linked := map[string]map[domain.DeployPath]cache.Edit{}
+	linked := map[string]map[domain.DeployPath]shownEdit{}
 	for i := range mods {
 		if !leaves(&mods[i]) {
 			continue
@@ -310,7 +309,7 @@ func (s *Service) replacedFilesLeaving(ctx context.Context, game *domain.Game, p
 // a reset installation that acquires the mod's files again also counts a hard
 // link whose edit reached the cache (isEditedForReacquire). linked, by
 // domain.ModKey, are links that count as they are (replacedFilesLeaving).
-func (s *Service) replacedFilesJudged(ctx context.Context, game *domain.Game, profileName string, mods []domain.InstalledMod, note func(ReplacedFiles) string, estimate bool, linked map[string]map[domain.DeployPath]cache.Edit, accept func(p domain.DeployPath, j deployedJudgement) (ok, changed bool)) ([]ReplacedFiles, error) {
+func (s *Service) replacedFilesJudged(ctx context.Context, game *domain.Game, profileName string, mods []domain.InstalledMod, note func(ReplacedFiles) string, estimate bool, linked map[string]map[domain.DeployPath]shownEdit, accept func(p domain.DeployPath, j deployedJudgement) (ok, changed bool)) ([]ReplacedFiles, error) {
 	if s.db == nil || len(mods) == 0 {
 		return nil, nil
 	}

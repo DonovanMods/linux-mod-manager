@@ -149,6 +149,10 @@ func (s *Service) PlanRestoreReplaced(ctx context.Context, game *domain.Game, pr
 	}
 	gameCache := s.GetGameCache(game)
 	key := modCacheKey(game.ID, mod.Mod)
+	edited, err := editsByMember(gameCache.ModPath(key))
+	if err != nil {
+		return nil, fmt.Errorf("looking for files you edited: %w", err)
+	}
 	for _, p := range groups[0].Paths {
 		rel := p.DeployPath()
 		member, ships := members[rel]
@@ -165,6 +169,12 @@ func (s *Service) PlanRestoreReplaced(ctx context.Context, game *domain.Game, pr
 		}
 		if _, err := os.Stat(gameCache.GetFilePath(key, member)); err != nil {
 			plan.Skipped = append(plan.Skipped, RestoreSkippedPath{ReplacedPath: p, Reason: restoreSkipNoCache})
+			continue
+		}
+		if _, ok := edited[member]; ok {
+			plan.Skipped = append(plan.Skipped, RestoreSkippedPath{ReplacedPath: p, Reason: fmt.Sprintf(
+				"lmm's cached copy of it holds your change too; `lmm mod reinstall %s --source %s --reset` takes the mod's version and sets yours aside",
+				ShellQuoteArg(mod.ID), ShellQuoteArg(mod.SourceID))})
 			continue
 		}
 		st, err := readPathState(deployTarget(game, rel))
@@ -328,7 +338,7 @@ func (i *Installer) restoreOne(ctx context.Context, game *domain.Game, profileNa
 	if err := i.placeRestored(game, rel, src, dst); err != nil {
 		return err
 	}
-	if err := i.recordDeployed(ctx, game, profileName, rel, mod, i.placedFingerprint(rel, dst)); err != nil {
+	if err := i.recordDeployed(ctx, game, profileName, rel, mod, i.placedFingerprint(rel, src, dst)); err != nil {
 		return fmt.Errorf("recording it: %w", err)
 	}
 	// The path is lmm's again: a mark that a removal left it as the

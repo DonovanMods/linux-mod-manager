@@ -26,6 +26,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -935,6 +936,16 @@ func (s *Service) applyImportArchive(ctx context.Context, game *domain.Game, pro
 	// #644: every refusal has passed, so the staged tree becomes the cache
 	// entry now - replacing the one it names, under the enrichment's
 	// identity.
+	// #702: importing another version leaves the installed one's entry.
+	was, werr := s.GetInstalledMod(ctx, finalKey.SourceID, finalKey.ModID, game.ID, profileName)
+	if werr != nil && !errors.Is(werr, domain.ErrModNotFound) {
+		return result, fmt.Errorf("reading the installed mod: %w", werr)
+	}
+	if werr == nil {
+		if err := installer.keepLinkedEdits(ctx, game, profileName, &was.Mod, s.cachedEntryDir(game, was), inOrLike(game, staged.cache, staged.key)); err != nil {
+			return result, fmt.Errorf("import failed: %w", err)
+		}
+	}
 	editNotes, err := s.keepEditsOverwritten(ctx, game, installer, finalKey, staged.path())
 	for _, n := range editNotes {
 		warn("%s", n)
@@ -961,6 +972,15 @@ func (s *Service) applyImportArchive(ctx context.Context, game *domain.Game, pro
 	// Only the files the deploy wrote are deployed (#466 review D7, #476):
 	// a path it left in place is reported, not counted.
 	result.Deployed = max(0, result.Deployed-installer.lastSkipped)
+	if werr == nil && modCacheKey(game.ID, was.Mod) != finalKey {
+		kept, err := s.setAsideLeft(ctx, game, modCacheKey(game.ID, was.Mod))
+		if err != nil {
+			kept = fmt.Sprintf("%v; they are still in lmm's cached copy of %s", err, was.Version)
+		}
+		if kept != "" {
+			warn("%s", kept)
+		}
+	}
 
 	installedMod := &domain.InstalledMod{
 		Mod:          *result.Mod,

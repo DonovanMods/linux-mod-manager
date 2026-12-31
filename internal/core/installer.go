@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -87,6 +88,15 @@ type Installer struct {
 	// instead (rememberKept), where every Installer of the running flow
 	// sees it - `lmm deploy --purge` purges and deploys through two.
 	keptUser map[domain.DeployPath]keptFile
+
+	// placedEdits finds the edits of the entry a flow is placing files from,
+	// made anew by each Install and replace.
+	placedEdits *editFinder
+
+	// editsStay says the running flow leaves the entry it replaces to the
+	// profile that has it - a profile switch - and the user's edits of it
+	// with it, so its links are not turned into files (#702).
+	editsStay bool
 
 	// editsSetAside says the running flow already copied the user's edits
 	// aside - a reset installation - so its replace puts the mod's own
@@ -687,9 +697,28 @@ func (i *Installer) place(game *domain.Game, file domain.DeployPath, srcPath, ds
 // place just wrote at dstPath: an overridden copy's own under every link
 // method (#630) - it is a regular file even under symlink - and otherwise
 // deployedFingerprint's.
-func (i *Installer) placedFingerprint(file domain.DeployPath, dstPath string) *db.FileFingerprint {
+//
+// srcPath is the cached copy it was placed from. One the user edited (#702,
+// through a symlink, before the game's link method changed) is recorded with
+// the mod's own checksum, not its own: the file is then the user's, as an
+// edited copy is.
+func (i *Installer) placedFingerprint(file domain.DeployPath, srcPath, dstPath string) *db.FileFingerprint {
 	if _, ok := i.placing.content(file); !ok {
-		return i.deployedFingerprint(dstPath)
+		fp := i.deployedFingerprint(dstPath)
+		if fp == nil {
+			return nil
+		}
+		if i.placedEdits == nil {
+			i.placedEdits = newEditFinder()
+		}
+		e, ok, err := i.placedEdits.at(srcPath)
+		if err != nil {
+			i.log.Warn("could not check whether a deployed file is one you edited", "path", dstPath, "err", err)
+		}
+		if ok && e.Sum == fp.Checksum {
+			return &db.FileFingerprint{Checksum: cmp.Or(e.Was, "edited"), Size: fp.Size}
+		}
+		return fp
 	}
 	// #631: remembered, so an apply under the copy method finds the copy
 	// once the override is gone without hashing every deployed file.
@@ -878,6 +907,7 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 	var deployed []domain.DeployPath
 	i.lastSkipped = 0
 	i.placing = i.overridesFor(game, profileName)
+	i.placedEdits = newEditFinder()
 	for _, item := range files {
 		file := item.path
 		select {
@@ -944,7 +974,7 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 
 		// Track file ownership in database (for conflict detection)
 		if i.db != nil {
-			if err := i.recordDeployed(ctx, game, profileName, file, mod, i.placedFingerprint(file, dstPath)); err != nil {
+			if err := i.recordDeployed(ctx, game, profileName, file, mod, i.placedFingerprint(file, srcPath, dstPath)); err != nil {
 				// Roll back only the file that failed to track; leave previously
 				// deployed+tracked files and DB records intact.
 				rollbackErr := i.rollbackDeploy(game, []domain.DeployPath{file})
@@ -1026,6 +1056,7 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 		return err
 	}
 	i.placing = i.overridesFor(game, profileName)
+	i.placedEdits = newEditFinder()
 	oldListing, err := oldCache.ListFiles(cache.Key{GameID: game.ID, SourceID: oldMod.SourceID, ModID: oldMod.ID, Version: oldMod.Version, Variant: oldMod.Variant})
 	if err != nil {
 		return fmt.Errorf("listing old cached files: %w", err)
@@ -1051,9 +1082,9 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 	// entry, which this replace takes the game's links off: it becomes a
 	// file of its own first, which the loops below leave as the user's. An
 	// entry replaced by itself keeps the edit, and its link.
-	newKey := modCacheKey(game.ID, *newMod)
-	if oldDir := oldCache.ModPath(modCacheKey(game.ID, *oldMod)); oldDir != newCache.ModPath(newKey) {
-		if err := i.keepLinkedEdits(ctx, game, profileName, oldMod, oldDir, sameContent(game, newCache, newKey)); err != nil {
+	if !i.editsStay {
+		if err := i.keepLinkedEdits(ctx, game, profileName, oldMod, oldCache.ModPath(modCacheKey(game.ID, *oldMod)),
+			inOrLike(game, newCache, modCacheKey(game.ID, *newMod))); err != nil {
 			return err
 		}
 	}
@@ -1277,7 +1308,7 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 			return fmt.Errorf("deploying %s: %w", file, err)
 		}
 		replacedOrAdded = append(replacedOrAdded, file)
-		fingerprints[file] = i.placedFingerprint(file, dstPath)
+		fingerprints[file] = i.placedFingerprint(file, srcPath, dstPath)
 		if i.afterLink != nil {
 			i.afterLink(file.String())
 		}

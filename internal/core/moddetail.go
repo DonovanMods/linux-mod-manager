@@ -46,8 +46,9 @@ type ModDetail struct {
 	// Mod.Description above, source.ChangelogProvider's contract requires
 	// plain text, so this field never needs its own sanitization pass.
 	Changelog string `json:"changelog,omitzero"`
-	// HasSetAside reports that a reset installation set aside files of this mod
-	// that are still in lmm's set-aside store (#689), installed or not, so
+	// HasSetAside reports that files of this mod are in lmm's set-aside store
+	// - a reset installation's (#689), or ones the user edited (#702) -
+	// installed or not, so
 	// the web UI offers "Restore set-aside files…" (`lmm mod
 	// restore-set-aside`). omitzero.
 	HasSetAside bool `json:"has_set_aside,omitzero"`

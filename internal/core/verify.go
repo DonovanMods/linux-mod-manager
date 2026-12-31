@@ -1281,11 +1281,11 @@ func deployedModifiedRemedy(sharesCache bool) string {
 
 // editedThroughLinkNote is a VerifyStatusDeployedModified row's note for a
 // file edited through lmm's symlink (#702).
-const editedThroughLinkNote = "you changed it through lmm's link, so lmm keeps your version, updates included"
+const editedThroughLinkNote = "it was changed through lmm's link, so lmm keeps this version of it, updates included"
 
 // editedThroughLinkRemedy is its remedy.
 func editedThroughLinkRemedy(sourceID, modID string) string {
-	return fmt.Sprintf("nothing needs doing to keep it; `lmm mod reinstall %s --source %s --reset` sets your version aside and takes the mod's", ShellQuoteArg(modID), ShellQuoteArg(sourceID))
+	return fmt.Sprintf("nothing needs doing to keep it; `lmm mod reinstall %s --source %s --reset` sets it aside and takes the mod's", ShellQuoteArg(modID), ShellQuoteArg(sourceID))
 }
 
 // deployedContentPass reports every file this profile deployed, under the
@@ -1327,7 +1327,7 @@ func (r *verifyRun) deployedContentPass(installedMods []domain.InstalledMod) err
 	}
 	// #702: a file edited through lmm's link is an edit of the cached copy
 	// it leads to, which is still lmm's own link to look at.
-	edited := map[string]map[domain.DeployPath]cache.Edit{}
+	edited := map[string]map[domain.DeployPath]shownEdit{}
 	for i, m := range installedMods {
 		if r.opts.ModFilter != "" && m.ID != r.opts.ModFilter {
 			continue

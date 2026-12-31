@@ -2823,6 +2823,14 @@ func (s *Service) fillPrimaryCache(ctx context.Context, game *domain.Game, plan 
 		newKey := modCacheKey(game.ID, mod)
 		// Built beside any entry of that variant already there and swapped
 		// in, so a failed publish leaves it as it was (PublishMod).
+		// #702: that entry may hold edits another profile made.
+		notes, err := s.keepEditsOverwritten(ctx, game, st.installer, newKey, downloadCache.ModPath(newKey))
+		for _, n := range notes {
+			result.warnEdits(emit, modScope, n)
+		}
+		if err != nil {
+			return st, err
+		}
 		if err := downloadCache.PublishMod(ctx, live, newKey); err != nil {
 			return st, fmt.Errorf("publishing the reinstalled tree: %w", err)
 		}

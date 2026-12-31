@@ -81,8 +81,9 @@ reinstall <mod-id>` puts the installed version's files back from the
   behind, your version becomes a file of its own in the game folder; the
   plan and the result say so, and `lmm mod restore` takes the mod's
   version instead. Where no file stays in the game - uninstalling the mod,
-  or removing an old version from the cache - your version goes to the
-  set-aside folder and a warning names it. `lmm verify` lists files edited
+  updating one that is turned off, or removing an old version from the
+  cache - your version goes to the set-aside folder and a warning names
+  it. Changing a game's link method keeps an edited file yours too. `lmm verify` lists files edited
   this way. For mods cached before this release, lmm goes by when each
   file was last written.
 

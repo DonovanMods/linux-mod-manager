@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -24,10 +25,10 @@ import (
 //
 // The body is sumsHeader, then one line per member:
 //
-//	<sha256> <size> <mtime ns> <sha256 of the edit already kept elsewhere> <member>
+//	<sha256> <size> <mtime ns> <member>
 //
-// "-" stands for a checksum there is none of: in the first field, a member
-// known to be edited whose committed content is not known.
+// "-" for the checksum is a member known to be edited whose committed
+// content is not known.
 const SumsName = ReservedPrefix + "sums"
 
 const (
@@ -46,7 +47,6 @@ type memberSum struct {
 	sum   string
 	size  int64
 	mtime int64
-	kept  string
 }
 
 // Edit is one member of an entry changed since lmm committed it.
@@ -58,9 +58,8 @@ type Edit struct {
 	Sum string
 	// Size is its size now.
 	Size int64
-	// Kept reports that this very content was kept somewhere else already
-	// (MarkEditKept), so losing the entry does not lose it.
-	Kept bool
+	// Was is the sha256 of the content lmm committed, "" when no record says.
+	Was string
 }
 
 // Edits lists the members of the entry at dir that were changed after lmm
@@ -106,7 +105,7 @@ func Edits(dir string) ([]Edit, error) {
 			return nil, err
 		}
 		if sum != rec.sum {
-			edits = append(edits, Edit{Member: m, Sum: sum, Size: info.Size(), Kept: sum == rec.kept})
+			edits = append(edits, Edit{Member: m, Sum: sum, Size: info.Size(), Was: strings.TrimPrefix(rec.sum, noSum)})
 		}
 	}
 	legacy, err := legacyEdits(dir, unrecorded, len(members))
@@ -123,7 +122,7 @@ func Edits(dir string) ([]Edit, error) {
 		if err != nil {
 			return nil, err
 		}
-		edits = append(edits, Edit{Member: m, Sum: sum, Size: info.Size(), Kept: sum == sums[m].kept})
+		edits = append(edits, Edit{Member: m, Sum: sum, Size: info.Size()})
 	}
 	slices.SortFunc(edits, func(a, b Edit) int { return strings.Compare(a.Member, b.Member) })
 	return edits, nil
@@ -164,7 +163,11 @@ func legacyEdits(dir string, unrecorded []string, total int) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("checking cached file: %w", err)
 		}
-		if info.ModTime().After(committed.Add(legacyEditSlack)) {
+		// The inode's change time too, which nothing but a real write or
+		// rename sets: an archive can carry a modification time from the
+		// future, and extracting it keeps that.
+		since := committed.Add(legacyEditSlack)
+		if info.ModTime().After(since) && changeTime(info).After(since) {
 			late = append(late, m)
 		}
 	}
@@ -172,6 +175,29 @@ func legacyEdits(dir string, unrecorded []string, total int) ([]string, error) {
 		return nil, nil
 	}
 	return late, nil
+}
+
+// changeTime is when info's inode last changed, its modification time where
+// the platform does not say.
+func changeTime(info fs.FileInfo) time.Time {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return time.Unix(st.Ctim.Unix())
+	}
+	return info.ModTime()
+}
+
+// EntryOf is the entry the file at path belongs to and its member name
+// there: the nearest directory above it that holds an entry's bookkeeping.
+func EntryOf(path string) (dir, member string, ok bool) {
+	path = filepath.Clean(path)
+	for dir = filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		for _, marker := range []string{SumsName, KeyMarkerName, CommittedName} {
+			if info, err := os.Lstat(filepath.Join(dir, marker)); err == nil && info.Mode().IsRegular() {
+				return dir, strings.TrimPrefix(path, dir+string(os.PathSeparator)), true
+			}
+		}
+	}
+	return "", "", false
 }
 
 // RecordSums records the members of stage, the directory about to become
@@ -220,7 +246,7 @@ func RecordSums(stage, entry string, fresh func(member string) bool) error {
 		}
 		rec := memberSum{size: info.Size(), mtime: info.ModTime().UnixNano()}
 		if carried {
-			rec.sum, rec.kept = old[m].sum, old[m].kept
+			rec.sum = old[m].sum
 		}
 		if rec.sum == "" {
 			if rec.sum, err = sha256File(path); err != nil {
@@ -269,26 +295,6 @@ func MoveSums(src, dst string, rewrite func(member string) (string, bool)) error
 	return writeSums(dst, moved)
 }
 
-// MarkEditKept records that the content e found at its member of the entry
-// at dir was kept somewhere else, so later flows need not keep it again. A
-// later edit of the member is a new one.
-func MarkEditKept(dir string, e Edit) error {
-	sums, err := readSums(dir)
-	if err != nil {
-		return err
-	}
-	if sums == nil {
-		sums = map[string]memberSum{}
-	}
-	rec := sums[e.Member]
-	if rec.sum == "" {
-		rec.sum = noSum
-	}
-	rec.kept = e.Sum
-	sums[e.Member] = rec
-	return writeSums(dir, sums)
-}
-
 // readSums reads dir's record; nil when it has none. A line it cannot read
 // is skipped, and a body in another format is no record: those members
 // fall back to legacyEdits.
@@ -306,8 +312,8 @@ func readSums(dir string) (map[string]memberSum, error) {
 	}
 	sums := make(map[string]memberSum, len(lines))
 	for _, line := range lines[1:] {
-		f := strings.SplitN(line, " ", 5)
-		if len(f) != 5 {
+		f := strings.SplitN(line, " ", 4)
+		if len(f) != 4 {
 			continue
 		}
 		size, err1 := strconv.ParseInt(f[1], 10, 64)
@@ -315,11 +321,7 @@ func readSums(dir string) (map[string]memberSum, error) {
 		if err1 != nil || err2 != nil {
 			continue
 		}
-		rec := memberSum{sum: f[0], size: size, mtime: mtime}
-		if f[3] != noSum {
-			rec.kept = f[3]
-		}
-		sums[filepath.FromSlash(f[4])] = rec
+		sums[filepath.FromSlash(f[3])] = memberSum{sum: f[0], size: size, mtime: mtime}
 	}
 	return sums, nil
 }
@@ -338,14 +340,12 @@ func writeSums(dir string, sums map[string]memberSum) error {
 	b.WriteString(sumsHeader + "\n")
 	for _, m := range names {
 		rec := sums[m]
-		kept := rec.kept
-		if kept == "" {
-			kept = noSum
-		}
-		fmt.Fprintf(&b, "%s %d %d %s %s\n", rec.sum, rec.size, rec.mtime, kept, filepath.ToSlash(m))
+		fmt.Fprintf(&b, "%s %d %d %s\n", rec.sum, rec.size, rec.mtime, filepath.ToSlash(m))
 	}
 	path := filepath.Join(dir, SumsName)
-	if err := os.WriteFile(path+".new", []byte(b.String()), 0o644); err != nil {
+	// Synced, as the markers beside it are: a crash must not leave an empty
+	// record of an edit.
+	if err := writeSynced(path+".new", []byte(b.String())); err != nil {
 		return fmt.Errorf("writing cache checksums: %w", err)
 	}
 	if err := os.Rename(path+".new", path); err != nil {
