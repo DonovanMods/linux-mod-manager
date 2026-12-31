@@ -217,11 +217,12 @@ func TestE2E_CardFootersFitOneLine(t *testing.T) {
 // controls grew had cut it off mid-word. Both sides are the input's own
 // geometry - the placeholder measured in the input's computed font against
 // its content box, taken from its outer box because Chrome 159's clientWidth
-// of a text field leaves the padding out and older ones' does not (#691) - so it holds in whatever face the host draws it in. In a
-// face too wide for one row the bar wraps rather than clipping it (#521), and
-// still never reaches past the page; typing (which adds the clear and
-// "search sources" controls) does not change the search's footprint, so
-// the bar does not re-wrap under the cursor.
+// of a text field leaves the padding out and older ones' does not (#691) - so
+// it holds in whatever face the host draws it in. In a face too wide for one
+// row the bar wraps rather than clipping it (#521), and still never reaches
+// past the page; typing (which adds the clear and "search sources" controls)
+// does not change the search's footprint, so the bar does not re-wrap under
+// the cursor.
 func TestE2E_OmnibarPlaceholderShowsWhole(t *testing.T) {
 	f := newE2EFixtureWithAttention(t)
 
