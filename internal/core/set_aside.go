@@ -511,10 +511,16 @@ func copyToTemp(src, dir string) (tmp string, err error) {
 
 // pruneEmptyLeftoverDirs removes the folders moving files emptied: each
 // moved file's folder, then its parents, while empty - stopping at a deploy
-// root, and at any folder lmm holds a baseline for (one it deploys into,
-// whose emptiness is the uninstall's to judge).
+// root, at any folder lmm holds a baseline for (one it deploys into, whose
+// emptiness is the uninstall's to judge), and at one where the game's mods
+// install (gamesOwnFolder).
 func (s *Service) pruneEmptyLeftoverDirs(game *domain.Game, files []SetAsideFile) {
 	ctx := context.Background()
+	ad, err := s.AdapterFor(game)
+	if err != nil {
+		ad = nil
+	}
+	keep := gamesOwnFolder(ctx, s.db, s.logger(), game, ad)
 	seen := map[string]bool{}
 	for _, f := range files {
 		root := deployRootDir(game, f.DeployPath())
@@ -527,6 +533,9 @@ func (s *Service) pruneEmptyLeftoverDirs(game *domain.Game, files []SetAsideFile
 			}
 			seen[dir] = true
 			if b, err := s.db.DirBaseline(ctx, game.ID, dir); err != nil || b != nil {
+				break
+			}
+			if keep != nil && keep(dir) {
 				break
 			}
 			if err := removeEmptyDir(ctx, s.db, s.logger(), game.ID, dir); err != nil {

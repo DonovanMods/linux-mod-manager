@@ -46,6 +46,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/linker"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/db"
@@ -352,13 +353,47 @@ func forgetBaselines(ctx context.Context, database *db.DB, log *slog.Logger, gam
 // beneath root: linker.CleanupEmptyDirs over the removed paths (relative to
 // root), then each removed directory's baseline forgotten. It returns the
 // directories removed.
-func removeEmptyDirs(ctx context.Context, database *db.DB, log *slog.Logger, gameID, root string, removed []string) []string {
+//
+// keep, when set, names a directory to leave, empty or not.
+func removeEmptyDirs(ctx context.Context, database *db.DB, log *slog.Logger, gameID, root string, removed []string, keep func(dir string) bool) []string {
 	if len(removed) == 0 {
 		return nil
 	}
-	dirs := linker.CleanupEmptyDirs(root, removed)
+	dirs := linker.CleanupEmptyDirsExcept(root, removed, keep)
 	forgetBaselines(ctx, database, log, gameID, dirs)
 	return dirs
+}
+
+// gamesOwnFolder is cleanupRemoved's keep: a folder where game's mods
+// install (adapter.StructuralDirs) that lmm has no record of creating - or
+// one made again since in the place of a folder it created. It is
+// the game's or the user's, and on Linux its name is all that says how the
+// game spells it - with Paks/mods gone, the next mod would go to a second
+// folder, Paks/Mods (#699). Nil when the adapter names no such folders.
+func gamesOwnFolder(ctx context.Context, database *db.DB, log *slog.Logger, game *domain.Game, ad adapter.GameAdapter) func(dir string) bool {
+	sd, ok := ad.(adapter.StructuralDirs)
+	if !ok || database == nil {
+		return nil
+	}
+	return func(dir string) bool {
+		if !structuralDir(sd, game, dir) {
+			return false
+		}
+		b, err := database.DirBaseline(context.WithoutCancel(ctx), game.ID, dir)
+		if err != nil {
+			log.Warn("could not read an emptied folder's baseline; leaving it", "dir", dir, "err", err)
+			return true
+		}
+		if b == nil || !b.Created {
+			return true
+		}
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return true
+		}
+		dev, ino := dirIdentityOf(info)
+		return dev != 0 && b.Dev != 0 && (dev != b.Dev || ino != b.Ino)
+	}
 }
 
 // removeEmptyDir removes the one empty directory dir (os.Remove: a
@@ -373,8 +408,9 @@ func removeEmptyDir(ctx context.Context, database *db.DB, log *slog.Logger, game
 
 // cleanupRemoved removes the directories game's removal of the deployed
 // paths in removed emptied, under whichever root each path deploys to, and
-// forgets their baselines; it returns the directories removed.
-func cleanupRemoved(ctx context.Context, database *db.DB, log *slog.Logger, game *domain.Game, removed []domain.DeployPath) (dirs []string) {
+// forgets their baselines; it returns the directories removed. ad is game's
+// adapter, whose own folders stay (gamesOwnFolder).
+func cleanupRemoved(ctx context.Context, database *db.DB, log *slog.Logger, game *domain.Game, ad adapter.GameAdapter, removed []domain.DeployPath) (dirs []string) {
 	var mod, root []string
 	for _, p := range removed {
 		switch p.Root {
@@ -384,9 +420,10 @@ func cleanupRemoved(ctx context.Context, database *db.DB, log *slog.Logger, game
 			mod = append(mod, filepath.FromSlash(p.Rel))
 		}
 	}
-	dirs = append(dirs, removeEmptyDirs(ctx, database, log, game.ID, game.ModPath, mod)...)
+	keep := gamesOwnFolder(ctx, database, log, game, ad)
+	dirs = append(dirs, removeEmptyDirs(ctx, database, log, game.ID, game.ModPath, mod, keep)...)
 	if game.InstallPath != "" {
-		dirs = append(dirs, removeEmptyDirs(ctx, database, log, game.ID, game.InstallPath, root)...)
+		dirs = append(dirs, removeEmptyDirs(ctx, database, log, game.ID, game.InstallPath, root, keep)...)
 	}
 	return dirs
 }
@@ -423,4 +460,13 @@ func (s *Service) forgetUnusedBaselines(ctx context.Context, game *domain.Game) 
 		}
 	}
 	forgetBaselines(ctx, s.db, s.logger(), game.ID, unused)
+}
+
+// adapterOrNil is game's adapter, nil when it names one lmm does not have.
+func (s *Service) adapterOrNil(game *domain.Game) adapter.GameAdapter {
+	ad, err := s.AdapterFor(game)
+	if err != nil {
+		return nil
+	}
+	return ad
 }

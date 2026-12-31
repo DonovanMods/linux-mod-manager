@@ -83,9 +83,17 @@ reinstall <mod-id>` puts the installed version's files back from the
   version instead. Where no file stays in the game - uninstalling the mod,
   updating one that is turned off, or removing an old version from the
   cache - your version goes to the set-aside folder and a warning names
-  it. Changing a game's link method keeps an edited file yours too. `lmm verify` lists files edited
-  this way. For mods cached before this release, lmm goes by when each
-  file was last written.
+  it. Changing a game's link method keeps an edited file yours too.
+  `lmm verify` lists files edited this way. For mods cached before this
+  release, lmm goes by when each file was last written.
+
+- **An emptied pak folder keeps the game's spelling (#699).** Removing the
+  last mod from a folder where a game's mods install, such as an Unreal
+  game's `Content/Paks/mods`, removed the folder too, and the next pak went
+  to a second folder, `Paks/Mods`. lmm now removes such a folder only when
+  its own records say it created it. This holds for every game whose adapter
+  names its mod folders. A folder an earlier version of lmm created may stay
+  behind empty, as lmm has no record of that.
 
 - **"Open on Nexus Mods" on a search result opens the mod's page (#696).**
   A NexusMods search hit linked to `nexusmods.com//mods/<id>`, without the

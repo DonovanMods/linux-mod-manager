@@ -36,7 +36,7 @@ func TestDirectoryRemovalsForgetTheirBaselines(t *testing.T) {
 		}
 		src, err := os.ReadFile(f)
 		require.NoError(t, err)
-		if !strings.Contains(string(src), "linker.CleanupEmptyDirs(") {
+		if !strings.Contains(string(src), "linker.CleanupEmptyDirs(") && !strings.Contains(string(src), "linker.CleanupEmptyDirsExcept(") {
 			continue
 		}
 		if _, ok := cleanupEmptyDirsExempt[f]; ok {
