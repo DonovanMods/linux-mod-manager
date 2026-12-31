@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -471,42 +472,43 @@ func (d *DB) DeleteDeployedFiles(ctx context.Context, gameID, profileName, sourc
 // so it leaves those rows for the purge that does - and every row for one
 // of the relative paths in keepPaths: files the uninstall could not judge
 // (#466), whose records must not change.
+//
+// The rows to delete are picked here rather than in the statement: a list of
+// thousands of kept paths is more variables than SQLite takes, and an
+// exclusion cannot be split into several statements (#703).
 func (d *DB) DeleteDeployedFilesExcept(ctx context.Context, gameID, profileName, sourceID, modID string, keepRoots []string, keepPaths []domain.DeployPath) error {
 	if len(keepRoots) == 0 && len(keepPaths) == 0 {
 		return d.DeleteDeployedFiles(ctx, gameID, profileName, sourceID, modID)
 	}
-	query := `
-		DELETE FROM deployed_files
-		WHERE game_id = ? AND profile_name = ? AND source_id = ? AND mod_id = ?`
-	args := []any{gameID, profileName, sourceID, modID}
-	notIn := func(column string, values []string) {
-		if len(values) == 0 {
-			return
-		}
-		query += fmt.Sprintf(" AND %s NOT IN (%s)", column, strings.TrimSuffix(strings.Repeat("?,", len(values)), ","))
-		for _, v := range values {
-			args = append(args, v)
-		}
+	records, err := d.DeployedFileRecordsForMod(ctx, gameID, profileName, sourceID, modID)
+	if err != nil {
+		return err
 	}
-	notIn("COALESCE(mod_path, '')", keepRoots)
-	// The kept paths, one NOT IN per root: a clause per path nests one
-	// expression per path, and SQLite refuses a tree over 1000 deep.
-	byRoot := map[domain.DeployRoot][]string{}
+	keep := make(map[domain.DeployPath]bool, len(keepPaths))
 	for _, p := range keepPaths {
-		byRoot[p.Root] = append(byRoot[p.Root], p.Rel)
+		keep[p] = true
 	}
-	for _, root := range domain.DeployRoots() {
-		rels := byRoot[root]
-		if len(rels) == 0 {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("deleting deployed files: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // rollback after commit is a no-op
+	stmt, err := tx.PrepareContext(ctx, `
+		DELETE FROM deployed_files
+		WHERE game_id = ? AND profile_name = ? AND root = ? AND relative_path = ? AND source_id = ? AND mod_id = ?`)
+	if err != nil {
+		return fmt.Errorf("deleting deployed files: %w", err)
+	}
+	defer stmt.Close() //nolint:errcheck // closed with the transaction
+	for _, r := range records {
+		if keep[r.Path] || slices.Contains(keepRoots, r.ModPath) {
 			continue
 		}
-		query += fmt.Sprintf(" AND NOT (root = ? AND relative_path IN (%s))", strings.TrimSuffix(strings.Repeat("?,", len(rels)), ","))
-		args = append(args, root.String())
-		for _, rel := range rels {
-			args = append(args, rel)
+		if _, err := stmt.ExecContext(ctx, gameID, profileName, r.Path.Root.String(), r.Path.Rel, sourceID, modID); err != nil {
+			return fmt.Errorf("deleting deployed files: %w", err)
 		}
 	}
-	if _, err := d.ExecContext(ctx, query, args...); err != nil {
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("deleting deployed files: %w", err)
 	}
 	return nil
@@ -609,37 +611,45 @@ func (d *DB) GetDeployedFilesForMod(ctx context.Context, gameID, profileName, so
 	return paths, rows.Err()
 }
 
-// CheckFileConflicts checks which of the given paths are already owned by other mods.
-// Returns a slice of conflicts (empty if no conflicts).
-func (d *DB) CheckFileConflicts(ctx context.Context, gameID, profileName string, paths []domain.DeployPath) (conflicts []FileConflict, err error) {
-	if len(paths) == 0 {
-		return nil, nil
-	}
+// conflictBatch is how many paths CheckFileConflicts asks about in one
+// query: SQLite takes at most 32766 variables in a statement (#703).
+const conflictBatch = 10_000
 
-	// One IN clause per root the paths name.
-	byRoot := map[domain.DeployRoot][]any{}
+// CheckFileConflicts checks which of the given paths are already owned by
+// other mods. Returns a slice of conflicts, one per path in path order
+// (empty if no conflicts).
+func (d *DB) CheckFileConflicts(ctx context.Context, gameID, profileName string, paths []domain.DeployPath) (conflicts []FileConflict, err error) {
+	byRoot := map[domain.DeployRoot][]string{}
 	for _, p := range paths {
 		byRoot[p.Root] = append(byRoot[p.Root], p.Rel)
 	}
-	args := []any{gameID, profileName}
-	var clauses []string
+	// Root by root, each root's paths sorted and named once: so the batches'
+	// answers, one after the other, are in path order.
 	for _, root := range domain.DeployRoots() {
 		rels := byRoot[root]
-		if len(rels) == 0 {
-			continue
+		slices.Sort(rels)
+		for batch := range slices.Chunk(slices.Compact(rels), conflictBatch) {
+			found, err := d.conflictsAmong(ctx, gameID, profileName, root, batch)
+			if err != nil {
+				return nil, err
+			}
+			conflicts = append(conflicts, found...)
 		}
-		clauses = append(clauses, fmt.Sprintf("(root = ? AND relative_path IN (%s))", strings.TrimSuffix(strings.Repeat("?,", len(rels)), ",")))
-		args = append(args, root.String())
-		args = append(args, rels...)
 	}
+	return conflicts, nil
+}
 
-	query := fmt.Sprintf(`
-		SELECT root, relative_path, source_id, mod_id FROM deployed_files
-		WHERE game_id = ? AND profile_name = ? AND (%s)
-		ORDER BY %s
-	`, strings.Join(clauses, " OR "), orderByPath)
-
-	rows, err := d.QueryContext(ctx, query, args...)
+// conflictsAmong is CheckFileConflicts for one batch of paths under root.
+func (d *DB) conflictsAmong(ctx context.Context, gameID, profileName string, root domain.DeployRoot, rels []string) (conflicts []FileConflict, err error) {
+	args := []any{gameID, profileName, root.String()}
+	for _, rel := range rels {
+		args = append(args, rel)
+	}
+	rows, err := d.QueryContext(ctx, fmt.Sprintf(`
+		SELECT relative_path, source_id, mod_id FROM deployed_files
+		WHERE game_id = ? AND profile_name = ? AND root = ? AND relative_path IN (%s)
+		ORDER BY relative_path
+	`, strings.TrimSuffix(strings.Repeat("?,", len(rels)), ",")), args...)
 	if err != nil {
 		return nil, fmt.Errorf("checking conflicts: %w", err)
 	}
@@ -650,13 +660,9 @@ func (d *DB) CheckFileConflicts(ctx context.Context, gameID, profileName string,
 	}()
 
 	for rows.Next() {
-		var c FileConflict
-		var root string
-		if err := rows.Scan(&root, &c.Path.Rel, &c.SourceID, &c.ModID); err != nil {
+		c := FileConflict{Path: domain.DeployPath{Root: root}}
+		if err := rows.Scan(&c.Path.Rel, &c.SourceID, &c.ModID); err != nil {
 			return nil, fmt.Errorf("scanning conflict: %w", err)
-		}
-		if c.Path.Root, err = scanRoot(root); err != nil {
-			return nil, err
 		}
 		conflicts = append(conflicts, c)
 	}

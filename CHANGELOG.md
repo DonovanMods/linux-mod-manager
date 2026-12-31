@@ -72,6 +72,9 @@ reinstall <mod-id>` puts the installed version's files back from the
 
 ### Fixed
 
+- **A mod with more than about 32,000 files can be installed (#703).** The
+  check for files other mods own failed with "too many SQL variables", so
+  the install or import stopped there.
 - **A failed update puts back files that were still in their old place
   (#700).** After a game's folder rules change, a mod's files stay where they
   were until the next deploy. An update that failed in between removed them
