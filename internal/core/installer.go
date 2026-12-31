@@ -1349,7 +1349,7 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 	// the last in its folder. Pruned as Uninstall prunes, and here because
 	// only now is it settled what stays: the new files, a restored original
 	// and a handed-on path each keep their folder.
-	cleanupRemoved(ctx, i.db, i.log, game, pathsOf(removedOld))
+	cleanupRemoved(ctx, i.db, i.log, game, i.adapter, pathsOf(removedOld))
 
 	return nil
 }
@@ -1418,7 +1418,7 @@ func (i *Installer) ReconcileMissingCacheDepartures(ctx context.Context, game *d
 		}
 		i.restoreReplacedOriginal(file, dst)
 	}
-	cleanupRemoved(ctx, i.db, i.log, game, removed) // #697
+	cleanupRemoved(ctx, i.db, i.log, game, i.adapter, removed) // #697
 	return errors.Join(errs...)
 }
 
@@ -1657,7 +1657,7 @@ func (i *Installer) uninstallReporting(ctx context.Context, game *domain.Game, m
 	}
 	// Pruned even on failure: the paths in removed are gone either way, so
 	// the directories they emptied are lmm's to tidy either way.
-	cleanupRemoved(ctx, i.db, i.log, game, removed)
+	cleanupRemoved(ctx, i.db, i.log, game, i.adapter, removed)
 	return err
 }
 

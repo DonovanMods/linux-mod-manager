@@ -81,6 +81,12 @@ func New(method domain.LinkMethod) Linker {
 // It returns the directories it removed, absolute, in the order it removed
 // them (#689: core drops each one's deploy-time baseline).
 func CleanupEmptyDirs(basePath string, removedFiles []string) (removedDirs []string) {
+	return CleanupEmptyDirsExcept(basePath, removedFiles, nil)
+}
+
+// CleanupEmptyDirsExcept is CleanupEmptyDirs leaving any empty directory
+// keep (nil: none) reports, given absolute, and so everything above it.
+func CleanupEmptyDirsExcept(basePath string, removedFiles []string, keep func(dir string) bool) (removedDirs []string) {
 	if basePath == "" {
 		return nil
 	}
@@ -99,7 +105,7 @@ func CleanupEmptyDirs(basePath string, removedFiles []string) (removedDirs []str
 		}
 		for dir := filepath.Dir(path); strings.HasPrefix(dir, prefix); dir = filepath.Dir(dir) {
 			entries, err := os.ReadDir(dir)
-			if err != nil || len(entries) > 0 {
+			if err != nil || len(entries) > 0 || (keep != nil && keep(dir)) {
 				break
 			}
 			if err := os.Remove(dir); err != nil {

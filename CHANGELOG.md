@@ -72,6 +72,13 @@ reinstall <mod-id>` puts the installed version's files back from the
 
 ### Fixed
 
+- **An emptied pak folder keeps the game's spelling (#699).** Removing the
+  last mod from a folder where a game's mods install, such as an Unreal
+  game's `Content/Paks/mods`, removed the folder too, and the next pak went
+  to a second folder, `Paks/Mods`. lmm now removes such a folder only when
+  its own records say it created it. This holds for every game whose adapter
+  names its mod folders.
+
 - **"Open on Nexus Mods" on a search result opens the mod's page (#696).**
   A NexusMods search hit linked to `nexusmods.com//mods/<id>`, without the
   game, in every game, and a mod installed from a search result kept that

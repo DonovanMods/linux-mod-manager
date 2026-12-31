@@ -405,7 +405,7 @@ func (r *verifyRun) removeNestedLeftovers(tree nestedLoaderTree) {
 			removed = append(removed, path)
 		}
 	}
-	removeEmptyDirs(context.Background(), r.svc.db, r.svc.logger(), r.game.ID, plugins, removed)
+	removeEmptyDirs(context.Background(), r.svc.db, r.svc.logger(), r.game.ID, plugins, removed, nil)
 
 	if err := errors.Join(errs...); err != nil {
 		last := &r.result.Findings[len(r.result.Findings)-1]

@@ -83,9 +83,9 @@ func TestUnreal_OneArchiveDeploysToBothFoldersAndEveryRemovalClearsThem(t *testi
 				assertAbsent(t, pak, msg)
 				assert.Equal(t, "Keybinds : 1", readFileString(t, at(unrealScripts+"/mods.txt")), msg)
 
-				// The removal took the emptied Paks/Mods folder with it, and
-				// the next pak installed still goes there.
-				assertAbsent(t, at(unrealPaks), msg)
+				// The game had its Paks/Mods folder before lmm, so it stays
+				// (#699), and the next pak installed goes there.
+				assert.DirExists(t, at(unrealPaks), msg)
 				again, err := svc.PlanImportArchive(ctx, game, "default", archive, core.ImportArchiveOptions{})
 				require.NoError(t, err, msg)
 				assert.Contains(t, again.Files, unrealPaks+"/SD_Crafting_P.pak", msg)
@@ -115,6 +115,46 @@ func TestUnreal_OneArchiveDeploysToBothFoldersAndEveryRemovalClearsThem(t *testi
 			_, err = svc.UninstallMod(ctx, game, "default", res.Mod.SourceID, res.Mod.ID, core.UninstallOptions{})
 			require.NoError(t, err)
 			gone("uninstall")
+		})
+	}
+}
+
+// A game that spells its pak folder its own way keeps that folder when a
+// removal empties it (#699): it is all that says how the game spells it, and
+// on Linux the default spelling would be a second folder.
+func TestUnreal_AnEmptiedPakFolderKeepsTheGamesSpelling(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ folder, inArchive string }{
+		{"mods", ""}, {"mods", "Mods/"}, {"~Mods", "~mods/"}, {"~Mods", ""}, {"logicmods", "LogicMods/"},
+	} {
+		t.Run(tc.folder+" for "+tc.inArchive+"x.pak", func(t *testing.T) {
+			svc, _ := newOriginalsService(t)
+			game := newUnrealGame(t, svc, domain.LinkSymlink)
+			paks := filepath.Join(game.InstallPath, "SurrounDead", "Content", "Paks")
+			require.NoError(t, os.Remove(filepath.Join(paks, "Mods")))
+			require.NoError(t, os.Mkdir(filepath.Join(paks, tc.folder), 0o755))
+			imp := func(name string) {
+				archive := filepath.Join(t.TempDir(), name+"-1.0.zip")
+				createImportTestZip(t, archive, map[string]string{tc.inArchive + name + "_P.pak": name})
+				_, err := svc.ImportArchive(ctx, game, "default", archive, core.ImportArchiveOptions{Force: true}, nil)
+				require.NoError(t, err)
+			}
+			imp("ModA")
+			require.FileExists(t, filepath.Join(paks, tc.folder, "ModA_P.pak"))
+			plan, err := svc.PlanPurge(ctx, game, "default", core.PurgeOptions{})
+			require.NoError(t, err)
+			_, err = svc.ApplyPurge(ctx, game, plan, core.PurgeOptions{}, nil)
+			require.NoError(t, err)
+			imp("ModB")
+			_, err = svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+			require.NoError(t, err)
+
+			entries, err := os.ReadDir(paks)
+			require.NoError(t, err)
+			require.Len(t, entries, 1, "%v", entries)
+			assert.Equal(t, tc.folder, entries[0].Name())
+			assert.FileExists(t, filepath.Join(paks, tc.folder, "ModA_P.pak"))
+			assert.FileExists(t, filepath.Join(paks, tc.folder, "ModB_P.pak"))
 		})
 	}
 }

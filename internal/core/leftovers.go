@@ -444,13 +444,19 @@ func (a *leftoverScan) structural(dir string) bool {
 	if a.loadOrderDirs[a.physPath(dir)] {
 		return true
 	}
-	if a.structurer == nil {
+	return structuralDir(a.structurer, a.game, dir)
+}
+
+// structuralDir reports whether sd (nil: no) names dir, absolute, as one of
+// game's structural directories, asked relative to each root it is under.
+func structuralDir(sd adapter.StructuralDirs, game *domain.Game, dir string) bool {
+	if sd == nil {
 		return false
 	}
 	for _, r := range []struct {
 		root string
 		wire domain.DeployRoot
-	}{{a.game.ModPath, domain.RootModPath}, {a.game.InstallPath, domain.RootInstallPath}} {
+	}{{game.ModPath, domain.RootModPath}, {game.InstallPath, domain.RootInstallPath}} {
 		if !under(dir, r.root) {
 			continue
 		}
@@ -461,7 +467,7 @@ func (a *leftoverScan) structural(dir string) bool {
 		if rel == "." {
 			rel = ""
 		}
-		if a.structurer.StructuralDir(a.game, r.wire, filepath.ToSlash(rel)) {
+		if sd.StructuralDir(game, r.wire, filepath.ToSlash(rel)) {
 			return true
 		}
 	}
