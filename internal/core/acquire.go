@@ -17,6 +17,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -575,6 +576,20 @@ func (s *Service) commitAcquiredRaw(ctx context.Context, a *acquiredFile) (*Down
 	if err := mergeAcquiredTree(a.tree, stagePath); err != nil {
 		return nil, fmt.Errorf("staging acquired members: %w", err)
 	}
+	// #702: a download over the entry a mod is deployed from writes over
+	// what the user edited in it. A cache transaction's own directory holds
+	// none: its flow keeps them when it activates.
+	if edits, err := cache.Edits(cachePath); err != nil {
+		return nil, fmt.Errorf("looking for files you edited: %w", err)
+	} else if len(edits) > 0 && s.GetGameCache(a.game).ModPath(modCacheKey(a.game.ID, a.mod)) == cachePath {
+		notes, err := s.keepEditsOverwritten(ctx, a.game, s.getInstaller(a.game), modCacheKey(a.game.ID, a.mod), stagePath)
+		for _, n := range notes {
+			a.warn(n)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := commitStagedCacheWithMarker(modCacheKey(a.game.ID, a.mod), cachePath, stagePath, a.file.ID, a.members); err != nil {
 		return nil, err
 	}
@@ -634,17 +649,21 @@ func (a *acquiredFile) warnDroppedLinks(dropped []string) {
 		name = a.mod.SourceID + ":" + a.mod.ID
 	}
 	for _, rel := range dropped {
-		msg := fmt.Sprintf("removed %s from %s's cache: lmm keeps no links or special files in a mod's cache, and an earlier extraction left this one", rel, name)
-		if a.log != nil {
-			a.log.Warn(msg, "mod", name)
-		}
-		if a.sink != nil {
-			a.sink(WarningEvent{
-				Scope:   Scope{Op: OpInstall, ModName: a.mod.Name, Mod: &domain.ModReference{SourceID: a.mod.SourceID, ModID: a.mod.ID}},
-				Phase:   DownloadWarning,
-				Message: msg,
-			})
-		}
+		a.warn(fmt.Sprintf("removed %s from %s's cache: lmm keeps no links or special files in a mod's cache, and an earlier extraction left this one", rel, name))
+	}
+}
+
+// warn reports msg about a's mod on the log and the flow's sink.
+func (a *acquiredFile) warn(msg string) {
+	if a.log != nil {
+		a.log.Warn(msg, "mod", cmp.Or(a.mod.Name, a.mod.SourceID+":"+a.mod.ID))
+	}
+	if a.sink != nil {
+		a.sink(WarningEvent{
+			Scope:   Scope{Op: OpInstall, ModName: a.mod.Name, Mod: &domain.ModReference{SourceID: a.mod.SourceID, ModID: a.mod.ID}},
+			Phase:   DownloadWarning,
+			Message: msg,
+		})
 	}
 }
 

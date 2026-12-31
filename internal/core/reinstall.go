@@ -349,7 +349,7 @@ func (s *Service) PlanReinstall(ctx context.Context, game *domain.Game, profileN
 		// A download of the same version replaces the cache entry, so a
 		// hard link whose edit reached it can get the mod's own copy too.
 		downloads := !plan.FromCache && plan.Update == nil
-		edited, reacquireOnly, err := s.editedFiles(ctx, game, profileName, row, downloads)
+		edited, reacquireOnly, err := s.editedFiles(ctx, game, profileName, row, downloads, plan.Update != nil)
 		if err != nil {
 			return nil, err
 		}
@@ -434,10 +434,12 @@ const LeftoverEdited = "edited"
 // stays, as #466 keeps it. downloads counts a hard link whose edit reached
 // the cache (isEditedForReacquire) - only an install that does not link
 // that cache again can put the mod's own copy in its place - and reports
-// those in reacquireOnly.
-func (s *Service) editedFiles(ctx context.Context, game *domain.Game, profileName string, row *domain.InstalledMod, downloads bool) ([]Leftover, map[domain.DeployPath]bool, error) {
+// those in reacquireOnly. An edit made through a symlink (#702) is listed
+// for either install that leaves that cached copy behind: downloads, or
+// updates, to another version.
+func (s *Service) editedFiles(ctx context.Context, game *domain.Game, profileName string, row *domain.InstalledMod, downloads, updates bool) ([]Leftover, map[domain.DeployPath]bool, error) {
 	reacquireOnly := map[domain.DeployPath]bool{}
-	groups, err := s.replacedFilesJudged(ctx, game, profileName, []domain.InstalledMod{*row}, nil, false, func(p domain.DeployPath, j deployedJudgement) (bool, bool) {
+	groups, err := s.replacedFilesJudged(ctx, game, profileName, []domain.InstalledMod{*row}, nil, false, nil, func(p domain.DeployPath, j deployedJudgement) (bool, bool) {
 		if ok, changed := isReplacement(j); ok || !downloads {
 			return ok, changed
 		}
@@ -458,6 +460,19 @@ func (s *Service) editedFiles(ctx context.Context, game *domain.Game, profileNam
 				continue
 			}
 			out = append(out, Leftover{Root: p.Root, Path: p.Path, Size: info.Size(), Reason: LeftoverEdited})
+		}
+	}
+	if !downloads && !updates {
+		return out, reacquireOnly, nil
+	}
+	links, err := s.editedLinks(ctx, game, profileName, row)
+	if err != nil {
+		return nil, nil, err
+	}
+	for p, e := range links {
+		out = append(out, Leftover{Root: p.Root, Path: filepath.ToSlash(p.Rel), Size: e.Size, Reason: LeftoverEdited, from: e.path()})
+		if downloads {
+			reacquireOnly[p] = true
 		}
 	}
 	return out, reacquireOnly, nil

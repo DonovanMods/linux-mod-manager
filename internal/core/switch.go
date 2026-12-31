@@ -213,7 +213,7 @@ func (s *Service) PlanProfileSwitch(ctx context.Context, game *domain.Game, targ
 	for _, r := range plan.ToInstall {
 		deploying[domain.ModKey(r.SourceID, r.ModID)] = true
 	}
-	if plan.ReplacedFiles, err = s.flowReplaced(ctx, game, plan.From, removing, deploying); err != nil {
+	if plan.ReplacedFiles, err = s.flowReplaced(ctx, game, plan.From, removing, deploying, nil); err != nil {
 		return nil, err
 	}
 	return plan, nil
@@ -895,6 +895,7 @@ func (s *Service) applyProfileSwitch(ctx context.Context, game *domain.Game, pla
 	// once.
 	fromInstaller.readOverridesOnce()
 	toInstaller.readOverridesOnce()
+	toInstaller.editsStay = true
 	// #633: a path a disabled mod gives up passes to the next mod in the
 	// TARGET profile's load order that stays deployed through the switch,
 	// placed by the target's Installer and recorded under the target - not

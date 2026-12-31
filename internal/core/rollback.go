@@ -409,6 +409,14 @@ func (s *Service) applyRollback(ctx context.Context, game *domain.Game, plan *Ro
 	if err := installer.ReplaceForUpdate(ctx, game, &mod.Mod, &prevMod, profileName, mod.FileIDs, mod.PreviousFileIDs); err != nil {
 		return result, fmt.Errorf("deploying previous version: %w", err)
 	}
+	// #702, as commitUpdate.
+	if kept, err := s.setAsideLeft(ctx, game, modCacheKey(game.ID, mod.Mod)); kept != "" || err != nil {
+		if err != nil {
+			kept = fmt.Sprintf("%v; they are still in lmm's cached copy of %s", err, mod.Version)
+		}
+		result.Warnings = append(result.Warnings, kept)
+		emit(WarningEvent{Scope: scope, Phase: UpdateWarning, Message: kept})
+	}
 
 	hookCtx.ModID, hookCtx.ModName, hookCtx.ModVersion = mod.ID, mod.Name, mod.Version
 	if err := runHook(ctx, opts.SkipHooks, runner, &hookCtx, "uninstall.after_each", hooks.GetUninstallAfterEach()); err != nil {

@@ -49,6 +49,30 @@ verify also reports that file as missing from the cache, and the same
 repair downloads it again. A mod imported from an archive has to be
 imported again instead.
 
+### Files you edited
+
+Edit a mod's config file where it is, in the game folder; lmm keeps your
+version. An update, a rollback, or installing the mod again puts every
+other file of the mod in place, leaves yours, and says so. The game then
+doesn't get the new version of that one file: if it adds settings you
+need, take the mod's file back (below) and make your change again. A mod
+that is turned off has no file in the game folder to keep, so updating it
+puts your version in the set-aside folder.
+
+By default the file in the game folder is a link to lmm's cached copy, so
+your edit changes that copy. Verify says so for each such file: "it was
+changed through lmm's link, so lmm keeps this version of it". A mod that
+rewrites its own config while you play is listed the same way. Deploying, or
+turning the mod off and on, uses that same copy, so your edit stays there
+too. Each profile that has its own version of the mod has its own copy.
+
+When lmm deletes a cached copy you edited (you uninstall the mod, or lmm
+removes an old version from the cache), it first puts your file in its
+set-aside folder and names the folder. See
+[Getting set-aside files back](updates.md#getting-set-aside-files-back).
+With the hardlink or copy method an uninstall leaves the edited file in the
+game folder instead.
+
 ### Files replaced outside lmm
 
 Sometimes something other than lmm replaces a mod's deployed files: you,
@@ -85,6 +109,11 @@ folder holds.
 
 If the other program keeps replacing the files, restoring them only starts
 the race again: turn off that program's own updating for the mod first.
+
+When lmm's cached copy holds your edit too, `lmm mod restore` has no
+version of the mod's to put back, and says so. Run
+`lmm mod reinstall <mod-id> --reset` instead: it sets your version aside
+and takes the mod's.
 
 `lmm mod restore` puts back the mod's own files. To put back the settings
 and logs resetting a mod's installation set aside, use `lmm mod restore-set-aside`

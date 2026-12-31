@@ -181,44 +181,57 @@ var errNotRegularTarget = errors.New("it is not a regular file (a directory, a p
 // the cache, its hard link, its copy - is replaced, never written through.
 // The caller has judged what is there lmm's to replace.
 func writeOverriddenCopy(root, rel string, content []byte) error {
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return err
-	}
-	// The deploy root is made if it is not there yet, as a linker makes
-	// it on a game's first deploy; what is under it is walked below.
-	if err := os.MkdirAll(absRoot, 0o755); err != nil {
-		return err
-	}
-	realRoot, err := resolveExisting(absRoot)
-	if err != nil {
-		return err
-	}
-	realDir, err := resolveExisting(filepath.Join(absRoot, filepath.Dir(filepath.FromSlash(rel))))
-	if err != nil {
-		return err
-	}
-	dirRel, ok := dirUnder(realRoot, realDir)
-	if !ok {
-		return fmt.Errorf("%s leaves %s through a symlink", rel, root)
-	}
-	dir, err := openDirBeneath(realRoot, dirRel, true)
+	dir, name, st, exists, err := openPlace(root, rel)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	name := filepath.Base(filepath.FromSlash(rel))
-	st, exists, err := lstatAt(dir, name)
-	if err != nil {
-		return err
-	}
-	if exists && !isRegularOrLink(st) {
-		return errNotRegularTarget
-	}
 	if exists && isRegular(st) && st.Nlink == 1 && sameContentAt(dir, name, content) {
 		return nil
 	}
-	return replaceAt(dir, name, content, 0o644)
+	return replaceAt(dir, name, bytes.NewReader(content), 0o644)
+}
+
+// openPlace opens the directory rel's file goes in under root, making it if
+// need be, never through a link out of root; it says what is at the file's
+// name there, refusing anything but a regular file or a link.
+func openPlace(root, rel string) (dir *os.File, name string, st unix.Stat_t, exists bool, err error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, "", st, false, err
+	}
+	// The deploy root is made if it is not there yet, as a linker makes
+	// it on a game's first deploy; what is under it is walked below.
+	if err := os.MkdirAll(absRoot, 0o755); err != nil {
+		return nil, "", st, false, err
+	}
+	realRoot, err := resolveExisting(absRoot)
+	if err != nil {
+		return nil, "", st, false, err
+	}
+	realDir, err := resolveExisting(filepath.Join(absRoot, filepath.Dir(filepath.FromSlash(rel))))
+	if err != nil {
+		return nil, "", st, false, err
+	}
+	dirRel, ok := dirUnder(realRoot, realDir)
+	if !ok {
+		return nil, "", st, false, fmt.Errorf("%s leaves %s through a symlink", rel, root)
+	}
+	dir, err = openDirBeneath(realRoot, dirRel, true)
+	if err != nil {
+		return nil, "", st, false, err
+	}
+	name = filepath.Base(filepath.FromSlash(rel))
+	st, exists, err = lstatAt(dir, name)
+	if err != nil {
+		_ = dir.Close()
+		return nil, "", st, false, err
+	}
+	if exists && !isRegularOrLink(st) {
+		_ = dir.Close()
+		return nil, "", st, false, errNotRegularTarget
+	}
+	return dir, name, st, exists, nil
 }
 
 // dirUnder is dir relative to root ("" for root itself), when dir is root
@@ -336,7 +349,7 @@ func sameContentAt(dir *os.File, name string, content []byte) bool {
 // there. The rename replaces the directory entry itself, so a link there -
 // symbolic or hard - is broken rather than written through, and a reader
 // never sees a half-written file.
-func replaceAt(dir *os.File, name string, content []byte, perm os.FileMode) (err error) {
+func replaceAt(dir *os.File, name string, content io.Reader, perm os.FileMode) (err error) {
 	var suffix [6]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return err
@@ -353,7 +366,7 @@ func replaceAt(dir *os.File, name string, content []byte, perm os.FileMode) (err
 			_ = syscall.Unlinkat(dirfd, tmp)
 		}
 	}()
-	if _, werr := f.Write(content); werr != nil {
+	if _, werr := io.Copy(f, content); werr != nil {
 		_ = f.Close()
 		return werr
 	}

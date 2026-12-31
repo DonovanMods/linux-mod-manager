@@ -74,10 +74,12 @@ Examples:
 
 var modRestoreSetAsideCmd = &cobra.Command{
 	Use:   "restore-set-aside <mod-id>",
-	Short: "Put back the files a reset installation set aside",
-	Long: `Put back the files resetting a mod's installation set aside - its
-settings, logs and caches, moved to lmm's set-aside folder - where they
-were.
+	Short: "Put back the files lmm set aside for a mod",
+	Long: `Put back the files lmm set aside for a mod where they were: its
+settings, logs and caches, which resetting its installation moves to lmm's
+set-aside folder, and any of its files you edited, which lmm copies there
+before it deletes the cached copy your edit was in (uninstalling the mod,
+say).
 
 It restores the newest set-aside of the mod; run it again for an older
 one. It never overwrites anything: when a file is at one of the original

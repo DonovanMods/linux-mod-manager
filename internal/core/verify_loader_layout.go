@@ -627,13 +627,20 @@ func (r *verifyRun) relayoutReservedEntries(src, dst string, layout adapter.Layo
 			}
 			return fs.SkipDir
 		}
-		// A top-level completion marker is re-stamped below, not copied.
-		if rel == d.Name() && cache.FileMarkerName(d.Name()) {
+		// A top-level completion marker is re-stamped below, not copied,
+		// and so is the members' checksum record (#702).
+		if rel == d.Name() && (cache.FileMarkerName(d.Name()) || d.Name() == cache.SumsName) {
 			return nil
 		}
 		return r.placeRelayoutFile(p, filepath.Join(dst, rel))
 	})
 	if err != nil {
+		return err
+	}
+	if err := cache.MoveSums(src, dst, func(member string) (string, bool) {
+		to, kept := layout.Rewrite(filepath.ToSlash(member))
+		return filepath.FromSlash(to), kept
+	}); err != nil {
 		return err
 	}
 	return restampFileManifests(src, dst, layout)

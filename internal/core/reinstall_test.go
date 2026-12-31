@@ -842,10 +842,9 @@ func TestReinstall_ResetDownloadsASymlinkedModEditedThroughItsLink(t *testing.T)
 	assert.True(t, plan.Reacquires, "the download decision is in the plan")
 	assert.Empty(t, plan.CacheUnverified)
 	assert.Contains(t, plan.Note, "downloads it again")
-	// #689 final review: an edit through a link is found only at apply,
-	// after the download, so the plan's set-aside count cannot show it -
-	// the plan says it is kept.
-	assert.Empty(t, plan.SetAside.Files)
+	// #702: the cached copy's recorded checksum shows the edit, so the plan
+	// lists it.
+	assert.Len(t, plan.SetAside.Files, 1)
 	assert.Contains(t, plan.Note, "Files you edited through lmm's links are kept as copies in the set-aside.")
 	res, err := f.svc.ApplyReinstall(context.Background(), f.game, plan, core.ReinstallOptions{}, nil)
 	require.NoError(t, err)

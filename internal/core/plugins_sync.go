@@ -1009,7 +1009,7 @@ func (s *Service) writePluginList(game *domain.Game, c *pluginComputation) (bool
 			if perm == 0 {
 				perm = 0o644
 			}
-			if err := replaceAt(dir, name, content, perm); err != nil {
+			if err := replaceAt(dir, name, bytes.NewReader(content), perm); err != nil {
 				return err
 			}
 			changed = true
@@ -1249,7 +1249,7 @@ func (s *Service) restorePrefixFile(store *prefixOriginals, row prefixOriginal, 
 			perm = 0o644
 		}
 		if !sameContentAt(dir, name, content) {
-			if err := replaceAt(dir, name, content, perm); err != nil {
+			if err := replaceAt(dir, name, bytes.NewReader(content), perm); err != nil {
 				return "", "", err
 			}
 		}

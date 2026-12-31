@@ -757,7 +757,7 @@ func (s *Service) writeLoadOrder(game *domain.Game, c *loadOrderComputation) (bo
 		if perm == 0 {
 			perm = 0o644
 		}
-		if err := replaceAt(dir, c.listName, content, perm); err != nil {
+		if err := replaceAt(dir, c.listName, bytes.NewReader(content), perm); err != nil {
 			return false, err
 		}
 		changed = true
@@ -914,7 +914,7 @@ func (s *Service) restoreLoadOrderRow(store *prefixOriginals, game *domain.Game,
 			perm = 0o644
 		}
 		if !sameContentAt(dir, name, content) {
-			if err := replaceAt(dir, name, content, perm); err != nil {
+			if err := replaceAt(dir, name, bytes.NewReader(content), perm); err != nil {
 				return fail(err)
 			}
 		}

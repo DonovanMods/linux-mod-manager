@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Cache manages the central mod file cache
@@ -991,6 +992,11 @@ func copyFile(src, dst string) (err error) {
 
 	if _, err := io.Copy(dstFile, srcFile); err != nil {
 		return fmt.Errorf("copying file: %w", err)
+	}
+	// #702: a copied entry's file times still say which members were
+	// edited after it was committed, and match its recorded ones.
+	if err := os.Chtimes(dst, time.Time{}, srcInfo.ModTime()); err != nil {
+		return fmt.Errorf("copying file times: %w", err)
 	}
 	return nil
 }

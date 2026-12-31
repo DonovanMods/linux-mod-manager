@@ -1322,6 +1322,7 @@ func (s *Service) commitUpdate(ctx context.Context, game *domain.Game, profileNa
 		return err
 	}
 	installer := s.newInstallerWithLinker(game, s.getLinker(linkMethod))
+	installer.editsSetAside = opts.reset != nil
 
 	hookCtx.ModID, hookCtx.ModName, hookCtx.ModVersion = newMod.ID, newMod.Name, newMod.Version
 	if err := runUpdateHook("install.before_each", hooks.GetInstallBeforeEach()); err != nil {
@@ -1355,6 +1356,15 @@ func (s *Service) commitUpdate(ctx context.Context, game *domain.Game, profileNa
 	}
 	if err := installer.ReplaceForUpdate(ctx, game, &mod.Mod, newMod, profileName, mod.FileIDs, downloadedFileIDs); err != nil {
 		return fmt.Errorf("deploying update: %w", err)
+	}
+	// #702: what no file in the game shows is set aside rather than left in
+	// a version nothing uses.
+	if kept, err := s.setAsideLeft(ctx, game, modCacheKey(game.ID, mod.Mod)); kept != "" || err != nil {
+		if err != nil {
+			kept = fmt.Sprintf("%v; they are still in lmm's cached copy of %s", err, mod.Version)
+		}
+		result.Warnings = append(result.Warnings, kept)
+		emit(WarningEvent{Scope: scope, Phase: UpdateWarning, Message: kept})
 	}
 
 	hookCtx.ModID, hookCtx.ModName, hookCtx.ModVersion = mod.ID, mod.Name, mod.Version

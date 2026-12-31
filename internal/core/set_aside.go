@@ -3,9 +3,10 @@
 // reset installation's leftovers today - kept, never deleted, so the user
 // can put them back (set_aside_restore.go, `lmm mod restore-set-aside`).
 //
-// It is keyed by purpose, not by flow: SetAsidePurposeReset is the
-// one purpose today, and a profile switch that parks a mod's created files
-// or a mod backup would add its own (docs/plans/2026-12-14-fresh-install-
+// It is keyed by purpose, not by flow: SetAsidePurposeReset, and
+// SetAsidePurposeEdited for a file the user edited in a cached copy lmm
+// deletes. A profile switch that parks a mod's created files or a mod
+// backup would add its own (docs/plans/2026-12-14-fresh-install-
 // design.md, "Future callers"). Each set-aside is one folder,
 //
 //	<data>/set-aside/<game-id>/<UTC timestamp>-<source>-<mod-id>/
@@ -41,6 +42,11 @@ import (
 // mod made at runtime, moved before its files are installed again (#689).
 const SetAsidePurposeReset = "reset"
 
+// SetAsidePurposeEdited is a set-aside of the files the user edited in a
+// mod's cached copy, kept as copies because the flow deleted or wrote over
+// that copy (#702, edits.go).
+const SetAsidePurposeEdited = "edited"
+
 // setAsidePurposeFreshInstall is SetAsidePurposeReset's value before #694
 // renamed "fresh install" to "reset installation": builds of develop
 // between the two wrote it, and readSetAsideManifest reads it as
@@ -61,7 +67,8 @@ const (
 type SetAsideManifest struct {
 	// Format is the manifest's own version.
 	Format int `json:"format"`
-	// Purpose is why the files were set aside: SetAsidePurposeReset.
+	// Purpose is why the files were set aside: SetAsidePurposeReset or
+	// SetAsidePurposeEdited.
 	Purpose string `json:"purpose"`
 	// GameID, Profile and the mod fields name what the files belonged to.
 	GameID     string `json:"game_id"`
@@ -219,7 +226,8 @@ func (s *Service) setAsideFiles(game *domain.Game, purpose, profile string, mod 
 		_ = os.RemoveAll(dir)
 		return nil, skipped, moveErr
 	}
-	s.pruneEmptyLeftoverDirs(game, sa.manifest.Files)
+	// A copied file's original never left, so its folder is not judged.
+	s.pruneEmptyLeftoverDirs(game, slices.DeleteFunc(slices.Clone(sa.manifest.Files), func(f SetAsideFile) bool { return sa.copiedIn[f.Stored] }))
 	return sa, skipped, moveErr
 }
 

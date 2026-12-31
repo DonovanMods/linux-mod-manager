@@ -103,6 +103,8 @@ type CachePruneEntry struct {
 	// pruned with (versionOf).
 	path  string
 	group string
+	// game is the game whose cache holds the entry (GameID).
+	game *domain.Game
 }
 
 // CachePruneSkip is a game's cache a prune left whole, and why: something
@@ -167,7 +169,8 @@ type CachePruneResult struct {
 	Bytes    int64 `json:"bytes"`
 	// Skipped are the games whose caches were left whole, and why.
 	Skipped []CachePruneSkip `json:"skipped,omitempty"`
-	// Warnings are entries the prune could not remove.
+	// Warnings are entries the prune could not remove, and the files the
+	// user had edited in those it did, which it set aside first (#702).
 	Warnings []string `json:"warnings,omitempty"`
 }
 
@@ -1045,7 +1048,7 @@ func (s *Service) sizeVersion(loc cacheLocation, modDir string, v cachedVersion,
 		}
 		out = append(out, CachePruneEntry{
 			GameID: loc.game.ID, SourceID: sourceID, ModID: modID, ModName: refs.names[modDir],
-			Version: e.Version, Variant: e.Variant, Bytes: bytes, path: e.Path, group: v.version,
+			Version: e.Version, Variant: e.Variant, Bytes: bytes, path: e.Path, group: v.version, game: loc.game,
 		})
 	}
 	return out, true
@@ -1178,7 +1181,16 @@ func (s *Service) removePruneEntries(ctx context.Context, entries []CachePruneEn
 			warnings = append(warnings, fmt.Sprintf("cache prune stopped: %v", ctx.Err()))
 			break
 		}
-		if err := cache.RemoveEntry(e.path); err != nil {
+		// #702: a file the user edited in the entry is kept first - an
+		// update from before #702 left the only copy there.
+		note, err := s.keepPrunedEdits(ctx, e)
+		if note != "" {
+			warnings = append(warnings, warnPrune(scope, sink, note))
+		}
+		if err == nil {
+			err = cache.RemoveEntry(e.path)
+		}
+		if err != nil {
 			msg := fmt.Sprintf("could not prune version %s of %s from the cache: %v", e.Version, pruneModLabel(e), err)
 			warnings = append(warnings, msg)
 			if sink != nil {
@@ -1194,6 +1206,12 @@ func (s *Service) removePruneEntries(ctx context.Context, entries []CachePruneEn
 		}
 	}
 	return removed, warnings
+}
+
+// keepPrunedEdits sets aside what the user edited in e before a prune
+// removes it (setAsideEdits).
+func (s *Service) keepPrunedEdits(ctx context.Context, e CachePruneEntry) (string, error) {
+	return s.setAsideEdits(ctx, e.game, cache.Key{GameID: e.GameID, SourceID: e.SourceID, ModID: e.ModID, Version: e.Version, Variant: e.Variant}, e.path, nil)
 }
 
 // pruneModLabel names an entry's mod for a message.

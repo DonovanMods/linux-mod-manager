@@ -1972,6 +1972,14 @@ func commitStagedCacheWithMarker(k cache.Key, cachePath, stagePath, fileID strin
 			return err
 		}
 	}
+	// #702: after the prune, so the record names what the entry holds.
+	contributed := make(map[string]bool, len(members))
+	for _, m := range members {
+		contributed[filepath.Clean(filepath.FromSlash(m))] = true
+	}
+	if err := cache.RecordSums(stagePath, cachePath, func(m string) bool { return contributed[m] }); err != nil {
+		return err
+	}
 	return commitStagedCache(k, cachePath, stagePath)
 }
 

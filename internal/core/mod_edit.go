@@ -350,13 +350,27 @@ func (s *Service) applyRelinkMod(ctx context.Context, game *domain.Game, plan *R
 		// #590: the files the mod was installed from move with it. Left
 		// under the old id, every file read MISSING right after the
 		// re-link, and a merged-pak resync below found no input.
-		s.carryRelinkCache(ctx, game, oldSourceID, oldModID, plan.Mod.Version, &mod, warn)
+		copied := s.carryRelinkCache(ctx, game, oldSourceID, oldModID, plan.Mod.Version, &mod, warn)
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, cerr
 		}
 
 		if err := s.db.RelinkInstalledMod(ctx, oldSourceID, oldModID, &mod); err != nil {
 			return nil, fmt.Errorf("moving installed record: %w", err)
+		}
+		// #702: the links follow the files, so an edit made through one is
+		// found where the mod's cached copy is now. Run to the end, as the
+		// identity move they belong to was. Only a copy has the same files:
+		// with none made, the links stay until the next deploy takes them to
+		// the new id's own files, and an edit becomes a file of its own that
+		// the deploy leaves.
+		oldEntry := cache.Key{GameID: game.ID, SourceID: oldSourceID, ModID: oldModID, Version: plan.Mod.Version, Variant: mod.Variant}
+		if copied {
+			if err := s.repointLinks(context.WithoutCancel(ctx), game, profileName, &mod.Mod, s.GetGameCache(game).ModPath(oldEntry), s.cachedEntryDir(game, &mod)); err != nil {
+				s.logger().Warn("could not point every link of a re-linked mod at its new cache entry; the next deploy does", "mod", mod.ID, "err", err)
+			}
+		} else if err := s.getInstaller(game).keepEditsInPlace(context.WithoutCancel(ctx), game, profileName, &mod.Mod, s.GetGameCache(game).ModPath(oldEntry)); err != nil {
+			warn("could not keep every file you edited: %v", err)
 		}
 		switch {
 		case sourceManualOnly:
@@ -492,21 +506,24 @@ func (s *Service) relinkProfileFallback(ctx context.Context, pm *ProfileManager,
 // when the re-link changed the recorded version - the old files are not that
 // version's, and labelling them so would be a lie; the warning says how to
 // fetch the right ones instead. A failed copy is a warning too: the re-link
-// itself still stands.
-func (s *Service) carryRelinkCache(ctx context.Context, game *domain.Game, oldSourceID, oldModID, oldVersion string, mod *domain.InstalledMod, warn func(string, ...any)) {
+// itself still stands. copied reports whether the new identity's entry is a
+// copy of the old one.
+func (s *Service) carryRelinkCache(ctx context.Context, game *domain.Game, oldSourceID, oldModID, oldVersion string, mod *domain.InstalledMod, warn func(string, ...any)) (copied bool) {
 	// No version names no entry: ModPath would be the mod's whole tree.
 	if oldVersion == "" {
-		return
+		return false
 	}
 	gameCache := s.GetGameCache(game)
 	if !gameCache.Exists(cache.Key{GameID: game.ID, SourceID: oldSourceID, ModID: oldModID, Version: oldVersion, Variant: mod.Variant}) || gameCache.Exists(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}) {
-		return
+		return false
 	}
 	if mod.Version != oldVersion {
 		warn("the cache has no files for %s %s yet - run 'lmm verify --fix' to download them", mod.ID, mod.Version)
-		return
+		return false
 	}
-	if err := gameCache.CopyModAs(ctx, cache.Key{GameID: game.ID, SourceID: oldSourceID, ModID: oldModID, Version: mod.Version, Variant: mod.Variant}, mod.SourceID, mod.ID); err != nil && ctx.Err() == nil {
+	err := gameCache.CopyModAs(ctx, cache.Key{GameID: game.ID, SourceID: oldSourceID, ModID: oldModID, Version: mod.Version, Variant: mod.Variant}, mod.SourceID, mod.ID)
+	if err != nil && ctx.Err() == nil {
 		warn("could not copy the cached files to %s: %v - run 'lmm verify --fix' to download them again", mod.ID, err)
 	}
+	return err == nil
 }

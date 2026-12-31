@@ -413,10 +413,12 @@ func (s *Service) PlanProfileApply(ctx context.Context, game *domain.Game, profi
 	for _, m := range plan.ToEnable {
 		deploying[domain.ModKey(m.SourceID, m.ID)] = true
 	}
+	to := map[string]string{}
 	for _, in := range plan.ToInstall {
 		deploying[domain.ModKey(in.Ref.SourceID, in.Ref.ModID)] = true
+		to[domain.ModKey(in.Ref.SourceID, in.Ref.ModID)] = in.Ref.Version
 	}
-	if plan.ReplacedFiles, err = s.flowReplaced(ctx, game, plan.Profile, removing, deploying); err != nil {
+	if plan.ReplacedFiles, err = s.flowReplaced(ctx, game, plan.Profile, removing, deploying, to); err != nil {
 		return nil, err
 	}
 	plan.CachePrune = s.predictCachePrune(ctx, game, convergeChanges(game.ID, plan.Profile, plan.ToInstall, plan.snapshot))

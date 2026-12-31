@@ -329,7 +329,7 @@ export function ModPanel({
                 type="button"
                 class="button"
                 data-action="restore-set-aside"
-                ...${describe("Shows the files resetting this mod's installation set aside, then moves them back on Confirm; nothing is ever overwritten (lmm mod restore-set-aside).")}
+                ...${describe("Shows the files lmm set aside for this mod - when its installation was reset, or when lmm deleted a cached copy you had edited - then moves them back on Confirm; nothing is ever overwritten (lmm mod restore-set-aside).")}
                 onClick=${() =>
                   openRestoreSetAside({
                     actions,
