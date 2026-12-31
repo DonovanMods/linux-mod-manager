@@ -1059,7 +1059,7 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 	// where the old deployment's records put any of them under another
 	// path (withRecordedRoots) - so the obsolete-file loop removes that
 	// copy instead of the record going and the file staying.
-	oldFiles := i.withRecordedRoots(ctx, game, oldMod, profileName, deployItems(i.adapter, game, oldMod.ModType, oldListing))
+	oldFiles := onePerPath(i.withRecordedRoots(ctx, game, oldMod, profileName, deployItems(i.adapter, game, oldMod.ModType, oldListing)))
 	newFiles, err := deployableFiles(newCache, i.adapter, game, modCacheKey(game.ID, *newMod), newMod.ModType)
 	if err != nil {
 		return fmt.Errorf("resolving deployable new-side files: %w", err)
@@ -1921,11 +1921,11 @@ func (i *Installer) removalPaths(ctx context.Context, game *domain.Game, mod *do
 			files = append(files, recordedItem(p))
 		}
 	case i.recordedOnly:
-		if files, err = i.onlyRecorded(ctx, game, mod, profileName, i.withRecordedRoots(ctx, game, mod, profileName, deployItems(i.adapter, game, mod.ModType, listing))); err != nil {
+		if files, err = i.onlyRecorded(ctx, game, mod, profileName, onePerPath(i.withRecordedRoots(ctx, game, mod, profileName, deployItems(i.adapter, game, mod.ModType, listing)))); err != nil {
 			return nil, err
 		}
 	default:
-		files = i.withRecordedRoots(ctx, game, mod, profileName, deployItems(i.adapter, game, mod.ModType, listing))
+		files = onePerPath(i.withRecordedRoots(ctx, game, mod, profileName, deployItems(i.adapter, game, mod.ModType, listing)))
 	}
 
 	kept := files[:0:0]

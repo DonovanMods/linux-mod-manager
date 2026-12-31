@@ -139,8 +139,8 @@ func deployItems(a adapter.GameAdapter, game *domain.Game, modType string, files
 // itemIndex maps a cache listing's members to the items they become.
 type itemIndex map[string]deployItem
 
-// of is members' items, in order; a member the index does not hold is a
-// mod_path file of its own name.
+// of is members' items, in order and one per deployed path; a member the
+// index does not hold is a mod_path file of its own name.
 func (idx itemIndex) of(members []string) []deployItem {
 	out := make([]deployItem, len(members))
 	for i, m := range members {
@@ -148,6 +148,27 @@ func (idx itemIndex) of(members []string) []deployItem {
 			out[i] = it
 		} else {
 			out[i] = deployItem{path: domain.ModPathFile(m), member: m}
+		}
+	}
+	return onePerPath(out)
+}
+
+// onePerPath is items with one for each deployed path, where several members
+// of an entry become one file (an entry that holds Paks/Mods and Paks/mods,
+// #704): a path removed twice takes what the first removal put back for the
+// user's. The one that stays is the last, which a deploy left there, unless
+// only an earlier one is spelled as the path is.
+func onePerPath(items []deployItem) []deployItem {
+	at := make(map[domain.DeployPath]int, len(items))
+	asSpelled := func(it deployItem) bool { return strings.HasSuffix(it.member, filepath.FromSlash(it.path.Rel)) }
+	out := make([]deployItem, 0, len(items))
+	for _, it := range items {
+		i, dup := at[it.path]
+		if !dup {
+			at[it.path] = len(out)
+			out = append(out, it)
+		} else if asSpelled(it) || !asSpelled(out[i]) {
+			out[i] = it
 		}
 	}
 	return out

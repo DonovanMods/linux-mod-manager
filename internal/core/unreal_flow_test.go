@@ -14,6 +14,7 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/unreal"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -450,6 +451,29 @@ func TestUnreal_AFileUnderAnotherSpellingFindsItsCachedCopy(t *testing.T) {
 		info, err := os.Lstat(pak)
 		require.NoError(t, err)
 		assert.NotZero(t, info.Mode()&os.ModeSymlink, "nothing of the user's to keep")
+	})
+
+	t.Run("an entry that holds the pak under both spellings deploys it once", func(t *testing.T) {
+		for _, method := range rootMethods {
+			t.Run(method.String(), func(t *testing.T) {
+				svc, game, id, pak := start(t, method)
+				unrealPurge(t, svc, game)
+				entry := svc.GetGameCache(game)
+				key := cache.Key{GameID: game.ID, SourceID: domain.SourceLocal, ModID: id, Version: "1.0"}
+				require.FileExists(t, entry.GetFilePath(key, unrealPaks+"/ModA_P.pak"))
+				require.NoError(t, entry.Store(key, "SurrounDead/Content/Paks/mods/ModA_P.pak", []byte("ModA again")))
+				require.NoError(t, os.WriteFile(pak, []byte("the user's"), 0o644))
+				for range 2 {
+					res, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+					require.NoError(t, err)
+					assert.Equal(t, "ModA again", readFileString(t, pak), "the member spelled as the folder is")
+					assert.NotContains(t, fmt.Sprintf("%+v", res), "outside lmm")
+				}
+				_, err := svc.UninstallMod(ctx, game, "default", domain.SourceLocal, id, core.UninstallOptions{})
+				require.NoError(t, err)
+				assert.Equal(t, "the user's", readFileString(t, pak), "put back")
+			})
+		}
 	})
 
 	// Only a link proves itself lmm's in a folder the records do not name: a
