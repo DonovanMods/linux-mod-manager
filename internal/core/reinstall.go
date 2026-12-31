@@ -642,8 +642,7 @@ func (s *Service) verifyCachedCopy(ctx context.Context, game *domain.Game, profi
 			continue
 		}
 		matched := false
-		for _, member := range cachedMembersOf(game, p) {
-			path := c.GetFilePath(key, member)
+		for _, path := range cachedCopies(c.ModPath(key), game, p) {
 			info, err := os.Lstat(path)
 			if err != nil || !info.Mode().IsRegular() {
 				continue

@@ -2948,9 +2948,10 @@ func (s *Service) deployPrimary(ctx context.Context, game *domain.Game, plan *In
 			// deployed path's old and fresh cached copies, for the set-aside
 			// to keep an edit made through a link.
 			opts.reset.staged = func(p domain.DeployPath) (string, string) {
-				for _, member := range cachedMembersOf(game, p) {
-					if old := txn.live.GetFilePath(txn.key, member); isRegularFile(old) {
-						return old, txn.staged.GetFilePath(txn.key, member)
+				fresh := cachedCopies(txn.staged.ModPath(txn.key), game, p)
+				for i, old := range cachedCopies(txn.live.ModPath(txn.key), game, p) {
+					if isRegularFile(old) {
+						return old, fresh[i]
 					}
 				}
 				return "", ""

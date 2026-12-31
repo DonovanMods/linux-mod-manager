@@ -6,6 +6,7 @@ package core_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -208,4 +209,245 @@ func TestUnreal_AResetLeavesTheGamesPakFolder(t *testing.T) {
 	after, err := os.Stat(mods)
 	require.NoError(t, err)
 	assert.True(t, os.SameFile(before, after), "the same folder, not one made again")
+}
+
+// unrealPakImport is an import of one archive whose pak names the folder it
+// wants ("mods/", or "" for none).
+func unrealPakImport(t *testing.T, svc *core.Service, game *domain.Game, folder, name string) *core.ImportArchiveResult {
+	t.Helper()
+	archive := filepath.Join(t.TempDir(), name+"-1.0.zip")
+	createImportTestZip(t, archive, map[string]string{folder + name + "_P.pak": name})
+	res, err := svc.ImportArchive(context.Background(), game, "default", archive, core.ImportArchiveOptions{Force: true}, nil)
+	require.NoError(t, err)
+	return res
+}
+
+func unrealPurge(t *testing.T, svc *core.Service, game *domain.Game) {
+	t.Helper()
+	plan, err := svc.PlanPurge(context.Background(), game, "default", core.PurgeOptions{})
+	require.NoError(t, err)
+	_, err = svc.ApplyPurge(context.Background(), game, plan, core.PurgeOptions{}, nil)
+	require.NoError(t, err)
+}
+
+// assertUnrealPaks holds the profile to one pak folder, named folder, with
+// each of names' paks in it and nothing for verify to say.
+func assertUnrealPaks(t *testing.T, svc *core.Service, game *domain.Game, paks, folder string, names ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(paks)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "one pak folder: %v", entries)
+	require.Equal(t, folder, entries[0].Name())
+	for _, n := range names {
+		assert.Equal(t, n, readFileString(t, filepath.Join(paks, folder, n+"_P.pak")))
+	}
+	report, err := svc.VerifyReport(context.Background(), game, "default", core.VerifyOptions{}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, report.Result.Findings)
+}
+
+// A pak goes to the folder as it is spelled on disk now, not as it was when
+// the mod was imported: on Linux another spelling is a second folder (#704).
+func TestUnreal_APakFollowsTheFoldersSpelling(t *testing.T) {
+	ctx := context.Background()
+	for _, method := range rootMethods {
+		t.Run(method.String(), func(t *testing.T) {
+			start := func(t *testing.T, folder string) (*core.Service, *domain.Game, string) {
+				svc, _ := newOriginalsService(t)
+				game := newUnrealGame(t, svc, method)
+				paks := filepath.Join(game.InstallPath, "SurrounDead", "Content", "Paks")
+				require.NoError(t, os.Remove(filepath.Join(paks, "Mods")))
+				if folder != "" {
+					require.NoError(t, os.Mkdir(filepath.Join(paks, folder), 0o755))
+				}
+				return svc, game, paks
+			}
+			deploy := func(t *testing.T, svc *core.Service, game *domain.Game) {
+				t.Helper()
+				_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+				require.NoError(t, err)
+			}
+
+			t.Run("the folder went, and lmm makes it again", func(t *testing.T) {
+				svc, game, paks := start(t, "mods")
+				a := unrealPakImport(t, svc, game, "", "ModA")
+				unrealPurge(t, svc, game)
+				require.NoError(t, os.Remove(filepath.Join(paks, "mods")))
+				deploy(t, svc, game)
+				unrealPurge(t, svc, game)
+				unrealPakImport(t, svc, game, "", "ModB")
+				deploy(t, svc, game)
+				assertUnrealPaks(t, svc, game, paks, "Mods", "ModA", "ModB")
+
+				_, err := svc.UninstallMod(ctx, game, "default", a.Mod.SourceID, a.Mod.ID, core.UninstallOptions{})
+				require.NoError(t, err)
+				assertAbsent(t, filepath.Join(paks, "Mods", "ModA_P.pak"), "uninstalled")
+			})
+
+			t.Run("the user made it again under another spelling", func(t *testing.T) {
+				svc, game, paks := start(t, "")
+				a := unrealPakImport(t, svc, game, "", "ModA")
+				unrealPurge(t, svc, game)
+				require.NoError(t, os.Mkdir(filepath.Join(paks, "mods"), 0o755))
+				deploy(t, svc, game)
+				assertUnrealPaks(t, svc, game, paks, "mods", "ModA")
+				unrealPakImport(t, svc, game, "", "ModB")
+				deploy(t, svc, game)
+				assertUnrealPaks(t, svc, game, paks, "mods", "ModA", "ModB")
+
+				_, err := svc.UninstallMod(ctx, game, "default", a.Mod.SourceID, a.Mod.ID, core.UninstallOptions{})
+				require.NoError(t, err)
+				assertUnrealPaks(t, svc, game, paks, "mods", "ModB")
+				unrealPurge(t, svc, game)
+				entries, err := os.ReadDir(filepath.Join(paks, "mods"))
+				require.NoError(t, err)
+				assert.Empty(t, entries, "purged; the user's folder stays")
+			})
+
+			t.Run("the user renamed it under the deployed files", func(t *testing.T) {
+				svc, game, paks := start(t, "")
+				unrealPakImport(t, svc, game, "", "ModA")
+				require.NoError(t, os.Rename(filepath.Join(paks, "Mods"), filepath.Join(paks, "mods")))
+				deploy(t, svc, game)
+				assertUnrealPaks(t, svc, game, paks, "mods", "ModA")
+			})
+
+			t.Run("two spellings an earlier version left become one", func(t *testing.T) {
+				svc, game, paks := start(t, "mods")
+				unrealPakImport(t, svc, game, "", "ModA")
+				require.NoError(t, svc.ExecForTest(ctx, "UPDATE dir_baselines SET created = 1"))
+				require.NoError(t, os.Mkdir(filepath.Join(paks, "Mods"), 0o755))
+				unrealPakImport(t, svc, game, "", "ModB")
+				deploy(t, svc, game)
+				assertUnrealPaks(t, svc, game, paks, "Mods", "ModA", "ModB")
+			})
+		})
+	}
+}
+
+// A mod deployed into a folder spelled unlike its cache entry is still judged
+// by that entry: every flow that goes from a record to the cached file finds
+// it (#704).
+func TestUnreal_AFileUnderAnotherSpellingFindsItsCachedCopy(t *testing.T) {
+	ctx := context.Background()
+	start := func(t *testing.T, method domain.LinkMethod) (svc *core.Service, game *domain.Game, id, pak string) {
+		svc, _ = newOriginalsService(t)
+		game = newUnrealGame(t, svc, method)
+		paks := filepath.Join(game.InstallPath, "SurrounDead", "Content", "Paks")
+		id = unrealPakImport(t, svc, game, "", "ModA").Mod.ID
+		unrealPurge(t, svc, game)
+		require.NoError(t, os.Rename(filepath.Join(paks, "Mods"), filepath.Join(paks, "mods")))
+		_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+		require.NoError(t, err)
+		pak = filepath.Join(paks, "mods", "ModA_P.pak")
+		require.Equal(t, "ModA", readFileString(t, pak))
+		return svc, game, id, pak
+	}
+
+	t.Run("a reset trusts the cache", func(t *testing.T) {
+		svc, game, id, pak := start(t, domain.LinkCopy)
+		plan, err := svc.PlanReinstall(ctx, game, "default", domain.SourceLocal, id, core.ReinstallPlanOptions{Reset: true})
+		require.NoError(t, err)
+		assert.True(t, plan.FromCache)
+		assert.Empty(t, plan.CacheUnverified)
+		_, err = svc.ApplyReinstall(ctx, game, plan, core.ReinstallOptions{}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "ModA", readFileString(t, pak))
+	})
+
+	t.Run("an uninstall compares a file with no checksum", func(t *testing.T) {
+		svc, game, id, pak := start(t, domain.LinkCopy)
+		require.NoError(t, svc.ExecForTest(ctx, "UPDATE deployed_files SET checksum = NULL"))
+		require.NoError(t, os.WriteFile(pak, []byte("the user's"), 0o644))
+		_, err := svc.UninstallMod(ctx, game, "default", domain.SourceLocal, id, core.UninstallOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, "the user's", readFileString(t, pak))
+	})
+
+	t.Run("an uninstall takes a file whose folder has a second spelling now", func(t *testing.T) {
+		svc, game, id, pak := start(t, domain.LinkCopy)
+		require.NoError(t, os.Mkdir(filepath.Join(filepath.Dir(filepath.Dir(pak)), "Mods"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(pak), "..", "Mods", "ModA_P.pak"), []byte("mine"), 0o644))
+		_, err := svc.UninstallMod(ctx, game, "default", domain.SourceLocal, id, core.UninstallOptions{})
+		require.NoError(t, err)
+		assertAbsent(t, pak, "uninstalled")
+		assert.Equal(t, "mine", readFileString(t, filepath.Join(filepath.Dir(pak), "..", "Mods", "ModA_P.pak")))
+	})
+
+	t.Run("a failed update puts it back", func(t *testing.T) {
+		for _, method := range rootMethods {
+			svc, game, id, pak := start(t, method)
+			require.NoError(t, os.WriteFile(filepath.Join(game.ModPath, "Blocked"), []byte("in the way"), 0o644))
+			archive := filepath.Join(t.TempDir(), "ModA-2.0.zip")
+			createImportTestZip(t, archive, map[string]string{"ModA_P.pak": "2", "Blocked/enabled.txt": "", "Blocked/Scripts/main.lua": "lua"})
+			plan, err := svc.PlanUpdateFromArchive(ctx, game, "default", domain.SourceLocal, id, archive, core.UpdateFromArchiveOptions{Version: "2.0"})
+			require.NoError(t, err)
+			_, err = svc.ApplyUpdateFromArchive(ctx, game, plan, core.UpdateFromArchiveOptions{Version: "2.0"}, nil)
+			require.Error(t, err)
+			assert.Equal(t, "ModA", readFileString(t, pak), method.String())
+		}
+	})
+
+	t.Run("an edit through the link outlives an update", func(t *testing.T) {
+		svc, game, id, pak := start(t, domain.LinkSymlink)
+		require.NoError(t, os.WriteFile(pak, []byte("edited"), 0o644))
+		archive := filepath.Join(t.TempDir(), "ModA-2.0.zip")
+		createImportTestZip(t, archive, map[string]string{"ModA_P.pak": "2"})
+		plan, err := svc.PlanUpdateFromArchive(ctx, game, "default", domain.SourceLocal, id, archive, core.UpdateFromArchiveOptions{Version: "2.0"})
+		require.NoError(t, err)
+		_, err = svc.ApplyUpdateFromArchive(ctx, game, plan, core.UpdateFromArchiveOptions{Version: "2.0"}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "edited", readFileString(t, pak))
+	})
+
+	t.Run("an edit that is what a rollback puts back stays lmm's", func(t *testing.T) {
+		svc, game, id, pak := start(t, domain.LinkSymlink) // 1.0's entry says Mods, 2.0's mods
+		archive := filepath.Join(t.TempDir(), "ModA-2.0.zip")
+		createImportTestZip(t, archive, map[string]string{"ModA_P.pak": "2"})
+		update, err := svc.PlanUpdateFromArchive(ctx, game, "default", domain.SourceLocal, id, archive, core.UpdateFromArchiveOptions{Version: "2.0"})
+		require.NoError(t, err)
+		_, err = svc.ApplyUpdateFromArchive(ctx, game, update, core.UpdateFromArchiveOptions{Version: "2.0"}, nil)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(pak, []byte("ModA"), 0o644))
+		back, err := svc.PlanRollback(ctx, game, "default", domain.SourceLocal, id)
+		require.NoError(t, err)
+		_, err = svc.ApplyRollback(ctx, game, back, core.RollbackOptions{}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "ModA", readFileString(t, pak))
+		info, err := os.Lstat(pak)
+		require.NoError(t, err)
+		assert.NotZero(t, info.Mode()&os.ModeSymlink, "nothing of the user's to keep")
+	})
+
+	// Only a link proves itself lmm's in a folder the records do not name: a
+	// copy the user moved there is taken for theirs, and stays.
+	t.Run("a purge after the user renamed the folder takes lmm's link", func(t *testing.T) {
+		svc, game, _, pak := start(t, domain.LinkSymlink)
+		mods := filepath.Join(filepath.Dir(filepath.Dir(pak)), "MODS")
+		require.NoError(t, os.Rename(filepath.Dir(pak), mods))
+		_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+		require.NoError(t, err)
+		unrealPurge(t, svc, game)
+		assertAbsent(t, filepath.Join(mods, "ModA_P.pak"), "purged")
+	})
+
+	t.Run("an uninstall says it keeps a changed file under the old spelling", func(t *testing.T) {
+		svc, game, id, pak := start(t, domain.LinkCopy)
+		require.NoError(t, os.Mkdir(filepath.Join(filepath.Dir(filepath.Dir(pak)), "Mods"), 0o755))
+		require.NoError(t, os.WriteFile(pak, []byte("the user's"), 0o644))
+		res, err := svc.UninstallMod(ctx, game, "default", domain.SourceLocal, id, core.UninstallOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, "the user's", readFileString(t, pak))
+		assert.Contains(t, fmt.Sprintf("%+v", res), "mods/ModA_P.pak")
+	})
+
+	t.Run("verify keeps it and says where it belongs", func(t *testing.T) {
+		svc, game, _, pak := start(t, domain.LinkSymlink)
+		require.NoError(t, os.Mkdir(filepath.Join(filepath.Dir(filepath.Dir(pak)), "Mods"), 0o755))
+		report, err := svc.VerifyReport(ctx, game, "default", core.VerifyOptions{Fix: true, Force: true}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "ModA", readFileString(t, pak))
+		require.Len(t, report.Result.Findings, 1)
+		assert.Contains(t, report.Result.Findings[0].Note, "now belongs at <game root>/"+unrealPaks+"/ModA_P.pak")
+	})
 }

@@ -93,6 +93,13 @@ reinstall <mod-id>` puts the installed version's files back from the
   `lmm verify` lists files edited this way. For mods cached before this
   release, lmm goes by when each file was last written.
 
+- **An Unreal game's paks and script mods follow the folder's spelling
+  (#704).** lmm kept the spelling the folder had when a mod was imported, so
+  after `Paks/mods` was removed, renamed or made again, mods could end up in
+  both `mods` and `Mods`. A deploy now uses the folder that is there, or
+  `Mods` when there is none, and moves the files of mods deployed under
+  another spelling.
+
 - **An emptied pak folder keeps the game's spelling (#699).** Removing the
   last mod from a folder where a game's mods install, such as an Unreal
   game's `Content/Paks/mods`, removed the folder too, and the next pak went

@@ -248,8 +248,8 @@ func inOrLike(game *domain.Game, c *cache.Cache, k cache.Key) func(domain.Deploy
 		if samePath(e.dir, dir) {
 			return true
 		}
-		for _, member := range cachedMembersOf(game, p) {
-			if path := c.GetFilePath(k, member); isRegularFile(path) {
+		for _, path := range cachedCopies(dir, game, p) {
+			if isRegularFile(path) {
 				sum, _, err := hashFile(path)
 				return err == nil && sum == e.Sum
 			}

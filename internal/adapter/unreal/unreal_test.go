@@ -393,3 +393,25 @@ func TestStructuralDir(t *testing.T) {
 	assert.True(t, a.StructuralDir(g, adapter.RootModPath, "shared"))
 	assert.False(t, a.StructuralDir(g, adapter.RootModPath, "SD_Crafting"))
 }
+
+// A folder mods share is spelled as it is on disk, else as the table has it;
+// nothing else about a path changes (#704).
+func TestSpellFolders(t *testing.T) {
+	g := gameAt(t, "SurrounDead", "SurrounDead/Binaries/Win64/ue4ss/Mods",
+		"SurrounDead/Content/Paks/mods/Sub/", "SurrounDead/Content/Paks/~MODS/", "SurrounDead/Content/Paks/~mods/",
+		"SurrounDead/Binaries/Win64/UE4SS/mods/")
+	for in, want := range map[string]string{
+		"SurrounDead/Content/Paks/Mods/x.pak":                        "SurrounDead/Content/Paks/mods/x.pak",
+		"SurrounDead/Content/Paks/Mods/sub/X.pak":                    "SurrounDead/Content/Paks/mods/sub/X.pak",
+		"SurrounDead/Content/Paks/~MODS/x.pak":                       "SurrounDead/Content/Paks/~mods/x.pak",
+		"SurrounDead/Content/Paks/logicmods/x.pak":                   "SurrounDead/Content/Paks/LogicMods/x.pak",
+		"SurrounDead/Content/Paks/ModsExtra/x.pak":                   "SurrounDead/Content/Paks/ModsExtra/x.pak",
+		"SurrounDead/Content/Paks/x.pak":                             "SurrounDead/Content/Paks/x.pak",
+		"SurrounDead/Content/Movies/Intro.mp4":                       "SurrounDead/Content/Movies/Intro.mp4",
+		"SurrounDead/Binaries/Win64/ue4ss/Mods/A/Scripts/main.lua":   "SurrounDead/Binaries/Win64/UE4SS/mods/A/Scripts/main.lua",
+		"SurrounDead/Binaries/Win64/ue4ss/Mods/Shared/UEHelpers.lua": "SurrounDead/Binaries/Win64/UE4SS/mods/shared/UEHelpers.lua",
+		"readme.txt": "readme.txt",
+	} {
+		assert.Equal(t, []string{want}, New().SpellFolders(g, []string{in}), in)
+	}
+}

@@ -212,13 +212,14 @@ func deployItemsForType(a adapter.GameAdapter, game *domain.Game, modType string
 		}
 	}
 	toRoot := routesToGameRoot(game)
+	inRoot := spelledInRoot(a, game, toRoot, files, roots)
 	out := make([]deployItem, len(files))
 	for i, f := range files {
 		out[i] = deployItem{path: domain.ModPathFile(f), member: f}
 		switch roots[i] {
 		case adapter.RootInstallPath:
 			if toRoot {
-				out[i].path = gameRootPath(game, f)
+				out[i].path = gameRootPath(game, inRoot[f])
 			}
 		case adapter.RootPrefix:
 			// #636: where the adapter places it under the prefix's user
@@ -236,6 +237,25 @@ func deployItemsForType(a adapter.GameAdapter, game *domain.Game, modType string
 		return nil, err
 	}
 	return out, nil
+}
+
+// spelledInRoot is each of files routed to the game root as it is spelled
+// there now (adapter.FolderSpeller, #704).
+func spelledInRoot(a adapter.GameAdapter, game *domain.Game, toRoot bool, files []string, roots []adapter.DeployRoot) map[string]string {
+	if !toRoot {
+		return nil
+	}
+	var routed []string
+	for i, f := range files {
+		if roots[i] == adapter.RootInstallPath {
+			routed = append(routed, filepath.ToSlash(f))
+		}
+	}
+	out := make(map[string]string, len(routed))
+	for i, f := range adapter.SpellFolders(a, game, routed) {
+		out[filepath.FromSlash(routed[i])] = filepath.FromSlash(f)
+	}
+	return out
 }
 
 // gameRootPath is the deployed path of rel, a path relative to game's
@@ -606,7 +626,8 @@ func copyAt(dir *os.File, name, src string, perm fs.FileMode) (err error) {
 }
 
 // cachedMembersOf is the cache members a deployed path known only from its
-// record may have come from, most likely first: a prefix file's name
+// record may have come from, most likely first, in the record's spelling -
+// cachedCopies finds them in an entry: a prefix file's name
 // (#636); else its relative path, and -
 // for a mod_path file of a game whose mod_path lies inside its install_path
 // - that path under the mod_path's own folders, where a whole-mod game-root
@@ -626,4 +647,27 @@ func cachedMembersOf(game *domain.Game, p domain.DeployPath) []string {
 		out = append(out, filepath.Join(append(append([]string{}, prefix...), filepath.FromSlash(p.Rel))...))
 	}
 	return out
+}
+
+// memberMayFold reports whether member, one of cachedMembersOf(p), may be
+// spelled another way in the cache entry than in p: every one but a mod_path
+// file's own name, since the folders above it may be spelled as the game has
+// them rather than as the entry does (adapter.FolderSpeller, #704).
+func memberMayFold(p domain.DeployPath, member string) bool {
+	return p.IsGameRoot() || member != filepath.FromSlash(p.Rel)
+}
+
+// cachedCopies is where in the cache entry at dir a deployed path known only
+// from its record may have come from (cachedMembersOf), as absolute paths
+// spelled as the entry spells them. They need not exist.
+func cachedCopies(dir string, game *domain.Game, p domain.DeployPath) []string {
+	members := cachedMembersOf(game, p)
+	for i, m := range members {
+		if memberMayFold(p, m) {
+			members[i] = prefixTarget(dir, m)
+		} else {
+			members[i] = filepath.Join(dir, m)
+		}
+	}
+	return members
 }

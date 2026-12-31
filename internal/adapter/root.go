@@ -116,6 +116,39 @@ func RootForModType(a GameAdapter, g *domain.Game, modType string) (DeployRoot, 
 	return root, ok
 }
 
+// FolderSpeller is the optional capability of an adapter whose RootRouter
+// sends files to folders the game or the user also makes (#704). A cache
+// entry keeps the spelling such a folder had when the mod was installed, and
+// on Linux the folder spelled another way is a second one, so the adapter
+// says how each is spelled now. It may read the disk to answer, and its
+// answer must not depend on which mod asks.
+type FolderSpeller interface {
+	// SpellFolders is files - which RouteRoots sent to RootInstallPath,
+	// relative to it and slash-separated - with the folders mods share
+	// spelled as the game has them, in the same order. Only the case of a
+	// path may change.
+	SpellFolders(g *domain.Game, files []string) []string
+}
+
+// SpellFolders is files as a spells their folders; files itself when a is no
+// FolderSpeller, or its answer changes more than case.
+func SpellFolders(a GameAdapter, g *domain.Game, files []string) []string {
+	fs, ok := a.(FolderSpeller)
+	if !ok || len(files) == 0 {
+		return files
+	}
+	got := fs.SpellFolders(g, files)
+	if len(got) != len(files) {
+		return files
+	}
+	for i := range got {
+		if !strings.EqualFold(got[i], files[i]) {
+			return files
+		}
+	}
+	return got
+}
+
 // PrefixPlacer is the optional capability of an adapter whose RootRouter
 // sends files to RootPrefix (#636): it says where under the prefix's
 // Windows user directory each such file goes. The deployed path is not the

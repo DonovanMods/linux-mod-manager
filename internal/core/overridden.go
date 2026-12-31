@@ -645,8 +645,7 @@ func (s *Service) deployedFormOf(ctx context.Context, installer *Installer, othe
 		return formOther, ""
 	}
 	if mod, err := s.GetInstalledMod(ctx, own.SourceID, own.ModID, game.ID, profileName); err == nil {
-		for _, member := range cachedMembersOf(game, rel) {
-			path := installer.cache.GetFilePath(modCacheKey(game.ID, mod.Mod), member)
+		for _, path := range cachedCopies(installer.cache.ModPath(modCacheKey(game.ID, mod.Mod)), game, rel) {
 			if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
 				src = path
 				break
