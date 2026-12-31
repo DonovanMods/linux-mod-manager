@@ -90,3 +90,38 @@ func (*Adapter) StructuralDir(g *domain.Game, root adapter.DeployRoot, rel strin
 	_, inProject, nested := strings.Cut(strings.Trim(rel, "/"), "/")
 	return !nested || adapter.FoldDir(inProject, structuralDirs)
 }
+
+// SpellFolders spells each of structuralDirs a file is in as the folder on
+// disk is spelled, unless it is there as the file has it, or not at all: an
+// entry keeps the spelling the folder had when its mod was imported (#704).
+func (*Adapter) SpellFolders(g *domain.Game, files []string) []string {
+	s := site{root: g.InstallPath}
+	onDisk := make(map[string]string)
+	var spell func(dir string) string
+	spell = func(dir string) string {
+		parent := parentDir(dir)
+		if parent == "" {
+			return dir // the project folder, which RouteRoots matched exactly
+		}
+		if _, ok := onDisk[dir]; !ok {
+			in := spell(parent)
+			onDisk[dir] = path.Join(in, s.spelled(in, path.Base(dir)))
+		}
+		return onDisk[dir]
+	}
+	out := make([]string, len(files))
+	for i, f := range files {
+		project, rest, _ := strings.Cut(f, "/")
+		shared := 0
+		for _, dir := range structuralDirs {
+			if len(dir) > shared && foldPrefix(rest, dir) {
+				shared = len(dir)
+			}
+		}
+		out[i] = f
+		if shared > 0 {
+			out[i] = spell(project+"/"+rest[:shared]) + rest[shared:]
+		}
+	}
+	return out
+}

@@ -642,22 +642,16 @@ func (s *Service) verifyCachedCopy(ctx context.Context, game *domain.Game, profi
 			continue
 		}
 		matched := false
-		for _, member := range cachedMembersOf(game, p) {
-			path := c.GetFilePath(key, member)
+		if path := cachedCopy(c.ModPath(key), game, p); path != "" {
 			info, err := os.Lstat(path)
-			if err != nil || !info.Mode().IsRegular() {
-				continue
+			matched = err == nil && fsKeepsChangeTime(path) && unchangedSince(info, fp)
+			if !matched {
+				sum, _, err := hashFile(path)
+				if err != nil {
+					return nil, false, fmt.Errorf("reading %s's cached copy of %s: %w", row.Name, p, err)
+				}
+				matched = sum == fp.Checksum
 			}
-			if fsKeepsChangeTime(path) && unchangedSince(info, fp) {
-				matched = true
-				break
-			}
-			sum, _, err := hashFile(path)
-			if err != nil {
-				return nil, false, fmt.Errorf("reading %s's cached copy of %s: %w", row.Name, p, err)
-			}
-			matched = sum == fp.Checksum
-			break
 		}
 		if !matched {
 			proven = false

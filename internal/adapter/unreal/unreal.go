@@ -19,7 +19,9 @@
 // Which folders those are is read off the game (site.go): the mod_path first,
 // then the install directory, because the project folder's name is the
 // game's own and UE4SS has moved its Mods folder between versions. That is
-// the one thing here that touches the disk, and it only looks.
+// the one thing here that touches the disk, and it only looks. A deploy asks
+// again how those folders are spelled (FolderSpeller), since they may have
+// been removed or made anew since the import (#704).
 //
 // Facts, and where they come from:
 //
@@ -58,5 +60,6 @@ var (
 	_ adapter.GameAdapter    = (*Adapter)(nil)
 	_ adapter.FileRouter     = (*Adapter)(nil)
 	_ adapter.RootRouter     = (*Adapter)(nil)
+	_ adapter.FolderSpeller  = (*Adapter)(nil)
 	_ adapter.StructuralDirs = (*Adapter)(nil)
 )
