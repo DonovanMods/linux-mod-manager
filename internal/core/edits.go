@@ -75,14 +75,34 @@ func newEditFinder() *editFinder {
 	return &editFinder{entries: map[string]entryAt{}, edits: map[string]map[string]cache.Edit{}}
 }
 
+// entryAbove finds the entry dir is in. Every folder between the two is
+// remembered with it, so an entry of many folders is looked for once.
+func (f *editFinder) entryAbove(dir string) entryAt {
+	for up := dir; up != filepath.Dir(up); up = filepath.Dir(up) {
+		if known, seen := f.entries[up]; seen && known.ok {
+			sub, err := filepath.Rel(known.dir, dir)
+			return entryAt{dir: known.dir, sub: sub, ok: err == nil}
+		}
+	}
+	entry, member, ok := cache.EntryOf(filepath.Join(dir, "x"))
+	if !ok {
+		return entryAt{}
+	}
+	for up := dir; up != entry && up != filepath.Dir(up); up = filepath.Dir(up) {
+		if sub, err := filepath.Rel(entry, up); err == nil {
+			f.entries[up] = entryAt{dir: entry, sub: sub, ok: true}
+		}
+	}
+	f.entries[entry] = entryAt{dir: entry, sub: ".", ok: true}
+	return entryAt{dir: entry, sub: filepath.Dir(member), ok: true}
+}
+
 // at is the edit of the cached file at path, if it is one's.
 func (f *editFinder) at(path string) (e shownEdit, ok bool, err error) {
 	parent := filepath.Dir(path)
 	where, seen := f.entries[parent]
 	if !seen {
-		var member string
-		where.dir, member, where.ok = cache.EntryOf(path)
-		where.sub = filepath.Dir(member)
+		where = f.entryAbove(parent)
 		f.entries[parent] = where
 	}
 	if !where.ok {
@@ -174,6 +194,22 @@ func (i *Installer) keepLinkedEdits(ctx context.Context, game *domain.Game, prof
 		i.rememberKept(p, keptFile{reason: contentChangedNote, replacement: true, detached: true})
 	}
 	return nil
+}
+
+// keepEditsInPlace is keepLinkedEdits for a flow that puts no file there
+// itself, and so has no later step that reports the ones it kept.
+func (i *Installer) keepEditsInPlace(ctx context.Context, game *domain.Game, profileName string, mod *domain.Mod, own string) error {
+	var edited []domain.DeployPath
+	err := i.keepLinkedEdits(ctx, game, profileName, mod, own, func(p domain.DeployPath, _ shownEdit) bool {
+		edited = append(edited, p)
+		return false
+	})
+	for _, p := range edited {
+		if kf, ok := i.keptBefore(p); ok {
+			i.reportHeld(mod, heldPath{path: p, userReason: kf.reason, replacement: true, changed: true})
+		}
+	}
+	return err
 }
 
 // copyOverLink replaces the link at p with a copy of member, in one rename.

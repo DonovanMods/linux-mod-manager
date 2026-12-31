@@ -578,10 +578,16 @@ func TestEdits_ARelinkOntoACachedIDLeavesTheGameAlone(t *testing.T) {
 
 			plan, err := f.svc.PlanRelinkMod(ctx, f.game, "default", "src", "mod2", "src", "mod9")
 			require.NoError(t, err)
-			_, err = f.svc.ApplyRelinkMod(ctx, f.game, plan, core.RelinkOptions{}, nil)
+			res, err := f.svc.ApplyRelinkMod(ctx, f.game, plan, core.RelinkOptions{}, nil)
+			require.NoError(t, err)
+			f.assertKeptWarning(t, res.Warnings)
+			assert.Equal(t, "readme 1.0", f.deployed(t, "MyMod/readme.txt"))
+
+			// The next deploy brings the new id's files, and leaves the edit.
+			_, err = f.svc.DeployProfile(ctx, f.game, "default", core.DeployOptions{}, nil)
 			require.NoError(t, err)
 			assert.Equal(t, "my edit", f.deployed(t, editedConfig))
-			assert.Equal(t, "readme 1.0", f.deployed(t, "MyMod/readme.txt"))
+			assert.Equal(t, "mod9", f.deployed(t, "MyMod/readme.txt"))
 		})
 	}
 }

@@ -361,12 +361,16 @@ func (s *Service) applyRelinkMod(ctx context.Context, game *domain.Game, plan *R
 		// #702: the links follow the files, so an edit made through one is
 		// found where the mod's cached copy is now. Run to the end, as the
 		// identity move they belong to was. Only a copy has the same files:
-		// links into the old entry stay when the new id had one already.
+		// with none made, the links stay until the next deploy takes them to
+		// the new id's own files, and an edit becomes a file of its own that
+		// the deploy leaves.
 		oldEntry := cache.Key{GameID: game.ID, SourceID: oldSourceID, ModID: oldModID, Version: plan.Mod.Version, Variant: mod.Variant}
 		if copied {
 			if err := s.repointLinks(context.WithoutCancel(ctx), game, profileName, &mod.Mod, s.GetGameCache(game).ModPath(oldEntry), s.cachedEntryDir(game, &mod)); err != nil {
 				s.logger().Warn("could not point every link of a re-linked mod at its new cache entry; the next deploy does", "mod", mod.ID, "err", err)
 			}
+		} else if err := s.getInstaller(game).keepEditsInPlace(context.WithoutCancel(ctx), game, profileName, &mod.Mod, s.GetGameCache(game).ModPath(oldEntry)); err != nil {
+			warn("could not keep every file you edited: %v", err)
 		}
 		switch {
 		case sourceManualOnly:
