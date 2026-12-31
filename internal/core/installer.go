@@ -1172,6 +1172,36 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 		}
 	}
 
+	// #700: a file deployed where the mod's files went before its game's
+	// adapter changed is there, by its record, and not where the old version
+	// would put it now. A rollback puts it back there and nowhere else.
+	unrecorded := make(map[string][]domain.DeployPath)
+	for path, item := range oldSet {
+		if _, ok := oldRecords[path]; !ok {
+			unrecorded[item.member] = append(unrecorded[item.member], path)
+		}
+	}
+	for _, item := range oldFiles {
+		if _, ok := oldRecords[item.path]; !ok {
+			continue
+		}
+		if _, known := oldSet[item.path]; known {
+			continue
+		}
+		item = item.restorable()
+		for _, path := range unrecorded[item.member] {
+			delete(oldSet, path)
+		}
+		// Not one the user took out, nor one the cache no longer has.
+		if _, err := os.Lstat(deployTarget(game, item.path)); err != nil {
+			continue
+		}
+		if _, err := os.Stat(oldCache.GetFilePath(modCacheKey(game.ID, *oldMod), item.member)); err != nil {
+			continue
+		}
+		oldSet[item.path] = item
+	}
+
 	var removedOld []deployItem
 	for _, item := range oldFiles {
 		file := item.path
@@ -2015,8 +2045,10 @@ func (i *Installer) withRecordedRoots(ctx context.Context, game *domain.Game, mo
 		if have[r] {
 			continue
 		}
-		if _, same, _ := movedTo(r, deployTarget(game, r), listed, waiting, cached); same {
-			out = append(out, recordedItem(r))
+		if to, same, _ := movedTo(r, deployTarget(game, r), listed, waiting, cached); same {
+			item := recordedItem(r)
+			item.now = to.member
+			out = append(out, item)
 			have[r] = true
 		}
 	}
