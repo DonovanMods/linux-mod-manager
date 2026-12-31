@@ -62,8 +62,8 @@ func siteOf(g *domain.Game) (site, bool) {
 	}
 
 	// Mods before ~mods, and Mods when there is neither, so that a purge,
-	// which removes a folder it empties, does not send the next pak from Mods
-	// to ~mods.
+	// which removes a folder lmm created once it is empty, does not send the
+	// next pak from Mods to ~mods.
 	paks := path.Join(s.project, contentDir, paksDir)
 	switch {
 	case strings.EqualFold(modRel, paks) || foldPrefix(modRel, paks):

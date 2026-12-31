@@ -40,7 +40,9 @@ type LeftoverAttributor interface {
 // mod's, whoever created it, so attribution (core's leftovers.go) never
 // reads a leftover there as a mod's by its baseline: the user drops mods
 // of their own in. LeftoverAttributor includes it; an adapter with no
-// naming conventions may declare its folders alone. Core also treats the
+// naming conventions may declare its folders alone. Such a folder also
+// stays when a removal empties it, unless lmm created it (#699), so naming
+// one here decides that too. Core also treats the
 // directory of every file load order the adapter declares as one.
 type StructuralDirs interface {
 	// StructuralDir reports whether rel, a directory relative to root

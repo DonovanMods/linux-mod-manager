@@ -77,7 +77,8 @@ reinstall <mod-id>` puts the installed version's files back from the
   game's `Content/Paks/mods`, removed the folder too, and the next pak went
   to a second folder, `Paks/Mods`. lmm now removes such a folder only when
   its own records say it created it. This holds for every game whose adapter
-  names its mod folders.
+  names its mod folders. A folder an earlier version of lmm created may stay
+  behind empty, as lmm has no record of that.
 
 - **"Open on Nexus Mods" on a search result opens the mod's page (#696).**
   A NexusMods search hit linked to `nexusmods.com//mods/<id>`, without the

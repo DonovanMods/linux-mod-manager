@@ -158,3 +158,54 @@ func TestUnreal_AnEmptiedPakFolderKeepsTheGamesSpelling(t *testing.T) {
 		})
 	}
 }
+
+// A folder of the user's own in place of one lmm created is not lmm's to
+// remove: the baseline names the folder that was there before.
+func TestUnreal_AFolderMadeInPlaceOfLmmsStays(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newOriginalsService(t)
+	game := newUnrealGame(t, svc, domain.LinkSymlink)
+	mods := filepath.Join(game.InstallPath, "SurrounDead", "Content", "Paks", "Mods")
+	require.NoError(t, os.Remove(mods))
+	archive := filepath.Join(t.TempDir(), "ModA-1.0.zip")
+	createImportTestZip(t, archive, map[string]string{"ModA_P.pak": "a"})
+	_, err := svc.ImportArchive(ctx, game, "default", archive, core.ImportArchiveOptions{Force: true}, nil)
+	require.NoError(t, err)
+
+	require.NoError(t, os.Rename(mods, mods+".old"))
+	require.NoError(t, os.Mkdir(mods, 0o755))
+	require.NoError(t, os.Rename(filepath.Join(mods+".old", "ModA_P.pak"), filepath.Join(mods, "ModA_P.pak")))
+	plan, err := svc.PlanPurge(ctx, game, "default", core.PurgeOptions{})
+	require.NoError(t, err)
+	_, err = svc.ApplyPurge(ctx, game, plan, core.PurgeOptions{}, nil)
+	require.NoError(t, err)
+	assertAbsent(t, filepath.Join(mods, "ModA_P.pak"), "purged")
+	assert.DirExists(t, mods)
+}
+
+// A reset that sets the folder's only file aside leaves the game's folder,
+// one lmm has no baseline for: deployed into before baselines existed.
+func TestUnreal_AResetLeavesTheGamesPakFolder(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newOriginalsService(t)
+	game := newUnrealGame(t, svc, domain.LinkCopy)
+	paks := filepath.Join(game.InstallPath, "SurrounDead", "Content", "Paks")
+	require.NoError(t, os.Rename(filepath.Join(paks, "Mods"), filepath.Join(paks, "mods")))
+	archive := filepath.Join(t.TempDir(), "ModA-1.0.zip")
+	createImportTestZip(t, archive, map[string]string{"ModA_P.pak": "a"})
+	res, err := svc.ImportArchive(ctx, game, "default", archive, core.ImportArchiveOptions{Force: true}, nil)
+	require.NoError(t, err)
+	mods := filepath.Join(paks, "mods")
+	require.NoError(t, svc.ExecForTest(ctx, "DELETE FROM dir_baselines"))
+	before, err := os.Stat(mods)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(mods, "ModA_P.pak"), []byte("edited"), 0o644))
+
+	plan, err := svc.PlanReinstall(ctx, game, "default", res.Mod.SourceID, res.Mod.ID, core.ReinstallPlanOptions{Reset: true})
+	require.NoError(t, err)
+	_, err = svc.ApplyReinstall(ctx, game, plan, core.ReinstallOptions{}, nil)
+	require.NoError(t, err)
+	after, err := os.Stat(mods)
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(before, after), "the same folder, not one made again")
+}

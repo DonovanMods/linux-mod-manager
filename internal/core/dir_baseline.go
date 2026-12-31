@@ -365,7 +365,8 @@ func removeEmptyDirs(ctx context.Context, database *db.DB, log *slog.Logger, gam
 }
 
 // gamesOwnFolder is cleanupRemoved's keep: a folder where game's mods
-// install (adapter.StructuralDirs) that lmm has no record of creating. It is
+// install (adapter.StructuralDirs) that lmm has no record of creating - or
+// one made again since in the place of a folder it created. It is
 // the game's or the user's, and on Linux its name is all that says how the
 // game spells it - with Paks/mods gone, the next mod would go to a second
 // folder, Paks/Mods (#699). Nil when the adapter names no such folders.
@@ -383,7 +384,15 @@ func gamesOwnFolder(ctx context.Context, database *db.DB, log *slog.Logger, game
 			log.Warn("could not read an emptied folder's baseline; leaving it", "dir", dir, "err", err)
 			return true
 		}
-		return b == nil || !b.Created
+		if b == nil || !b.Created {
+			return true
+		}
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return true
+		}
+		dev, ino := dirIdentityOf(info)
+		return dev != 0 && b.Dev != 0 && (dev != b.Dev || ino != b.Ino)
 	}
 }
 
