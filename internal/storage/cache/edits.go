@@ -187,22 +187,10 @@ func changeTime(info fs.FileInfo) time.Time {
 	return info.ModTime()
 }
 
-// EntryOf is the entry the file at path belongs to and its member name
-// there: the nearest directory above it that holds an entry's bookkeeping.
-func EntryOf(path string) (dir, member string, ok bool) {
-	path = filepath.Clean(path)
-	for dir = filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if hasMarker(dir) {
-			return dir, strings.TrimPrefix(path, dir+string(os.PathSeparator)), true
-		}
-	}
-	return "", "", false
-}
-
-// hasMarker reports whether dir holds an entry's bookkeeping. An entry from
+// IsEntry reports whether dir holds an entry's bookkeeping. An entry from
 // before the checksum, key and commit markers has only its files'
 // completion markers, whose names only a listing gives.
-func hasMarker(dir string) bool {
+func IsEntry(dir string) bool {
 	for _, marker := range []string{SumsName, KeyMarkerName, CommittedName} {
 		if info, err := os.Lstat(filepath.Join(dir, marker)); err == nil && info.Mode().IsRegular() {
 			return true

@@ -6,8 +6,10 @@ package core_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -590,6 +592,52 @@ func TestEdits_ARelinkOntoACachedIDLeavesTheGameAlone(t *testing.T) {
 			assert.Equal(t, "mod9", f.deployed(t, "MyMod/readme.txt"))
 		})
 	}
+}
+
+// A re-link that cannot keep one edit still keeps the others, and names the
+// one it could not.
+func TestEdits_ARelinkKeepsEveryEditItCan(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to a read-only folder")
+	}
+	ctx := context.Background()
+	f := newReinstallFixture(t)
+	f.game.SourceIDs = map[string]string{"src": "g1"}
+	require.NoError(t, f.svc.SaveGame(ctx, f.game))
+	files := map[string]string{}
+	for i := range 8 {
+		files[fmt.Sprintf("d%d/config.ini", i)] = "default"
+	}
+	for _, id := range []string{"mod9", "mod2"} {
+		f.mock.AddDownload(id, createTestZipBytes(t, files))
+		f.mock.AddMod("g1", &domain.Mod{ID: id, SourceID: "src", Name: "Mod " + id, Version: "1.0", GameID: "g1"})
+	}
+	_, err := f.install(t, "mod9", nil)
+	require.NoError(t, err)
+	_, err = f.svc.UninstallMod(ctx, f.game, "default", "src", "mod9", core.UninstallOptions{KeepCache: true})
+	require.NoError(t, err)
+	_, err = f.install(t, "mod2", nil)
+	require.NoError(t, err)
+	for name := range files {
+		f.write(t, name, "my edit")
+	}
+	for _, shut := range []string{"d2", "d5"} {
+		dir := filepath.Join(f.gameDir, shut)
+		require.NoError(t, os.Chmod(dir, 0o555))
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	}
+
+	plan, err := f.svc.PlanRelinkMod(ctx, f.game, "default", "src", "mod2", "src", "mod9")
+	require.NoError(t, err)
+	res, err := f.svc.ApplyRelinkMod(ctx, f.game, plan, core.RelinkOptions{}, nil)
+	require.NoError(t, err)
+	for name := range files {
+		shut := strings.HasPrefix(name, "d2") || strings.HasPrefix(name, "d5")
+		assert.Equal(t, shut, isLink(t, filepath.Join(f.gameDir, filepath.FromSlash(name))), name)
+	}
+	said := strings.Join(res.Warnings, "\n")
+	assert.Contains(t, said, "d2/config.ini")
+	assert.Contains(t, said, "d5/config.ini")
 }
 
 // An uninstall that cannot take the link out of the game still deletes the

@@ -67,20 +67,14 @@ func TestEdits_SaysWhatWasCommitted(t *testing.T) {
 	assert.Equal(t, "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb", edits[0].Was, "sha256 of a")
 }
 
-func TestEntryOf_IsTheNearestEntryAbove(t *testing.T) {
+func TestIsEntry(t *testing.T) {
 	dir := recorded(t, map[string]string{"in/a.ini": "a"})
-	got, member, ok := EntryOf(filepath.Join(dir, "in", "a.ini"))
-	require.True(t, ok)
-	assert.Equal(t, dir, got)
-	assert.Equal(t, filepath.Join("in", "a.ini"), member)
+	assert.True(t, IsEntry(dir))
+	assert.False(t, IsEntry(filepath.Join(dir, "in")))
 	// An entry from before the key and commit markers has only its files'.
 	old := t.TempDir()
 	writeMembers(t, old, map[string]string{"in/a.ini": "a", ReservedPrefix + "file-1": "x"})
-	got, _, ok = EntryOf(filepath.Join(old, "in", "a.ini"))
-	require.True(t, ok)
-	assert.Equal(t, old, got)
-	_, _, ok = EntryOf(filepath.Join(t.TempDir(), "a.ini"))
-	assert.False(t, ok)
+	assert.True(t, IsEntry(old))
 }
 
 // An archive can carry a modification time from the future, and extracting
