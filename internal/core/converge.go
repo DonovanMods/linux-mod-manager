@@ -334,7 +334,9 @@ func (s *Service) convergeDeployedFiles(ctx context.Context, game *domain.Game, 
 				// #645: a last copy is that before it is a moved file.
 				if ok && (same || !irreplaceable() || !lastCopyKept(m.LinkMethod, method, dstPath)) {
 					cf.Reason = fmt.Sprintf("%s/%s now belongs at %s", m.SourceID, m.ID, to)
-					if !same {
+					if _, err := os.Lstat(dstPath); errors.Is(err, fs.ErrNotExist) {
+						cf.Reason += "; no file is at its old place, so a deploy only has to put it there"
+					} else if !same {
 						cf.Reason += "; its content there is different, so a deploy leaves this copy for you to delete"
 					}
 					result.moved = append(result.moved, cf)

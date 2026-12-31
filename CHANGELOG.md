@@ -72,6 +72,12 @@ reinstall <mod-id>` puts the installed version's files back from the
 
 ### Fixed
 
+- **A failed update puts back files that were still in their old place
+  (#700).** After a game's folder rules change, a mod's files stay where they
+  were until the next deploy. An update that failed in between removed them
+  and did not put them back. They now go back where they were. `lmm verify`
+  also no longer says such a file's content is different when the file is
+  simply missing.
 - **A mod's config file you edited is no longer lost when the mod updates
   (#702).** With the default symlink method the file in the game folder is
   lmm's cached copy, so an edit changed the cache, and an update, a

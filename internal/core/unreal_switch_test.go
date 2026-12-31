@@ -219,3 +219,56 @@ func TestDeploy_KeepsALastCopyThatSharesAnotherMembersName(t *testing.T) {
 		})
 	}
 }
+
+// An update that fails partway puts back every old file it took out, at the
+// path it was at - also one the adapter would deploy elsewhere now (#700).
+func TestUnreal_AFailedUpdateAfterTheSwitchPutsTheOldFilesBack(t *testing.T) {
+	ctx := context.Background()
+	const pak = "SurrounDead/Content/Paks/Mods/A_P.pak"
+	for _, method := range rootMethods {
+		t.Run(method.String(), func(t *testing.T) {
+			svc, _ := newOriginalsService(t)
+			game := newUnrealGame(t, svc, method)
+			game.Adapter = adapter.GenericID
+			require.NoError(t, svc.SaveGame(ctx, game))
+			seedNamedInstalledMod(t, svc, game, domain.SourceLocal, "a", "A", "1.0", true, map[string][]byte{
+				pak: []byte("pak 1"), "SurrounDead/Content/Paks/Mods/gone_P.pak": []byte("gone"),
+			})
+			seedProfileWithMod(t, svc, game.ID, "default", domain.SourceLocal, "a", "1.0")
+			_, err := svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+			require.NoError(t, err)
+			before := filepath.Join(game.ModPath, filepath.FromSlash(pak))
+			require.Equal(t, "pak 1", readFileString(t, before))
+			// The user took one out: an update does not put it back.
+			gone := filepath.Join(filepath.Dir(before), "gone_P.pak")
+			require.NoError(t, os.Remove(gone))
+
+			game.Adapter = unreal.ID
+			require.NoError(t, svc.SaveGame(ctx, game))
+			report, err := svc.VerifyReport(ctx, game, "default", core.VerifyOptions{}, nil)
+			require.NoError(t, err)
+			for _, f := range report.Result.Findings {
+				if filepath.Base(f.FileID) == "gone_P.pak" {
+					assert.NotContains(t, f.Note, "content", "nothing is there to differ")
+				}
+			}
+
+			// A regular file where 2.0 needs its script mod's folder.
+			require.NoError(t, os.WriteFile(filepath.Join(game.ModPath, "Blocked"), []byte("in the way"), 0o644))
+			archive := filepath.Join(t.TempDir(), "A-2.0.zip")
+			createImportTestZip(t, archive, map[string]string{
+				"A_P.pak": "pak 2", "Blocked/enabled.txt": "", "Blocked/Scripts/main.lua": "lua",
+			})
+			plan, err := svc.PlanUpdateFromArchive(ctx, game, "default", domain.SourceLocal, "a", archive, core.UpdateFromArchiveOptions{Version: "2.0"})
+			require.NoError(t, err)
+			_, err = svc.ApplyUpdateFromArchive(ctx, game, plan, core.UpdateFromArchiveOptions{Version: "2.0"}, nil)
+			require.Error(t, err)
+
+			assert.Equal(t, "pak 1", readFileString(t, before), "back where it was")
+			_, err = os.Lstat(filepath.Join(game.InstallPath, filepath.FromSlash(pak)))
+			assert.ErrorIs(t, err, os.ErrNotExist, "and only there")
+			_, err = os.Lstat(gone)
+			assert.ErrorIs(t, err, os.ErrNotExist)
+		})
+	}
+}

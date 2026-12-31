@@ -1219,6 +1219,7 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 			i.noteHeld(held.removalNote())
 			continue
 		}
+		_, statErr := os.Lstat(dstPath)
 		if err := removeDeployed(linkerFor(i.linker, game, file), dstPath, rc.ownCopy); err != nil {
 			if rollbackErr := i.restoreOldFiles(oldCache, game, oldMod, removedOld, nil, oldSet); rollbackErr != nil {
 				return &domain.DeployError{Op: fmt.Sprintf("removing obsolete file %s", file), Primary: err, Rollback: rollbackErr}
@@ -1227,6 +1228,18 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 		}
 		if rc.unverified {
 			i.noteUnverified(file, rc.legacy)
+		}
+		// #700: a file deployed where the mod's files went before its game's
+		// adapter changed is not among the places the old version deploys
+		// to now, so oldSet lacks it. It was there, by its record: a
+		// rollback puts it back there. A path with no record, or with
+		// nothing at it, was not deployed and stays out (#210).
+		if _, known := oldSet[file]; !known && statErr == nil {
+			if _, recorded := oldRecords[file]; recorded {
+				if _, err := os.Stat(oldCache.GetFilePath(modCacheKey(game.ID, *oldMod), item.member)); err == nil {
+					oldSet[file] = item
+				}
+			}
 		}
 		removedOld = append(removedOld, item)
 	}
