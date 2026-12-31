@@ -75,36 +75,37 @@ func newEditFinder() *editFinder {
 	return &editFinder{entries: map[string]entryAt{}, edits: map[string]map[string]cache.Edit{}}
 }
 
-// entryAbove finds the entry dir is in. Every folder between the two is
-// remembered with it, so an entry of many folders is looked for once.
+// entryAbove finds the entry dir is in: the nearest folder that holds an
+// entry's bookkeeping, dir itself first. Every folder it looks in is
+// remembered, so none is looked in twice.
 func (f *editFinder) entryAbove(dir string) entryAt {
+	var found entryAt
+	var below []string
 	for up := dir; up != filepath.Dir(up); up = filepath.Dir(up) {
-		if known, seen := f.entries[up]; seen && known.ok {
-			sub, err := filepath.Rel(known.dir, dir)
-			return entryAt{dir: known.dir, sub: sub, ok: err == nil}
+		if known, seen := f.entries[up]; seen {
+			found = known
+			break
+		}
+		below = append(below, up)
+		if cache.IsEntry(up) {
+			found = entryAt{dir: up, ok: true}
+			break
 		}
 	}
-	entry, member, ok := cache.EntryOf(filepath.Join(dir, "x"))
-	if !ok {
-		return entryAt{}
-	}
-	for up := dir; up != entry && up != filepath.Dir(up); up = filepath.Dir(up) {
-		if sub, err := filepath.Rel(entry, up); err == nil {
-			f.entries[up] = entryAt{dir: entry, sub: sub, ok: true}
+	for _, folder := range below {
+		at := entryAt{}
+		if sub, err := filepath.Rel(found.dir, folder); found.ok && err == nil {
+			at = entryAt{dir: found.dir, sub: sub, ok: true}
 		}
+		f.entries[folder] = at
 	}
-	f.entries[entry] = entryAt{dir: entry, sub: ".", ok: true}
-	return entryAt{dir: entry, sub: filepath.Dir(member), ok: true}
+	return f.entries[dir]
 }
 
 // at is the edit of the cached file at path, if it is one's.
 func (f *editFinder) at(path string) (e shownEdit, ok bool, err error) {
 	parent := filepath.Dir(path)
-	where, seen := f.entries[parent]
-	if !seen {
-		where = f.entryAbove(parent)
-		f.entries[parent] = where
-	}
+	where := f.entryAbove(parent)
 	if !where.ok {
 		return shownEdit{}, false, nil
 	}
@@ -175,7 +176,7 @@ func linkedEditsOf(ctx context.Context, d *db.DB, game *domain.Game, profileName
 // holding it, before the flow this Installer runs puts another file there or
 // writes over the entry. The rest of the flow leaves the file as the user's
 // (keepOnRemoval, keepOnDeploy). skip, when set, names an edit that needs no
-// keeping.
+// keeping. One it cannot keep does not stop it: the error names each.
 func (i *Installer) keepLinkedEdits(ctx context.Context, game *domain.Game, profileName string, mod *domain.Mod, own string, skip func(domain.DeployPath, shownEdit) bool) error {
 	if i.editsSetAside {
 		return nil
@@ -184,16 +185,18 @@ func (i *Installer) keepLinkedEdits(ctx context.Context, game *domain.Game, prof
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for p, e := range linked {
 		if skip != nil && skip(p, e) {
 			continue
 		}
 		if err := copyOverLink(game, p, e.path()); err != nil {
-			return fmt.Errorf("keeping your edit of %s: %w", p, err)
+			errs = append(errs, fmt.Errorf("keeping your edit of %s: %w", p, err))
+			continue
 		}
 		i.rememberKept(p, keptFile{reason: contentChangedNote, replacement: true, detached: true})
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // keepEditsInPlace is keepLinkedEdits for a flow that puts no file there
