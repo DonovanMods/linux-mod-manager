@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/bethesda"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/unreal"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
@@ -507,4 +508,67 @@ func TestUnreal_AFileUnderAnotherSpellingFindsItsCachedCopy(t *testing.T) {
 		require.Len(t, report.Result.Findings, 1)
 		assert.Contains(t, report.Result.Findings[0].Note, "now belongs at <game root>/"+unrealPaks+"/ModA_P.pak")
 	})
+}
+
+// Two files of one version share a cache entry. Rolling back from one to the
+// other deploys the other's, also when each spells the folder its own way and
+// so both name one file in the game (#704 review).
+func TestRollback_BetweenTwoFilesThatSpellOneFolderTwoWays(t *testing.T) {
+	ctx := context.Background()
+	unrealGame := func(t *testing.T, svc *core.Service, method domain.LinkMethod) *domain.Game {
+		return newUnrealGame(t, svc, method)
+	}
+	bethesdaGame := func(t *testing.T, svc *core.Service, method domain.LinkMethod) *domain.Game {
+		svc.RegisterAdapter(bethesda.New())
+		root := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(root, "Data"), 0o755))
+		game := &domain.Game{
+			ID: "skyrimse", Name: "Skyrim", InstallPath: root, ModPath: filepath.Join(root, "Data"),
+			LinkMethod: method, LinkMethodExplicit: true, Adapter: bethesda.ID,
+		}
+		require.NoError(t, svc.SaveGame(ctx, game))
+		return game
+	}
+	for name, tc := range map[string]struct {
+		game       func(*testing.T, *core.Service, domain.LinkMethod) *domain.Game
+		both       []string // files that make the adapter route the mod to the game folder
+		old, newer string   // what file 20 and file 21 ship
+	}{
+		"unreal":            {game: unrealGame, old: unrealPaks + "/W_P.pak", newer: "SurrounDead/Content/Paks/mods/W_P.pak"},
+		"unreal, reversed":  {game: unrealGame, old: "SurrounDead/Content/Paks/mods/W_P.pak", newer: unrealPaks + "/W_P.pak"},
+		"bethesda":          {game: bethesdaGame, both: []string{"enbseries.ini"}, old: "Data/W.esp", newer: "data/W.esp"},
+		"bethesda reversed": {game: bethesdaGame, both: []string{"enbseries.ini"}, old: "data/W.esp", newer: "Data/W.esp"},
+	} {
+		for _, method := range rootMethods {
+			t.Run(name+"/"+method.String(), func(t *testing.T) {
+				svc, _ := newOriginalsService(t)
+				game := tc.game(t, svc, method)
+				files := map[string][]byte{tc.old: []byte("20"), tc.newer: []byte("21")}
+				for _, f := range tc.both {
+					files[f] = []byte("both")
+				}
+				seedNamedInstalledMod(t, svc, game, "src", "w", "W", "1.0", true, files)
+				seedProfileWithMod(t, svc, game.ID, "default", "src", "w", "1.0")
+				entry := svc.GetGameCache(game).ModPath(cache.Key{GameID: game.ID, SourceID: "src", ModID: "w", Version: "1.0"})
+				require.NoError(t, cache.MarkFileCompleteWithMembers(entry, "20", append([]string{tc.old}, tc.both...)))
+				require.NoError(t, cache.MarkFileCompleteWithMembers(entry, "21", append([]string{tc.newer}, tc.both...)))
+				row, err := svc.GetInstalledMod(ctx, "src", "w", game.ID, "default")
+				require.NoError(t, err)
+				row.FileIDs, row.PreviousFileIDs, row.PreviousVersion = []string{"21"}, []string{"20"}, "1.0"
+				require.NoError(t, svc.SaveInstalledMod(ctx, row))
+				_, err = svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+				require.NoError(t, err)
+
+				plan, err := svc.PlanRollback(ctx, game, "default", "src", "w")
+				require.NoError(t, err)
+				_, err = svc.ApplyRollback(ctx, game, plan, core.RollbackOptions{}, nil)
+				require.NoError(t, err)
+				at := filepath.Join(game.InstallPath, "SurrounDead", "Content", "Paks", "Mods", "W_P.pak")
+				if game.Adapter == bethesda.ID {
+					at = filepath.Join(game.ModPath, "W.esp")
+				}
+				assert.Equal(t, "20", readFileString(t, at))
+			})
+		}
+	}
 }

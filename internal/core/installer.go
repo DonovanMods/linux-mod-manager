@@ -872,6 +872,7 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 	if err != nil {
 		return fmt.Errorf("resolving deployable files: %w", err)
 	}
+	files = onePerPath(files)
 	// #636: a file the adapter places in the prefix needs the prefix.
 	if err := refusePrefixItems(game, files); err != nil {
 		return err
@@ -1059,7 +1060,7 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 	// where the old deployment's records put any of them under another
 	// path (withRecordedRoots) - so the obsolete-file loop removes that
 	// copy instead of the record going and the file staying.
-	oldFiles := onePerPath(i.withRecordedRoots(ctx, game, oldMod, profileName, deployItems(i.adapter, game, oldMod.ModType, oldListing)))
+	oldFiles := i.withRecordedRoots(ctx, game, oldMod, profileName, deployItems(i.adapter, game, oldMod.ModType, oldListing))
 	newFiles, err := deployableFiles(newCache, i.adapter, game, modCacheKey(game.ID, *newMod), newMod.ModType)
 	if err != nil {
 		return fmt.Errorf("resolving deployable new-side files: %w", err)
@@ -1124,6 +1125,8 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 		}
 		oldRestorable = kept
 	}
+	// #704: after the narrowing, which goes by member.
+	oldFiles, newFiles, oldRestorable = onePerPath(oldFiles), onePerPath(newFiles), onePerPath(oldRestorable)
 
 	// oldSet drives every restore decision: only members the OLD deployment
 	// actually owned may be put back by a rollback. Without provenance it is
@@ -1921,11 +1924,11 @@ func (i *Installer) removalPaths(ctx context.Context, game *domain.Game, mod *do
 			files = append(files, recordedItem(p))
 		}
 	case i.recordedOnly:
-		if files, err = i.onlyRecorded(ctx, game, mod, profileName, onePerPath(i.withRecordedRoots(ctx, game, mod, profileName, deployItems(i.adapter, game, mod.ModType, listing)))); err != nil {
+		if files, err = i.onlyRecorded(ctx, game, mod, profileName, i.withRecordedRoots(ctx, game, mod, profileName, deployItems(i.adapter, game, mod.ModType, listing))); err != nil {
 			return nil, err
 		}
 	default:
-		files = onePerPath(i.withRecordedRoots(ctx, game, mod, profileName, deployItems(i.adapter, game, mod.ModType, listing)))
+		files = i.withRecordedRoots(ctx, game, mod, profileName, deployItems(i.adapter, game, mod.ModType, listing))
 	}
 
 	kept := files[:0:0]
@@ -1941,7 +1944,7 @@ func (i *Installer) removalPaths(ctx context.Context, game *domain.Game, mod *do
 		}
 		kept = append(kept, file)
 	}
-	return kept, nil
+	return onePerPath(kept), nil
 }
 
 // anotherModHolds reports whether profileName's record of file, under the
