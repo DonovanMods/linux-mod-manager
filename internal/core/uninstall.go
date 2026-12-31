@@ -486,9 +486,12 @@ func (s *Service) uninstallRecorded(ctx context.Context, game *domain.Game, prof
 			return result, err
 		}
 		if !opts.KeepCache {
-			usedBy, err := s.removeCacheEntry(ctx, game, profileName, cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: modID, Version: mod.Version, Variant: mod.Variant})
+			usedBy, kept, err := s.removeCacheEntry(ctx, game, profileName, cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: modID, Version: mod.Version, Variant: mod.Variant})
 			if err != nil {
 				result.Notes = append(result.Notes, fmt.Sprintf("Warning: failed to clean cache: %v", err))
+			}
+			if kept != "" {
+				result.Warnings = append(result.Warnings, kept)
 			}
 			result.CacheUsedBy = usedBy
 		}
@@ -571,9 +574,12 @@ func (s *Service) uninstallMod(ctx context.Context, game *domain.Game, profileNa
 
 		if !opts.KeepCache {
 			// #445 gate 2, G2-2: not while another row still uses it.
-			usedBy, err := s.removeCacheEntry(ctx, game, profileName, cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: modID, Version: mod.Version, Variant: mod.Variant})
+			usedBy, kept, err := s.removeCacheEntry(ctx, game, profileName, cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: modID, Version: mod.Version, Variant: mod.Variant})
 			if err != nil {
 				result.Notes = append(result.Notes, fmt.Sprintf("Warning: failed to clean cache: %v", err))
+			}
+			if kept != "" {
+				result.Warnings = append(result.Warnings, kept)
 			}
 			result.CacheUsedBy = usedBy
 		}

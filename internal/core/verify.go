@@ -1279,6 +1279,15 @@ func deployedModifiedRemedy(sharesCache bool) string {
 	return "delete it, then run `lmm deploy`, to take the mod's version"
 }
 
+// editedThroughLinkNote is a VerifyStatusDeployedModified row's note for a
+// file edited through lmm's symlink (#702).
+const editedThroughLinkNote = "you changed it through lmm's link, so lmm keeps your version, updates included"
+
+// editedThroughLinkRemedy is its remedy.
+func editedThroughLinkRemedy(sourceID, modID string) string {
+	return fmt.Sprintf("nothing needs doing to keep it; `lmm mod reinstall %s --source %s --reset` sets your version aside and takes the mod's", ShellQuoteArg(modID), ShellQuoteArg(sourceID))
+}
+
 // deployedContentPass reports every file this profile deployed, under the
 // game's current mod_path, that is no longer provably lmm's (#466/#483):
 // VerifyStatusDeployedModified. A file that is missing is not this pass's
@@ -1316,6 +1325,26 @@ func (r *verifyRun) deployedContentPass(installedMods []domain.InstalledMod) err
 			return byKey[domain.ModKey(st.SourceID, st.ModID)].fileFor(st, rel)
 		},
 	}
+	// #702: a file edited through lmm's link is an edit of the cached copy
+	// it leads to, which is still lmm's own link to look at.
+	edited := map[string]map[domain.DeployPath]cache.Edit{}
+	for i, m := range installedMods {
+		if r.opts.ModFilter != "" && m.ID != r.opts.ModFilter {
+			continue
+		}
+		links, err := r.svc.editedLinks(r.ctx, r.game, r.profile, &installedMods[i])
+		if err != nil {
+			if cerr := r.ctx.Err(); cerr != nil {
+				return cerr
+			}
+			// The passes that read the entry report that it cannot be read.
+			r.svc.logger().Warn("could not look for edited files", "mod", m.ID, "err", err)
+			continue
+		}
+		if len(links) > 0 {
+			edited[domain.ModKey(m.SourceID, m.ID)] = links
+		}
+	}
 	// #683: the replaced files are grouped per mod - one row, every path
 	// on it - and emitted after the walk, in the order the mods came up.
 	var replaced replacedGroups
@@ -1350,6 +1379,21 @@ func (r *verifyRun) deployedContentPass(installedMods []domain.InstalledMod) err
 		}
 		if stale.report(row, dst, names[domain.ModKey(row.SourceID, row.ModID)]) {
 			continue
+		}
+		if m, ok := edited[domain.ModKey(row.SourceID, row.ModID)]; ok {
+			if _, ok := m[row.Path]; ok {
+				r.result.Warnings++
+				r.finding(VerifyFinding{
+					ModID:         row.ModID,
+					ModName:       names[domain.ModKey(row.SourceID, row.ModID)],
+					FileID:        relOf(row.Path),
+					Root:          rootOf(row.Path),
+					Status:        VerifyStatusDeployedModified,
+					Note:          shown + ": " + editedThroughLinkNote,
+					FixableReason: "--fix never writes over a file you changed - " + editedThroughLinkRemedy(row.SourceID, row.ModID),
+				}, VerifyEvent{})
+				continue
+			}
 		}
 		j := jd.judge(r.ctx, row.Path, dst)
 		if j.verdict != deployedUsers {

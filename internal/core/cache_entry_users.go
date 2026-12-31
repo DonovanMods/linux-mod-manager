@@ -67,16 +67,21 @@ func (s *Service) cacheEntryUsers(ctx context.Context, game *domain.Game, profil
 
 // removeCacheEntry deletes game's cache entry k unless another row uses it (cacheEntryUsers, profile's own row aside):
 // then it deletes nothing and returns those rows. A read that fails deletes
-// nothing either.
-func (s *Service) removeCacheEntry(ctx context.Context, game *domain.Game, profile string, k cache.Key) ([]string, error) {
-	usedBy, err := s.cacheEntryUsers(ctx, game, profile, k)
+// nothing either, and so does a file the user edited in the entry that
+// could not be set aside first (#702); note says which were.
+func (s *Service) removeCacheEntry(ctx context.Context, game *domain.Game, profile string, k cache.Key) (usedBy []string, note string, err error) {
+	usedBy, err = s.cacheEntryUsers(ctx, game, profile, k)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if len(usedBy) > 0 {
-		return usedBy, nil
+		return usedBy, "", nil
 	}
-	return nil, s.GetGameCache(game).Delete(k)
+	c := s.GetGameCache(game)
+	if note, err = s.setAsideEdits(ctx, game, k, c.ModPath(k), nil); err != nil {
+		return nil, note, err
+	}
+	return nil, note, c.Delete(k)
 }
 
 // cacheKeptNote reports a cache entry removeCacheEntry kept, and for whom.

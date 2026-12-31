@@ -125,6 +125,12 @@ whose version is missing - gets the **Re-link to** button instead.
 `lmm update --dry-run` only prints the suggestion. If lmm finds several
 matches, it still leaves the choice to you.
 
+### Files you changed
+
+A config file you edited in the game folder stays as you left it when the
+mod updates; the update's preview and result name it. See
+[Files you edited](troubleshooting.md#files-you-edited).
+
 ## Updating lmm itself
 
 Once a day, lmm asks GitHub whether a newer version of lmm is out. The first
@@ -407,6 +413,10 @@ it came from. To put the files back, open the mod's page and choose
 lmm mod restore-set-aside <mod-id> --dry-run
 lmm mod restore-set-aside <mod-id>
 ```
+
+A file you edited also goes there when lmm deletes the cached copy it was
+in: when you uninstall the mod, or lmm removes an old version from the
+cache.
 
 Restore puts back the newest set-aside of the mod; run it again for an
 older one. It never overwrites anything. If the mod has made a new file

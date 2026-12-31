@@ -130,6 +130,11 @@ func (st *stagedEntry) commit(ctx context.Context, c *cache.Cache, k cache.Key) 
 			return false, fmt.Errorf("moving to cache: %w", err)
 		}
 	}
+	// #702: the tree is the archive's own content, all of it.
+	if err := cache.RecordSums(staging, dst, nil); err != nil {
+		_ = os.RemoveAll(staging)
+		return false, err
+	}
 	if err := commitStagedCache(k, dst, staging); err != nil {
 		_ = os.RemoveAll(staging)
 		return false, err

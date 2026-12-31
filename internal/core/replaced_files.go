@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/db"
 )
 
@@ -277,15 +278,39 @@ func isEditedForReacquire(j deployedJudgement) (ok, changed bool) {
 // A read failure is returned: a plan that cannot say what it keeps fails
 // rather than claim it keeps nothing.
 func (s *Service) replacedFilesOf(ctx context.Context, game *domain.Game, profileName string, mods []domain.InstalledMod, note func(ReplacedFiles) string, estimate bool) ([]ReplacedFiles, error) {
-	return s.replacedFilesJudged(ctx, game, profileName, mods, note, estimate, func(_ domain.DeployPath, j deployedJudgement) (bool, bool) {
+	return s.replacedFilesJudged(ctx, game, profileName, mods, note, estimate, nil, func(_ domain.DeployPath, j deployedJudgement) (bool, bool) {
+		return isReplacement(j)
+	})
+}
+
+// replacedFilesLeaving is replacedFilesOf for a plan that moves some mods
+// off their cached copy (leaves): a file the user edited through lmm's link
+// to that copy becomes a file of its own then (keepLinkedEdits, #702), so
+// the plan lists it too.
+func (s *Service) replacedFilesLeaving(ctx context.Context, game *domain.Game, profileName string, mods []domain.InstalledMod, leaves func(*domain.InstalledMod) bool, note func(ReplacedFiles) string) ([]ReplacedFiles, error) {
+	linked := map[string]map[domain.DeployPath]cache.Edit{}
+	for i := range mods {
+		if !leaves(&mods[i]) {
+			continue
+		}
+		edits, err := s.editedLinks(ctx, game, profileName, &mods[i])
+		if err != nil {
+			return nil, err
+		}
+		if len(edits) > 0 {
+			linked[domain.ModKey(mods[i].SourceID, mods[i].ID)] = edits
+		}
+	}
+	return s.replacedFilesJudged(ctx, game, profileName, mods, note, true, linked, func(_ domain.DeployPath, j deployedJudgement) (bool, bool) {
 		return isReplacement(j)
 	})
 }
 
 // replacedFilesJudged is replacedFilesOf with the judgement's test given:
 // a reset installation that acquires the mod's files again also counts a hard
-// link whose edit reached the cache (isEditedForReacquire).
-func (s *Service) replacedFilesJudged(ctx context.Context, game *domain.Game, profileName string, mods []domain.InstalledMod, note func(ReplacedFiles) string, estimate bool, accept func(p domain.DeployPath, j deployedJudgement) (ok, changed bool)) ([]ReplacedFiles, error) {
+// link whose edit reached the cache (isEditedForReacquire). linked, by
+// domain.ModKey, are links that count as they are (replacedFilesLeaving).
+func (s *Service) replacedFilesJudged(ctx context.Context, game *domain.Game, profileName string, mods []domain.InstalledMod, note func(ReplacedFiles) string, estimate bool, linked map[string]map[domain.DeployPath]cache.Edit, accept func(p domain.DeployPath, j deployedJudgement) (ok, changed bool)) ([]ReplacedFiles, error) {
 	if s.db == nil || len(mods) == 0 {
 		return nil, nil
 	}
@@ -332,6 +357,10 @@ func (s *Service) replacedFilesJudged(ctx context.Context, game *domain.Game, pr
 		if content, ok := overridden.content(row.Path); ok && holdsOverriddenCopy(dst, content) {
 			continue
 		}
+		if _, ok := linked[domain.ModKey(row.SourceID, row.ModID)][row.Path]; ok {
+			groups.add(row.SourceID, row.ModID, m.Name, row.Path, true)
+			continue
+		}
 		if !worthJudging(jd, dst) {
 			continue
 		}
@@ -350,7 +379,11 @@ func (s *Service) replacedFilesJudged(ctx context.Context, game *domain.Game, pr
 // replaced files profileName - the profile whose files the game directory
 // holds - records for each mod the flow takes down (removing) or deploys
 // again (deploying, which wins), keyed by domain.ModKey.
-func (s *Service) flowReplaced(ctx context.Context, game *domain.Game, profileName string, removing, deploying map[string]bool) ([]ReplacedFiles, error) {
+//
+// to is the version of each mod the flow moves to another one: a file edited
+// through lmm's link is kept then too (#702). A mod a flow only takes down,
+// or deploys again at its version, keeps its cached copy, edit included.
+func (s *Service) flowReplaced(ctx context.Context, game *domain.Game, profileName string, removing, deploying map[string]bool, to map[string]string) ([]ReplacedFiles, error) {
 	if profileName == "" || (len(removing) == 0 && len(deploying) == 0) {
 		return nil, nil
 	}
@@ -365,12 +398,16 @@ func (s *Service) flowReplaced(ctx context.Context, game *domain.Game, profileNa
 			touched = append(touched, m)
 		}
 	}
-	return s.replacedFilesOf(ctx, game, profileName, touched, func(r ReplacedFiles) string {
+	leaves := func(m *domain.InstalledMod) bool {
+		v, ok := to[domain.ModKey(m.SourceID, m.ID)]
+		return ok && v != m.Version
+	}
+	return s.replacedFilesLeaving(ctx, game, profileName, touched, leaves, func(r ReplacedFiles) string {
 		if deploying[domain.ModKey(r.SourceID, r.ModID)] {
 			return r.planNote("")
 		}
 		return r.removalPlanNote()
-	}, true)
+	})
 }
 
 // judgeableRow reports whether row names a file under game's current

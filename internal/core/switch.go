@@ -213,7 +213,7 @@ func (s *Service) PlanProfileSwitch(ctx context.Context, game *domain.Game, targ
 	for _, r := range plan.ToInstall {
 		deploying[domain.ModKey(r.SourceID, r.ModID)] = true
 	}
-	if plan.ReplacedFiles, err = s.flowReplaced(ctx, game, plan.From, removing, deploying); err != nil {
+	if plan.ReplacedFiles, err = s.flowReplaced(ctx, game, plan.From, removing, deploying, nil); err != nil {
 		return nil, err
 	}
 	return plan, nil

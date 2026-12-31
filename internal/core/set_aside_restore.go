@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
@@ -64,6 +65,14 @@ type RestoreSetAsideResult struct {
 // set-aside for the mod.
 var ErrNoSetAside = errors.New("no set-aside files")
 
+// occupied reports whether something is at one of m's original paths.
+func occupied(m *SetAsideManifest) bool {
+	return slices.ContainsFunc(m.Files, func(f SetAsideFile) bool {
+		_, err := os.Lstat(f.Original)
+		return err == nil
+	})
+}
+
 // PlanRestoreSetAside plans putting the newest set-aside of the mod
 // sourceID/modID back (a bare modID matches any source, and refuses when
 // the game holds set-asides of the id from more than one). It reads; it
@@ -77,7 +86,7 @@ func (s *Service) PlanRestoreSetAside(ctx context.Context, game *domain.Game, so
 		return nil, fmt.Errorf("reading the set-aside folder: %w", err)
 	}
 	if len(found) == 0 {
-		return nil, fmt.Errorf("%w for mod %s in %s: resetting a mod's installation sets files aside only when it finds files the mod made", ErrNoSetAside, modID, game.ID)
+		return nil, fmt.Errorf("%w for mod %s in %s: lmm sets files aside only when a reset finds files the mod made or you edited, or when it deletes a cached copy you edited", ErrNoSetAside, modID, game.ID)
 	}
 	if sourceID == "" {
 		for _, e := range found[1:] {
@@ -88,6 +97,15 @@ func (s *Service) PlanRestoreSetAside(ctx context.Context, game *domain.Game, so
 		}
 	}
 	newest := found[0]
+	for _, e := range found {
+		// #702: copies of edited files are set aside on their own, while the
+		// mod's file is still in the way of them: an older set-aside that
+		// can be put back is not hidden behind one.
+		if e.manifest.Purpose != SetAsidePurposeEdited || !occupied(e.manifest) {
+			newest = e
+			break
+		}
+	}
 	plan := &RestoreSetAsidePlan{SetAside: *newest.manifest, Dir: newest.dir, Restore: []SetAsideFile{}}
 	for _, f := range newest.manifest.Files {
 		if _, err := os.Lstat(filepath.Join(newest.dir, filepath.FromSlash(f.Stored))); err != nil {

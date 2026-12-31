@@ -1119,7 +1119,14 @@ func (s *Service) applyUpdateFromArchive(ctx context.Context, game *domain.Game,
 		// #644: the staged tree becomes the new version's entry only once
 		// the before_each hooks have passed.
 		commitEntry: func() error {
-			var err error
+			key := modCacheKey(game.ID, newMod)
+			notes, err := s.keepEditsOverwritten(ctx, game, s.getInstaller(game), key, staged.path())
+			for _, n := range notes {
+				warn("%s", n)
+			}
+			if err != nil {
+				return fmt.Errorf("import failed: %w", err)
+			}
 			created, err = staged.commit(ctx, s.GetGameCache(game), modCacheKey(game.ID, newMod))
 			if err != nil {
 				return fmt.Errorf("import failed: %w", err)

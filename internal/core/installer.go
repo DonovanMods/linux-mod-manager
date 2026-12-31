@@ -88,6 +88,11 @@ type Installer struct {
 	// sees it - `lmm deploy --purge` purges and deploys through two.
 	keptUser map[domain.DeployPath]keptFile
 
+	// editsSetAside says the running flow already copied the user's edits
+	// aside - a reset installation - so its replace puts the mod's own
+	// files in their place instead of keeping them (#702).
+	editsSetAside bool
+
 	// lastSkipped is how many deployable paths the last Install left as
 	// they were - another game's, the user's, or content lmm could not
 	// preserve - so a flow can count only the files it wrote (#466 review
@@ -496,11 +501,17 @@ type removalCheck struct {
 // remembers it for a deploy that follows (keptUser).
 func (i *Installer) keepOnRemoval(ctx context.Context, jd deployedJudge, file domain.DeployPath, dstPath string) removalCheck {
 	j := jd.judge(ctx, file, dstPath)
+	kf, _ := i.keptBefore(file)
+	if kf.detached && j.verdict != deployedGone {
+		// #702: this flow made it a file of its own to keep the edit in it,
+		// whatever the records say of how it was deployed.
+		j = deployedJudgement{verdict: deployedUsers, reason: contentChangedNote, recorded: true, regular: true}
+	}
 	switch j.verdict {
 	case deployedUsers:
 		rel := file
 		replacement, changed := isReplacement(j)
-		i.rememberKept(rel, keptFile{record: j.kept, reason: j.reason, sharesCache: j.sharesCache, replacement: replacement})
+		i.rememberKept(rel, keptFile{record: j.kept, reason: j.reason, sharesCache: j.sharesCache, replacement: replacement, detached: kf.detached})
 		if !j.unchecked && j.recorded && (j.regular || j.kept != nil) {
 			// Its record goes: a later deploy that sets it aside says so.
 			i.markKeptUser(rel)
@@ -523,6 +534,9 @@ type keptFile struct {
 	// replacement: the file was replaced or changed outside lmm (#683),
 	// reported grouped per mod.
 	replacement bool
+	// detached: the running flow turned lmm's link into this file to keep
+	// the edit made through it (#702, keepLinkedEdits).
+	detached bool
 }
 
 // rememberKept records that a removal left rel as the user's (keptUser).
@@ -1031,6 +1045,17 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 	}
 	if err := i.refusePrefixRecorded(ctx, game, oldMod, profileName); err != nil {
 		return err
+	}
+
+	// #702: a file the user edited through lmm's link lives in the old
+	// entry, which this replace takes the game's links off: it becomes a
+	// file of its own first, which the loops below leave as the user's. An
+	// entry replaced by itself keeps the edit, and its link.
+	newKey := modCacheKey(game.ID, *newMod)
+	if oldDir := oldCache.ModPath(modCacheKey(game.ID, *oldMod)); oldDir != newCache.ModPath(newKey) {
+		if err := i.keepLinkedEdits(ctx, game, profileName, oldMod, oldDir, sameContent(game, newCache, newKey)); err != nil {
+			return err
+		}
 	}
 
 	// #144 item 4: in the degenerate same-version shape (old and new resolve

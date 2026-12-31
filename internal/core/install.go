@@ -2249,13 +2249,22 @@ func (s *Service) commitBatchMod(ctx context.Context, game *domain.Game, plan *I
 
 	if existing, err := s.GetInstalledMod(ctx, mod.SourceID, mod.ID, game.ID, plan.Profile); err == nil && existing != nil {
 		emit(ModEvent{Scope: scope, Phase: InstallDepReinstalling})
+		// #702: what the user edited through a link stays, as a file.
+		if err := installer.keepLinkedEdits(ctx, game, plan.Profile, &existing.Mod, s.cachedEntryDir(game, existing), nil); err != nil {
+			skip("Skipped", err.Error())
+			return nil
+		}
 		if err := installer.Uninstall(ctx, game, &existing.Mod, plan.Profile); err != nil {
 			msg := fmt.Sprintf("Warning: could not remove old files: %v", err)
 			result.Notes = append(result.Notes, msg)
 			emit(StepEvent{Scope: scope, Phase: InstallNote, Detail: msg})
 		}
 		// #445 gate 2, G2-2: not while another row still uses it.
-		if usedBy, err := s.removeCacheEntry(ctx, game, plan.Profile, modCacheKey(game.ID, existing.Mod)); err != nil {
+		usedBy, kept, err := s.removeCacheEntry(ctx, game, plan.Profile, modCacheKey(game.ID, existing.Mod))
+		if kept != "" {
+			result.warnEdits(emit, scope, kept)
+		}
+		if err != nil {
 			msg := fmt.Sprintf("Warning: could not clear old cache: %v", err)
 			result.Notes = append(result.Notes, msg)
 			emit(StepEvent{Scope: scope, Phase: InstallNote, Detail: msg})
@@ -2877,6 +2886,7 @@ func (s *Service) fillPrimaryCache(ctx context.Context, game *domain.Game, plan 
 func (s *Service) deployPrimary(ctx context.Context, game *domain.Game, plan *InstallPlan, st *primaryStage, pm *ProfileManager, opts InstallOptions, hooks *ResolvedHooks, runner *HookRunner, result *InstallResult, emit func(Event)) (*WarningEvent, error) {
 	mod, scope, modScope := st.mod, st.scope, st.modScope
 	installer := st.installer
+	installer.editsSetAside = opts.reset != nil
 	downloadedFileIDs := st.downloadedFileIDs
 	var oldOnlyRecords []db.DeployedFileRecord
 	if st.reinstallTxn != nil && !st.reinstallTxn.hasOriginal && plan.Replaces != nil {
@@ -2941,8 +2951,17 @@ func (s *Service) deployPrimary(ctx context.Context, game *domain.Game, plan *In
 		if err := opts.reset.setAsideNow(ctx); err != nil {
 			return nil, err
 		}
-		if st.reinstallTxn != nil {
-			if err := st.reinstallTxn.Activate(ctx); err != nil {
+		if txn := st.reinstallTxn; txn != nil {
+			// #702: the download is about to take the place of the cached
+			// copies the user may have edited through lmm's links.
+			notes, err := s.keepEditsOverwritten(ctx, game, installer, txn.key, txn.staged.ModPath(txn.key))
+			for _, n := range notes {
+				result.warnEdits(emit, modScope, n)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if err := txn.Activate(ctx); err != nil {
 				return nil, fmt.Errorf("activating reinstall cache: %w", err)
 			}
 			if s.beforeInstallReplace != nil {
@@ -3095,7 +3114,11 @@ func (s *Service) deployPrimary(ctx context.Context, game *domain.Game, plan *In
 
 	if plan.Replaces != nil && (plan.Replaces.Version != mod.Version || plan.Replaces.Variant != mod.Variant) {
 		// #445 gate 2, G2-2: not while another row still uses it.
-		if usedBy, err := s.removeCacheEntry(ctx, game, plan.Profile, modCacheKey(game.ID, plan.Replaces.Mod)); err != nil {
+		usedBy, kept, err := s.removeCacheEntry(ctx, game, plan.Profile, modCacheKey(game.ID, plan.Replaces.Mod))
+		if kept != "" {
+			result.warnEdits(emit, modScope, kept)
+		}
+		if err != nil {
 			msg := fmt.Sprintf("Warning: could not clear old cache: %v", err)
 			result.Notes = append(result.Notes, msg)
 			emit(StepEvent{Scope: modScope, Phase: InstallNote, Detail: msg})

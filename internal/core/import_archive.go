@@ -935,6 +935,13 @@ func (s *Service) applyImportArchive(ctx context.Context, game *domain.Game, pro
 	// #644: every refusal has passed, so the staged tree becomes the cache
 	// entry now - replacing the one it names, under the enrichment's
 	// identity.
+	editNotes, err := s.keepEditsOverwritten(ctx, game, installer, finalKey, staged.path())
+	for _, n := range editNotes {
+		warn("%s", n)
+	}
+	if err != nil {
+		return result, fmt.Errorf("import failed: %w", err)
+	}
 	created, err := staged.commit(ctx, gameCache, finalKey)
 	if err != nil {
 		return result, fmt.Errorf("import failed: %w", err)

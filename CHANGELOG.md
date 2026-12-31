@@ -72,6 +72,20 @@ reinstall <mod-id>` puts the installed version's files back from the
 
 ### Fixed
 
+- **A mod's config file you edited is no longer lost when the mod updates
+  (#702).** With the default symlink method the file in the game folder is
+  lmm's cached copy, so an edit changed the cache, and an update, a
+  rollback or installing the mod again put the new default in its place
+  without a word. lmm now records a checksum of every file it caches and
+  knows when you changed one. Before the cached copy is replaced or left
+  behind, your version becomes a file of its own in the game folder; the
+  plan and the result say so, and `lmm mod restore` takes the mod's
+  version instead. Where no file stays in the game - uninstalling the mod,
+  or removing an old version from the cache - your version goes to the
+  set-aside folder and a warning names it. `lmm verify` lists files edited
+  this way. For mods cached before this release, lmm goes by when each
+  file was last written.
+
 - **"Open on Nexus Mods" on a search result opens the mod's page (#696).**
   A NexusMods search hit linked to `nexusmods.com//mods/<id>`, without the
   game, in every game, and a mod installed from a search result kept that

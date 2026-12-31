@@ -1322,6 +1322,7 @@ func (s *Service) commitUpdate(ctx context.Context, game *domain.Game, profileNa
 		return err
 	}
 	installer := s.newInstallerWithLinker(game, s.getLinker(linkMethod))
+	installer.editsSetAside = opts.reset != nil
 
 	hookCtx.ModID, hookCtx.ModName, hookCtx.ModVersion = newMod.ID, newMod.Name, newMod.Version
 	if err := runUpdateHook("install.before_each", hooks.GetInstallBeforeEach()); err != nil {
