@@ -163,11 +163,12 @@ func legacyEdits(dir string, unrecorded []string, total int) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("checking cached file: %w", err)
 		}
-		// The inode's change time too, which nothing but a real write or
-		// rename sets: an archive can carry a modification time from the
-		// future, and extracting it keeps that.
-		since := committed.Add(legacyEditSlack)
-		if info.ModTime().After(since) && changeTime(info).After(since) {
+		// The inode's change time too: an archive can carry a modification
+		// time from the future, and extracting it keeps that. A write sets
+		// both together, so one later than the change time is no write's -
+		// which a hard link made since does not hide.
+		since, changed := committed.Add(legacyEditSlack), changeTime(info)
+		if info.ModTime().After(since) && changed.After(since) && !info.ModTime().After(changed.Add(legacyEditSlack)) {
 			late = append(late, m)
 		}
 	}
@@ -191,13 +192,26 @@ func changeTime(info fs.FileInfo) time.Time {
 func EntryOf(path string) (dir, member string, ok bool) {
 	path = filepath.Clean(path)
 	for dir = filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		for _, marker := range []string{SumsName, KeyMarkerName, CommittedName} {
-			if info, err := os.Lstat(filepath.Join(dir, marker)); err == nil && info.Mode().IsRegular() {
-				return dir, strings.TrimPrefix(path, dir+string(os.PathSeparator)), true
-			}
+		if hasMarker(dir) {
+			return dir, strings.TrimPrefix(path, dir+string(os.PathSeparator)), true
 		}
 	}
 	return "", "", false
+}
+
+// hasMarker reports whether dir holds an entry's bookkeeping. An entry from
+// before the checksum, key and commit markers has only its files'
+// completion markers, whose names only a listing gives.
+func hasMarker(dir string) bool {
+	for _, marker := range []string{SumsName, KeyMarkerName, CommittedName} {
+		if info, err := os.Lstat(filepath.Join(dir, marker)); err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	return err == nil && slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		return FileMarkerName(e.Name()) && e.Type().IsRegular()
+	})
 }
 
 // RecordSums records the members of stage, the directory about to become

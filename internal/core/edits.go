@@ -339,7 +339,7 @@ func (s *Service) setAsideEdits(ctx context.Context, game *domain.Game, k cache.
 		}
 		// Kept already? Only a copy that is there now counts: one an earlier
 		// flow made may be gone since.
-		if holdsEdit(game, p, e) || heldAside(aside, p, e) {
+		if holdsEdit(game, p, e, dir) || heldAside(aside, p, e) {
 			continue
 		}
 		files = append(files, Leftover{Root: p.Root, Path: filepath.ToSlash(p.Rel), Size: e.Size, Reason: LeftoverEdited, from: filepath.Join(dir, e.Member)})
@@ -367,15 +367,31 @@ func (s *Service) setAsideEdits(ctx context.Context, game *domain.Game, k cache.
 		name, k.Version, len(names), shown, plural(len(names), "a copy", "copies"), sa.dir), nil
 }
 
-// holdsEdit reports whether the game's file at p is a file of its own - an
-// edited hard link, or one lmm made to keep the edit - with e's content.
-func holdsEdit(game *domain.Game, p domain.DeployPath, e cache.Edit) bool {
+// holdsEdit reports whether the game's file at p has e's content without
+// the cache entry at dir: a file of its own - an edited hard link, or one
+// lmm made to keep the edit - or a link that leads elsewhere.
+func holdsEdit(game *domain.Game, p domain.DeployPath, e cache.Edit, dir string) bool {
 	if p.IsPrefix() && game.PrefixRoot == nil {
 		return false
 	}
 	dst := deployTarget(game, p)
 	if !isRegularFile(dst) {
 		return false
+	}
+	if info, err := os.Lstat(dst); err != nil {
+		return false
+	} else if info.Mode()&os.ModeSymlink != 0 {
+		target, err := filepath.EvalSymlinks(dst)
+		if err != nil {
+			return false
+		}
+		entry, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return false
+		}
+		if rel, err := filepath.Rel(entry, target); err != nil || filepath.IsLocal(rel) {
+			return false
+		}
 	}
 	sum, _, err := hashFile(dst)
 	return err == nil && sum == e.Sum

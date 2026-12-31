@@ -73,6 +73,12 @@ func TestEntryOf_IsTheNearestEntryAbove(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, dir, got)
 	assert.Equal(t, filepath.Join("in", "a.ini"), member)
+	// An entry from before the key and commit markers has only its files'.
+	old := t.TempDir()
+	writeMembers(t, old, map[string]string{"in/a.ini": "a", ReservedPrefix + "file-1": "x"})
+	got, _, ok = EntryOf(filepath.Join(old, "in", "a.ini"))
+	require.True(t, ok)
+	assert.Equal(t, old, got)
 	_, _, ok = EntryOf(filepath.Join(t.TempDir(), "a.ini"))
 	assert.False(t, ok)
 }
@@ -84,6 +90,11 @@ func TestEdits_AFutureModificationTimeIsNotAnEdit(t *testing.T) {
 	writeMembers(t, dir, map[string]string{"a.ini": "a", "b.ini": "b", ReservedPrefix + "committed": "x"})
 	future := time.Now().Add(6 * time.Hour)
 	require.NoError(t, os.Chtimes(filepath.Join(dir, "a.ini"), future, future))
+	assert.Empty(t, editNames(t, dir))
+	// Nor once a hard link made or removed later has touched the inode.
+	then := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(filepath.Join(dir, ReservedPrefix+"committed"), then, then))
+	require.NoError(t, os.Chtimes(filepath.Join(dir, "b.ini"), then, then))
 	assert.Empty(t, editNames(t, dir))
 }
 

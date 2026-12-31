@@ -120,7 +120,9 @@ func TestEdits_AnUpdateKeepsAnEditedConfig(t *testing.T) {
 func (f *fomodFixture) makeLegacy(t *testing.T, version string) {
 	t.Helper()
 	dir, then := f.entry(version), time.Now().Add(-time.Hour)
-	require.NoError(t, os.RemoveAll(filepath.Join(dir, cache.SumsName)))
+	for _, marker := range []string{cache.SumsName, cache.KeyMarkerName, cache.CommittedName} { // the last two are v2.4.0's
+		require.NoError(t, os.RemoveAll(filepath.Join(dir, marker)))
+	}
 	require.NoError(t, filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || filepath.Base(p) == "config.ini" {
 			return err
@@ -552,6 +554,54 @@ func TestEdits_ARelinkedModKeepsItsEdits(t *testing.T) {
 			f.assertKept(t, res.ReplacedFiles)
 		})
 	}
+}
+
+// A re-link onto an id lmm has cached already copies nothing, so the game
+// keeps the files it has: that entry's may be another mod's or version's.
+func TestEdits_ARelinkOntoACachedIDLeavesTheGameAlone(t *testing.T) {
+	ctx := context.Background()
+	for _, version := range []string{"1.0", "2.0"} {
+		t.Run(version, func(t *testing.T) {
+			f := newReinstallFixture(t)
+			f.game.SourceIDs = map[string]string{"src": "g1"}
+			require.NoError(t, f.svc.SaveGame(ctx, f.game))
+			f.mock.AddDownload("mod9", createTestZipBytes(t, map[string]string{"MyMod/mod2.esp": "mod9", editedConfig: "mod9", "MyMod/readme.txt": "mod9"}))
+			f.mock.AddMod("g1", &domain.Mod{ID: "mod9", SourceID: "src", Name: "Mod mod9", Version: version, GameID: "g1"})
+			_, err := f.install(t, "mod9", nil)
+			require.NoError(t, err)
+			_, err = f.svc.UninstallMod(ctx, f.game, "default", "src", "mod9", core.UninstallOptions{KeepCache: true})
+			require.NoError(t, err)
+			f.serveConfig(t, "1.0")
+			_, err = f.install(t, "mod2", nil)
+			require.NoError(t, err)
+			f.write(t, editedConfig, "my edit")
+
+			plan, err := f.svc.PlanRelinkMod(ctx, f.game, "default", "src", "mod2", "src", "mod9")
+			require.NoError(t, err)
+			_, err = f.svc.ApplyRelinkMod(ctx, f.game, plan, core.RelinkOptions{}, nil)
+			require.NoError(t, err)
+			assert.Equal(t, "my edit", f.deployed(t, editedConfig))
+			assert.Equal(t, "readme 1.0", f.deployed(t, "MyMod/readme.txt"))
+		})
+	}
+}
+
+// An uninstall that cannot take the link out of the game still deletes the
+// cached copy the link shows, and the link is no copy of the edit.
+func TestEdits_AnUninstallThatCannotRemoveTheLinkKeepsTheEdit(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to a read-only folder")
+	}
+	f := editedFixture(t, domain.LinkSymlink)
+	dir := filepath.Join(f.gameDir, "MyMod")
+	require.NoError(t, os.Chmod(dir, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	_, err := f.svc.UninstallMod(context.Background(), f.game, "default", "src", "mod2", core.UninstallOptions{})
+	require.NoError(t, err)
+	if _, err := os.Stat(filepath.Join(f.entry("1.0"), filepath.FromSlash(editedConfig))); err == nil {
+		return // the cached copy stayed, and the edit with it
+	}
+	assert.Equal(t, "my edit", f.setAsideCopy(t))
 }
 
 // Installing with another installer answer can write over the tree another
