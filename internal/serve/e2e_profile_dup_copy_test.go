@@ -141,10 +141,14 @@ func TestE2E_CopyToProfile_FromTheRowMenuAndTheModPanel(t *testing.T) {
 		chromedp.Click(`.modal [data-action="confirm"]`, chromedp.ByQuery),
 		waitGone(`.modal`),
 	)
+	// The row first, then its paired profile write (Ruling 16): wait for both.
 	require.Eventually(t, func() bool {
-		_, err := f.Svc.GetInstalledMod(t.Context(), "fake", "copyme", f.Game.ID, replannedTo)
-		return err == nil
-	}, e2eTimeout, e2ePollInterval, "the copy is recorded in the chosen profile")
+		if _, err := f.Svc.GetInstalledMod(t.Context(), "fake", "copyme", f.Game.ID, replannedTo); err != nil {
+			return false
+		}
+		dest, err := f.Svc.NewProfileManager().Get(t.Context(), f.Game.ID, replannedTo)
+		return err == nil && dest.FindRef("fake", "copyme") != nil
+	}, e2eTimeout, e2ePollInterval, "the copy is recorded in the chosen profile: the row, and the ref")
 	dest, err := f.Svc.NewProfileManager().Get(t.Context(), f.Game.ID, replannedTo)
 	require.NoError(t, err)
 	assert.NotNil(t, dest.FindRef("fake", "copyme"))
@@ -171,9 +175,7 @@ func TestE2E_CopyToProfile_FromTheRowMenuAndTheModPanel(t *testing.T) {
 	)
 	assert.Contains(t, listed, "alt already lists it at 1.0")
 	assert.Equal(t, "Replace", strings.TrimSpace(replaceLabel), "Confirm is the replace")
-	// The copy writes the DB row first and then its paired profile write
-	// (Ruling 16), so waiting on the row alone can read the profile in the
-	// gap between the two: wait for both.
+	// Both again, as above.
 	require.Eventually(t, func() bool {
 		row, err := f.Svc.GetInstalledMod(t.Context(), "fake", "both", f.Game.ID, "alt")
 		if err != nil || row.Version != "2.0" {
