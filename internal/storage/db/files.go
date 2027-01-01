@@ -581,13 +581,16 @@ func (d *DB) DeleteDeployedFile(ctx context.Context, gameID, profileName string,
 	return nil
 }
 
+// deployedFilesForModQuery is GetDeployedFilesForMod's, read through
+// idx_deployed_files_mod (migrateV34).
+const deployedFilesForModQuery = `
+	SELECT root, relative_path FROM deployed_files
+	WHERE game_id = ? AND profile_name = ? AND source_id = ? AND mod_id = ?
+	ORDER BY ` + orderByPath
+
 // GetDeployedFilesForMod returns all file paths deployed by a specific mod.
 func (d *DB) GetDeployedFilesForMod(ctx context.Context, gameID, profileName, sourceID, modID string) (paths []domain.DeployPath, err error) {
-	rows, err := d.QueryContext(ctx, `
-		SELECT root, relative_path FROM deployed_files
-		WHERE game_id = ? AND profile_name = ? AND source_id = ? AND mod_id = ?
-		ORDER BY `+orderByPath+`
-	`, gameID, profileName, sourceID, modID)
+	rows, err := d.QueryContext(ctx, deployedFilesForModQuery, gameID, profileName, sourceID, modID)
 	if err != nil {
 		return nil, fmt.Errorf("querying deployed files: %w", err)
 	}

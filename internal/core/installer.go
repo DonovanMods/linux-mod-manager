@@ -132,6 +132,17 @@ type Installer struct {
 	// Service - hands nothing on.
 	heirs *heirSource
 
+	// forProfile returns the Installer that places and removes another
+	// profile's files (Service.getInstallerForProfile), for clearMovedFiles
+	// (#705). Nil - an Installer built without a Service - clears nothing.
+	forProfile func(context.Context, *domain.Game, string) (*Installer, error)
+
+	// leaveHeld makes an Install leave each path another mod of the profile
+	// holds (stayingMods.hold): set for a mod a switch deploys only for its
+	// leftover (SwitchPlan.moved), which must not take a shared file from
+	// the mod that wins it, as that one is not deployed again after it.
+	leaveHeld *stayingMods
+
 	// baseline takes the deploy-time baseline of every directory this
 	// Installer deploys into (#689, dir_baseline.go); made on first use.
 	baseline *baseliner
@@ -242,6 +253,7 @@ func (i *Installer) restoreReplacedOriginal(relPath domain.DeployPath, dstPath s
 		return
 	}
 	if restored {
+		i.originals.notePutBack(relPath)
 		i.log.Debug("put back the file this mod replaced", "path", dstPath)
 	}
 }
@@ -911,6 +923,10 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 		default:
 		}
 
+		if i.leaveHeld.hold(ctx, i, game, mod, profileName, file) {
+			continue
+		}
+
 		srcPath := i.cache.GetFilePath(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}, item.member)
 		dstPath := deployTarget(game, file)
 
@@ -982,6 +998,7 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 		}
 	}
 
+	i.clearMovedFiles(ctx, game, mod, profileName)
 	return nil
 }
 
@@ -1434,6 +1451,7 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 	// and a handed-on path each keep their folder.
 	cleanupRemoved(ctx, i.db, i.log, game, i.adapter, pathsOf(removedOld))
 
+	i.clearMovedFiles(ctx, game, newMod, profileName)
 	return nil
 }
 
@@ -1760,6 +1778,12 @@ func (i *Installer) uninstall(ctx context.Context, game *domain.Game, mod *domai
 	if err != nil {
 		return nil, nil, err
 	}
+	return i.uninstallFiles(ctx, game, mod, profileName, files, ho)
+}
+
+// uninstallFiles is uninstall for files, the paths to take away; every record
+// profileName has of mod goes with them.
+func (i *Installer) uninstallFiles(ctx context.Context, game *domain.Game, mod *domain.Mod, profileName string, files []deployItem, ho *handOff) ([]domain.DeployPath, []heldPath, error) {
 	others, err := i.otherGamesFor(ctx, game)
 	if err != nil {
 		return nil, nil, err

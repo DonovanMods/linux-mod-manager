@@ -117,7 +117,7 @@ func TestMigrateV31_IndexesDeployedFilesByPath(t *testing.T) {
 	assert.True(t, indexed())
 	var version int
 	require.NoError(t, d.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&version))
-	assert.Equal(t, 33, version)
+	assert.Equal(t, 34, version)
 	states, err := d.DeployedFileStates(ctx, "g", domain.ModPathFile("Interface/AddOns/mod000/file00001.lua"))
 	require.NoError(t, err)
 	require.Len(t, states, 1)
@@ -125,4 +125,33 @@ func TestMigrateV31_IndexesDeployedFilesByPath(t *testing.T) {
 
 	require.NoError(t, migrateV31(ctx, d), "a re-run is a no-op")
 	assert.True(t, indexed())
+}
+
+// TestDeployedFilesForMod_UsesTheModIndex pins migrateV34 (#705): a mod's
+// records are found by the mod, not by reading all of its profile's.
+func TestDeployedFilesForMod_UsesTheModIndex(t *testing.T) {
+	d, err := New(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, d.Close()) })
+	ctx := context.Background()
+	seedDeployedFiles(t, d, "g", "default", 300)
+
+	searched := func() string {
+		return strings.Join(queryPlan(t, d, deployedFilesForModQuery, "g", "default", "src", "m001"), "\n")
+	}
+	const byMod = "USING INDEX idx_deployed_files_mod (game_id=? AND source_id=? AND mod_id=? AND profile_name=?)"
+	assert.Contains(t, searched(), byMod)
+
+	// A V33 database gains it, and a re-run is a no-op.
+	for _, stmt := range []string{`DROP INDEX idx_deployed_files_mod`, `DELETE FROM schema_migrations WHERE version >= 34`} {
+		_, err := d.Exec(stmt)
+		require.NoError(t, err, stmt)
+	}
+	require.NotContains(t, searched(), byMod)
+	require.NoError(t, d.migrate(ctx))
+	require.NoError(t, migrateV34(ctx, d))
+	assert.Contains(t, searched(), byMod)
+	files, err := d.GetDeployedFilesForMod(ctx, "g", "default", "src", "m001")
+	require.NoError(t, err)
+	assert.Len(t, files, 100)
 }

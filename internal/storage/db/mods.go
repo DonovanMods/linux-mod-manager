@@ -725,6 +725,36 @@ func (d *DB) SetModEnabled(ctx context.Context, sourceID, modID, gameID, profile
 	return nil
 }
 
+// ProfilesWithFilesOf lists the profiles of gameID that record a deployed
+// file of a mod they have a row of, sorted by name - whether or not the row
+// says deployed: a record outlives the flag when its file could not be taken
+// away. A row another program manages (external, managed elsewhere) does not
+// count.
+func (d *DB) ProfilesWithFilesOf(ctx context.Context, sourceID, modID, gameID string) (profiles []string, err error) {
+	rows, err := d.QueryContext(ctx, `SELECT im.profile_name FROM installed_mods AS im
+		WHERE `+modInGame+` AND external = 0 AND managed_elsewhere = 0
+		  AND EXISTS (SELECT 1 FROM deployed_files AS df
+			WHERE df.game_id = im.game_id AND df.source_id = im.source_id
+			  AND df.mod_id = im.mod_id AND df.profile_name = im.profile_name)
+		ORDER BY im.profile_name`, sourceID, modID, gameID)
+	if err != nil {
+		return nil, fmt.Errorf("querying profiles with files of a mod: %w", err)
+	}
+	defer func() {
+		if cerr := rows.Close(); err == nil && cerr != nil {
+			err = fmt.Errorf("closing rows: %w", cerr)
+		}
+	}()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("scanning profile name: %w", err)
+		}
+		profiles = append(profiles, name)
+	}
+	return profiles, rows.Err()
+}
+
 // SetModDeployed sets whether a mod is currently deployed to the game directory
 func (d *DB) SetModDeployed(ctx context.Context, sourceID, modID, gameID, profileName string, deployed bool) error {
 	result, err := d.ExecContext(ctx, `

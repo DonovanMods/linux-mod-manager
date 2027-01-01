@@ -134,6 +134,7 @@ func (d *DB) migrations() []func(context.Context, migrationExec) error {
 		migrateV31,
 		migrateV32,
 		migrateV33,
+		migrateV34,
 	}
 }
 
@@ -1043,4 +1044,17 @@ func migrateV33(ctx context.Context, d migrationExec) error {
 		}
 	}
 	return nil
+}
+
+// migrateV34 indexes deployed_files by mod (#705): every deploy of a mod
+// reads the mod's records, its own profile's and each other one's, and a
+// switch reads two profiles' for every mod they share. The primary key
+// leads with the profile, so each of those reads scanned all of that
+// profile's rows.
+func migrateV34(ctx context.Context, d migrationExec) error {
+	_, err := d.ExecContext(ctx, `
+		CREATE INDEX IF NOT EXISTS idx_deployed_files_mod
+		ON deployed_files (game_id, source_id, mod_id, profile_name)
+	`)
+	return err
 }
