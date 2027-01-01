@@ -652,6 +652,29 @@ func TestSwitch_AReplacedVersionsOldFileIsTriedAgain(t *testing.T) {
 	}
 }
 
+// A deploy that puts the game's file back only to place the mod's over it
+// again leaves the other profiles' records of the place as they are.
+func TestDeploy_KeepsTheRecordsOfAPlaceItUsesAgain(t *testing.T) {
+	ctx := context.Background()
+	for _, method := range rootMethods {
+		t.Run(method.String(), func(t *testing.T) {
+			f := newMovedFixture(t, method, func(f *movedFixture) {
+				require.NoError(t, os.MkdirAll(filepath.Dir(f.old), 0o755))
+				require.NoError(t, os.WriteFile(f.old, []byte("stock"), 0o644))
+			})
+			f.setAdapter(t, adapter.GenericID)
+			f.switchTo(t, "two")
+			before, err := f.svc.GetDeployedFilesForMod(ctx, f.game.ID, "default", "local", "a")
+			require.NoError(t, err)
+			require.Len(t, before, 2)
+			f.deploy(t, "two")
+			after, err := f.svc.GetDeployedFilesForMod(ctx, f.game.ID, "default", "local", "a")
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
+	}
+}
+
 // A profile whose old file could not be removed has nothing live all the
 // same: a switch back deploys the mod, whatever became of it meanwhile.
 func TestSwitch_BackToAProfileWithAnOldFileLeft(t *testing.T) {
@@ -717,6 +740,10 @@ func TestSwitch_AGamesFilePutBackIsNotReported(t *testing.T) {
 					res, err := f.svc.DeployProfile(context.Background(), f.game, "two", core.DeployOptions{}, nil)
 					require.NoError(t, err)
 					warnings = res.Warnings
+					// Nor by the next deploy, which put nothing back.
+					res, err = f.svc.DeployProfile(context.Background(), f.game, "two", core.DeployOptions{}, nil)
+					require.NoError(t, err)
+					warnings = append(warnings, res.Warnings...)
 				} else {
 					f.storeTwo(t)
 					warnings = f.switchTo(t, "two").Warnings

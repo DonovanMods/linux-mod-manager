@@ -53,12 +53,46 @@ func (i *Installer) clearMovedFiles(ctx context.Context, game *domain.Game, mod 
 			continue
 		}
 		if len(left) == 0 {
+			if err := i.forgetPutBack(ctx, game, mod, other, profile); err != nil {
+				failed(err)
+			}
 			continue
 		}
 		if err := i.clearMovedFilesOf(ctx, game, mod, other, left); err != nil {
 			failed(err)
 		}
 	}
+}
+
+// forgetPutBack drops other's record of mod at each path this flow put a
+// displaced file back at and profile has nothing at: the record names a file
+// of lmm's that is gone, and the next deploy would take what is there now
+// for one the user changed.
+// clearMovedFilesOf drops them with the rest.
+func (i *Installer) forgetPutBack(ctx context.Context, game *domain.Game, mod *domain.Mod, other, profile string) error {
+	if !i.originals.putAnyBack() {
+		return nil
+	}
+	recorded, err := i.db.GetDeployedFilesForMod(ctx, game.ID, other, mod.SourceID, mod.ID)
+	if err != nil {
+		return err
+	}
+	for _, p := range recorded {
+		if !i.originals.putBackBefore(p) {
+			continue
+		}
+		owner, err := i.db.GetFileOwner(ctx, game.ID, profile, p)
+		if err != nil {
+			return err
+		}
+		if owner != nil {
+			continue // placed again since
+		}
+		if err := i.db.DeleteDeployedFile(ctx, game.ID, other, p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // clearMovedFilesOf is clearMovedFiles for other, whose files left is.

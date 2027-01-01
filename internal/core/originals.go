@@ -355,6 +355,16 @@ func (s *originalsStore) notePutBack(rel domain.DeployPath) {
 	s.putBack[rel] = true
 }
 
+// putAnyBack reports whether the running flow put any displaced file back.
+func (s *originalsStore) putAnyBack() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.putBack) > 0
+}
+
 // putBackBefore reports whether the running flow put a displaced file back
 // at rel. A nil store never did.
 func (s *originalsStore) putBackBefore(rel domain.DeployPath) bool {
