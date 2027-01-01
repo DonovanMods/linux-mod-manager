@@ -806,6 +806,40 @@ func (s *Service) releaseReplacedRow(ctx context.Context, gameID string, plan *S
 	return notes
 }
 
+// clearMovedFiles takes away the files of mod that the profile being left
+// recorded at a place the target's deployment, just made, does not use
+// (#705, Installer.uninstallMoved), and records that the profile has no
+// deployment of it any more, so a switch back deploys it again. It runs
+// before releaseReplacedRow forgets where those files are, and to its end
+// once the target's files are in place. It returns what went wrong.
+func (s *Service) clearMovedFiles(ctx context.Context, game *domain.Game, plan *SwitchPlan, fromInstaller *Installer, sourceID, modID string) []string {
+	ctx = context.WithoutCancel(ctx)
+	if plan.From == "" || plan.From == plan.To {
+		return nil
+	}
+	prior, err := s.GetInstalledMod(ctx, sourceID, modID, game.ID, plan.From)
+	if errors.Is(err, domain.ErrModNotFound) {
+		return nil
+	}
+	if err != nil {
+		return []string{fmt.Sprintf("could not look for old files of %s: %v", modID, err)}
+	}
+	if !prior.Deployed || prior.External {
+		return nil
+	}
+	moved, err := fromInstaller.uninstallMoved(ctx, game, &prior.Mod, plan.From, plan.To)
+	if err != nil {
+		return []string{fmt.Sprintf("could not remove old files of %s: %v", prior.Name, err)}
+	}
+	if !moved {
+		return nil
+	}
+	if err := s.setModDeployed(ctx, sourceID, modID, game.ID, plan.From, false); err != nil && !errors.Is(err, domain.ErrModNotFound) {
+		return []string{fmt.Sprintf("could not mark %s as not deployed under %s: %v", prior.Name, plan.From, err)}
+	}
+	return nil
+}
+
 func (s *Service) applyProfileSwitch(ctx context.Context, game *domain.Game, plan *SwitchPlan, sink EventSink) (*SwitchResult, error) {
 	result := &SwitchResult{}
 	emit := func(e Event) {
@@ -1046,6 +1080,10 @@ func (s *Service) applyProfileSwitch(ctx context.Context, game *domain.Game, pla
 			result.Notes = append(result.Notes, msg)
 			emit(StepEvent{Scope: scope, Phase: SwitchEnableNote, Detail: msg})
 		}
+		for _, msg := range s.clearMovedFiles(ctx, game, plan, fromInstaller, im.SourceID, im.ID) {
+			result.Warnings = append(result.Warnings, msg)
+			emit(WarningEvent{Scope: scope, Phase: SwitchInstallWarning, Message: msg})
+		}
 		if replacing {
 			for _, msg := range s.releaseReplacedRow(ctx, game.ID, plan, &prior) {
 				msg = "Warning: " + msg
@@ -1235,6 +1273,10 @@ func (s *Service) applyProfileSwitch(ctx context.Context, game *domain.Game, pla
 				continue
 			}
 
+			for _, msg := range s.clearMovedFiles(ctx, game, plan, fromInstaller, mod.SourceID, mod.ID) {
+				result.Warnings = append(result.Warnings, msg)
+				emit(WarningEvent{Scope: scope, Phase: SwitchInstallWarning, Message: msg})
+			}
 			if replacing {
 				for _, msg := range s.releaseReplacedRow(ctx, game.ID, plan, &prior) {
 					result.Warnings = append(result.Warnings, msg)
