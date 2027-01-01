@@ -178,6 +178,11 @@ type SwitchPlan struct {
 	// with ReasonArchiveTree instead of fetching the source's file.
 	archiveGone map[string]bool `json:"-"`
 
+	// moved holds, keyed by domain.ModKey, the ToEnable entries To already
+	// has deployed and that are there only for a file at a place the mod
+	// does not use now (#705): their deploy takes no file another mod holds.
+	moved map[string]bool `json:"-"`
+
 	// overridesDigest is To's overrides as this plan saw them (#631
 	// review): ApplyProfileSwitch refuses the plan once one changed.
 	overridesDigest string `json:"-"`
@@ -345,6 +350,7 @@ func (s *Service) planProfileSwitchSettled(ctx context.Context, game *domain.Gam
 	}
 	// movedJudge is the target's Installer, made when first asked (#705).
 	var movedJudge *Installer
+	var moved map[string]bool // see SwitchPlan.moved
 	recordPrior := func(key string, prior domain.InstalledMod) {
 		if priorVersions == nil {
 			priorVersions = make(map[string]domain.InstalledMod)
@@ -557,6 +563,10 @@ func (s *Service) planProfileSwitchSettled(ctx context.Context, game *domain.Gam
 				}
 				if len(left) > 0 {
 					toEnable = append(toEnable, *row)
+					if moved == nil {
+						moved = make(map[string]bool)
+					}
+					moved[key] = true
 				}
 				continue
 			}
@@ -611,6 +621,7 @@ func (s *Service) planProfileSwitchSettled(ctx context.Context, game *domain.Gam
 		snapshot:                  snapshot,
 		targetSnapshot:            targetSnapshot,
 		archiveGone:               archiveGone,
+		moved:                     moved,
 	}
 	// #638: the shared paths the switch hands on, named before it runs.
 	plan.Handoffs = s.planSwitchHandOffs(ctx, game, plan)
@@ -808,7 +819,12 @@ func (s *Service) switchReplacement(game *domain.Game, plan *SwitchPlan, key, ve
 // is what puts that version back (R7). A prior row of the target profile's
 // own is left to the entry's own row write. Returns the diagnostics to
 // record, none on the common path.
-func (s *Service) releaseReplacedRow(ctx context.Context, gameID string, plan *SwitchPlan, prior *domain.InstalledMod) []string {
+//
+// A file the replacement, next, could not take away (#705,
+// Installer.clearMovedFiles, which said so) keeps its record, and the row
+// its flag: they are what the next deploy of the mod finds it by.
+func (s *Service) releaseReplacedRow(ctx context.Context, game *domain.Game, plan *SwitchPlan, toInstaller *Installer, prior *domain.InstalledMod, next *domain.Mod) []string {
+	gameID := game.ID
 	profile := prior.ProfileName
 	if profile == "" {
 		profile = plan.From
@@ -817,10 +833,16 @@ func (s *Service) releaseReplacedRow(ctx context.Context, gameID string, plan *S
 		return nil
 	}
 	var notes []string
-	if err := s.setModDeployed(ctx, prior.SourceID, prior.ID, gameID, profile, false); err != nil && !errors.Is(err, domain.ErrModNotFound) {
-		notes = append(notes, fmt.Sprintf("could not mark %s as not deployed under %s: %v", prior.Name, profile, err))
+	left, err := toInstaller.movedFiles(ctx, game, next, profile, plan.To)
+	if err != nil {
+		notes = append(notes, fmt.Sprintf("could not look for old files of %s: %v", prior.Name, err))
 	}
-	if err := s.db.DeleteDeployedFiles(ctx, gameID, profile, prior.SourceID, prior.ID); err != nil {
+	if len(left) == 0 {
+		if err := s.setModDeployed(ctx, prior.SourceID, prior.ID, gameID, profile, false); err != nil && !errors.Is(err, domain.ErrModNotFound) {
+			notes = append(notes, fmt.Sprintf("could not mark %s as not deployed under %s: %v", prior.Name, profile, err))
+		}
+	}
+	if err := s.db.DeleteDeployedFilesExcept(ctx, gameID, profile, prior.SourceID, prior.ID, nil, pathsOf(left)); err != nil {
 		notes = append(notes, fmt.Sprintf("could not clear %s's deployed files under %s: %v", prior.Name, profile, err))
 	}
 	return notes
@@ -1015,7 +1037,10 @@ func (s *Service) applyProfileSwitch(ctx context.Context, game *domain.Game, pla
 		if replacing {
 			deploy = func() error { return toInstaller.Replace(ctx, game, &prior.Mod, &im.Mod, plan.To) }
 		}
-		if err := deploy(); err != nil {
+		toInstaller.leaveHeld = plan.moved[domain.ModKey(im.SourceID, im.ID)]
+		err := deploy()
+		toInstaller.leaveHeld = false
+		if err != nil {
 			msg := fmt.Sprintf("Warning: failed to deploy %s: %v", im.Name, err)
 			result.Notes = append(result.Notes, msg)
 			emit(StepEvent{Scope: scope, Phase: SwitchEnableNote, Detail: msg})
@@ -1067,7 +1092,7 @@ func (s *Service) applyProfileSwitch(ctx context.Context, game *domain.Game, pla
 			emit(StepEvent{Scope: scope, Phase: SwitchEnableNote, Detail: msg})
 		}
 		if replacing {
-			for _, msg := range s.releaseReplacedRow(ctx, game.ID, plan, &prior) {
+			for _, msg := range s.releaseReplacedRow(ctx, game, plan, toInstaller, &prior, &im.Mod) {
 				msg = "Warning: " + msg
 				result.Notes = append(result.Notes, msg)
 				emit(StepEvent{Scope: scope, Phase: SwitchEnableNote, Detail: msg})
@@ -1256,7 +1281,7 @@ func (s *Service) applyProfileSwitch(ctx context.Context, game *domain.Game, pla
 			}
 
 			if replacing {
-				for _, msg := range s.releaseReplacedRow(ctx, game.ID, plan, &prior) {
+				for _, msg := range s.releaseReplacedRow(ctx, game, plan, toInstaller, &prior, mod) {
 					result.Warnings = append(result.Warnings, msg)
 					emit(WarningEvent{Scope: scope, Phase: SwitchInstallWarning, Message: msg})
 				}

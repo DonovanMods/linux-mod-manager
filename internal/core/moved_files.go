@@ -8,6 +8,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -97,6 +98,9 @@ func (i *Installer) clearMovedFilesOf(ctx context.Context, game *domain.Game, mo
 //   - a path to records for another mod, whose file it is now;
 //   - a link that is not into lmm's cache, which is the user's own: a link
 //     deployment's record cannot tell;
+//   - a file that holds what to's overrides write there, a game file's
+//     override now that the mod's file is elsewhere: from's record of it
+//     matches when from has the same override;
 //   - a file a removal in this flow already left as the user's, and said so.
 func (i *Installer) movedFiles(ctx context.Context, game *domain.Game, mod *domain.Mod, from, to string) ([]deployItem, error) {
 	recorded, err := i.db.GetDeployedFilesForMod(ctx, game.ID, from, mod.SourceID, mod.ID)
@@ -139,6 +143,7 @@ func (i *Installer) movedFiles(ctx context.Context, game *domain.Game, mod *doma
 	}
 
 	jd := i.judgeFor(game, from, nil, nil)
+	overrides := i.overridesFor(game, to)
 	var left []deployItem
 	var onDisk map[diskEntry]bool
 	for _, p := range recorded {
@@ -154,6 +159,9 @@ func (i *Installer) movedFiles(ctx context.Context, game *domain.Game, mod *doma
 			continue
 		}
 		if _, kept := i.keptBefore(p); kept {
+			continue
+		}
+		if content, ok := overrides.content(p); ok && info.Mode().IsRegular() && holds(dst, content) {
 			continue
 		}
 		if onDisk == nil {
@@ -180,6 +188,15 @@ func (i *Installer) movedFiles(ctx context.Context, game *domain.Game, mod *doma
 		}
 	}
 	return left, nil
+}
+
+// holds reports whether the file at path has exactly content.
+func holds(path string, content []byte) bool {
+	if info, err := os.Stat(path); err != nil || info.Size() != int64(len(content)) {
+		return false
+	}
+	got, err := os.ReadFile(path)
+	return err == nil && bytes.Equal(got, content)
 }
 
 // diskEntry identifies an entry of a directory whatever path names it: the

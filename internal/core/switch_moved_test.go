@@ -18,6 +18,7 @@ import (
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/cache"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/storage/config"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -81,6 +82,19 @@ func (f *movedFixture) switchTo(t *testing.T, profile string) *core.SwitchResult
 	return res
 }
 
+// storeTwo makes A 2.0, the pak alone, in profile "two".
+func (f *movedFixture) storeTwo(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	key := cache.Key{GameID: f.game.ID, SourceID: "local", ModID: "a", Version: "2.0"}
+	require.NoError(t, f.svc.GetGameCache(f.game).Store(key, movedPak, []byte("pak 2")))
+	row, err := f.svc.GetInstalledMod(ctx, "local", "a", f.game.ID, "two")
+	require.NoError(t, err)
+	row.Version = "2.0"
+	require.NoError(t, f.svc.SaveInstalledMod(ctx, row))
+	require.NoError(t, f.svc.NewProfileManager().UpsertMod(ctx, f.game.ID, "two", domain.ModReference{SourceID: "local", ModID: "a", Version: "2.0"}))
+}
+
 func (f *movedFixture) assertVerified(t *testing.T, profile string) {
 	t.Helper()
 	report, err := f.svc.VerifyReport(context.Background(), f.game, profile, core.VerifyOptions{}, nil)
@@ -124,17 +138,10 @@ func TestSwitch_TakesAMovedFileFromItsOldPlace(t *testing.T) {
 // The profile switched to has another version: the replace goes by the files
 // of the profile being left, too.
 func TestSwitch_TakesAMovedFileOfAnotherVersion(t *testing.T) {
-	ctx := context.Background()
 	for _, method := range rootMethods {
 		t.Run(method.String(), func(t *testing.T) {
 			f := newMovedFixture(t, method, nil)
-			key := cache.Key{GameID: f.game.ID, SourceID: "local", ModID: "a", Version: "2.0"}
-			require.NoError(t, f.svc.GetGameCache(f.game).Store(key, movedPak, []byte("pak 2")))
-			row, err := f.svc.GetInstalledMod(ctx, "local", "a", f.game.ID, "two")
-			require.NoError(t, err)
-			row.Version = "2.0"
-			require.NoError(t, f.svc.SaveInstalledMod(ctx, row))
-			require.NoError(t, f.svc.NewProfileManager().UpsertMod(ctx, f.game.ID, "two", domain.ModReference{SourceID: "local", ModID: "a", Version: "2.0"}))
+			f.storeTwo(t)
 
 			f.switchTo(t, "two")
 			assert.Equal(t, "pak 2", readFileString(t, f.now))
@@ -444,6 +451,111 @@ func TestDeploy_NamesAChangedFileAtTheOldPlaceOnce(t *testing.T) {
 			assert.Equal(t, "pak 1", readFileString(t, f.now))
 			said := strings.Join(append(res.Warnings, res.Notes...), "\n")
 			assert.Equal(t, 1, strings.Count(said, "A_P.pak"), said)
+		})
+	}
+}
+
+// A switch that deploys a mod only for its old file does not take a file it
+// shares from the mod that wins it.
+func TestSwitch_ALeftoversModTakesNoSharedFile(t *testing.T) {
+	for _, method := range rootMethods {
+		t.Run(method.String(), func(t *testing.T) {
+			f := newMovedFixture(t, method, func(f *movedFixture) {
+				seedNamedInstalledMod(t, f.svc, f.game, "local", "c", "C", "1.0", true, map[string][]byte{"Foo/notes.txt": []byte("C's")})
+				seedProfileWithMod(t, f.svc, f.game.ID, "default", "local", "c", "1.0")
+			})
+			notes := filepath.Join(f.game.ModPath, "Foo", "notes.txt")
+			f.switchTo(t, "two")
+			f.switchTo(t, "default")
+			f.setAdapter(t, adapter.GenericID)
+			f.deploy(t, "default")
+			f.setAdapter(t, unreal.ID)
+			require.Equal(t, "C's", readFileString(t, notes))
+			assert.Equal(t, 1, f.switchTo(t, "two").Enabled)
+			assert.Equal(t, "C's", readFileString(t, notes))
+			f.assertVerified(t, "two")
+			f.assertMoved(t, "two")
+			assert.Equal(t, "C's", readFileString(t, notes), "C is still installed")
+		})
+	}
+}
+
+// An override of a file that moved is a game file's now, at the old place,
+// and is the profile's: another profile with the same one recorded it as the
+// mod's.
+func TestDeploy_TheProfilesOverrideAtTheOldPlaceStays(t *testing.T) {
+	ctx := context.Background()
+	for _, how := range []string{"enable", "reinstall"} {
+		for _, theirs := range []string{"ours", "theirs"} {
+			for _, method := range rootMethods {
+				t.Run(fmt.Sprintf("%s/%s/%s", how, theirs, method), func(t *testing.T) {
+					override := func(f *movedFixture, profile, content string) {
+						key, err := filepath.Rel(f.game.InstallPath, f.old)
+						require.NoError(t, err)
+						p, err := config.LoadProfile(f.svc.ConfigDir(), f.game.ID, profile)
+						require.NoError(t, err)
+						p.Overrides = map[string][]byte{key: []byte(content)}
+						require.NoError(t, config.SaveProfile(f.svc.ConfigDir(), p))
+					}
+					f := newMovedFixture(t, method, nil)
+					f.setAdapter(t, adapter.GenericID)
+					override(f, "default", theirs)
+					override(f, "two", "ours")
+					f.deploy(t, "default")
+					f.switchTo(t, "two")
+					f.setAdapter(t, unreal.ID)
+					f.deploy(t, "two")
+					require.Equal(t, "ours", readFileString(t, f.old))
+					var warnings []string
+					if how == "enable" {
+						_, err := f.svc.DisableMod(ctx, f.game, "two", "local", "a")
+						require.NoError(t, err)
+						res, err := f.svc.EnableMod(ctx, f.game, "two", "local", "a")
+						require.NoError(t, err)
+						warnings = res.Warnings
+					} else {
+						plan, err := f.svc.PlanReinstall(ctx, f.game, "two", "local", "a", core.ReinstallPlanOptions{})
+						require.NoError(t, err)
+						res, err := f.svc.ApplyReinstall(ctx, f.game, plan, core.ReinstallOptions{}, nil)
+						require.NoError(t, err)
+						warnings = res.Warnings
+					}
+					assert.Equal(t, "ours", readFileString(t, f.old))
+					assert.Equal(t, "pak 1", readFileString(t, f.now))
+					assert.NotContains(t, strings.Join(warnings, "\n"), "A_P.pak")
+				})
+			}
+		}
+	}
+}
+
+// An old file of a version the switch replaced, which it could not remove,
+// is still known to the next deploy and the next switch.
+func TestSwitch_AReplacedVersionsOldFileIsTriedAgain(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to a read-only folder")
+	}
+	ctx := context.Background()
+	for _, how := range []string{"deploy", "switch"} {
+		t.Run(how, func(t *testing.T) {
+			f := newMovedFixture(t, domain.LinkSymlink, nil)
+			f.storeTwo(t)
+			require.NoError(t, os.Chmod(filepath.Dir(f.old), 0o555))
+			t.Cleanup(func() { _ = os.Chmod(filepath.Dir(f.old), 0o755) })
+			res := f.switchTo(t, "two")
+			assert.Contains(t, strings.Join(res.Warnings, "\n"), "could not remove old files of A")
+			require.NoError(t, os.Chmod(filepath.Dir(f.old), 0o755))
+			if how == "deploy" {
+				f.deploy(t, "two")
+			} else {
+				f.switchTo(t, "default")
+				f.switchTo(t, "two")
+			}
+			assert.Equal(t, "pak 2", readFileString(t, f.now))
+			assertAbsent(t, f.old, "moved")
+			row, err := f.svc.GetInstalledMod(ctx, "local", "a", f.game.ID, "default")
+			require.NoError(t, err)
+			assert.False(t, row.Deployed)
 		})
 	}
 }

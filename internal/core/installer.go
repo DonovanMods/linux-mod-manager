@@ -137,6 +137,12 @@ type Installer struct {
 	// (#705). Nil - an Installer built without a Service - clears nothing.
 	forProfile func(context.Context, *domain.Game, string) (*Installer, error)
 
+	// leaveHeld makes an Install leave each path another mod of the profile
+	// holds (anotherModHolds): set for a mod a switch deploys only for its
+	// leftover (SwitchPlan.moved), which must not take a shared file from
+	// the mod that wins it, as that one is not deployed again after it.
+	leaveHeld bool
+
 	// baseline takes the deploy-time baseline of every directory this
 	// Installer deploys into (#689, dir_baseline.go); made on first use.
 	baseline *baseliner
@@ -914,6 +920,10 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 		case <-ctx.Done():
 			return ctx.Err()
 		default:
+		}
+
+		if i.leaveHeld && i.anotherModHolds(ctx, game, mod, profileName, file) {
+			continue
 		}
 
 		srcPath := i.cache.GetFilePath(cache.Key{GameID: game.ID, SourceID: mod.SourceID, ModID: mod.ID, Version: mod.Version, Variant: mod.Variant}, item.member)
