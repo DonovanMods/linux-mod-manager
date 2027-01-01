@@ -53,7 +53,7 @@ func (c *cancelAtCompletingProfileWrite) Err() error {
 	return c.Context.Err()
 }
 
-// cancelOnSecondUninstallIteration closes Done when Installer.uninstall starts
+// cancelOnSecondUninstallIteration closes Done when Installer.uninstallFiles starts
 // its second file. The first file is therefore gone while the rest of the mod
 // is still deployed, deterministically reproducing an interrupt in the middle
 // of a large purge without relying on timing.
@@ -65,7 +65,7 @@ type cancelOnSecondUninstallIteration struct {
 
 func (c *cancelOnSecondUninstallIteration) Done() <-chan struct{} {
 	if pc, _, _, ok := runtime.Caller(1); ok &&
-		strings.HasSuffix(runtime.FuncForPC(pc).Name(), "core.(*Installer).uninstall") &&
+		strings.HasSuffix(runtime.FuncForPC(pc).Name(), "core.(*Installer).uninstallFiles") &&
 		c.iterations.Add(1) == 2 {
 		c.cancel()
 	}
