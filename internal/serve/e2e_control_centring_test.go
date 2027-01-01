@@ -90,7 +90,7 @@ func assertLabelsCentred(t *testing.T, where string, buttons []labelBox) {
 	t.Helper()
 	require.NotEmpty(t, buttons, "%s: no text controls measured", where)
 	for _, b := range buttons {
-		assert.InDelta(t, b.Above, b.Below, 1,
+		assert.InDelta(t, b.Above, b.Below, 1.01, // 1px, and the browser's rounding
 			"%s: %q has %.2fpx above its label and %.2fpx below - a label is vertically centred in its control",
 			where, b.Label, b.Above, b.Below)
 		assert.Equal(t, 1, b.Lines, "%s: %q is laid out on %d lines - a control's label never wraps", where, b.Label, b.Lines)
