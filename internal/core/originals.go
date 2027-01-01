@@ -253,6 +253,10 @@ type originalsStore struct {
 	// (Service.beginOp): a value is the fingerprinted record the path was
 	// judged against and why it was kept.
 	kept map[domain.DeployPath]keptFile
+	// putBack is every path the running flow put a displaced file back at,
+	// cleared with kept: what is there is not lmm's any more, whatever
+	// another profile's record of the path says (#705).
+	putBack map[domain.DeployPath]bool
 	// replaced is every file the running flow kept since the last drain
 	// because it was replaced or changed outside lmm (#683); a drain
 	// reports them as one line per mod, and keeps the grouping in
@@ -340,6 +344,28 @@ func (s *originalsStore) keptBefore(rel domain.DeployPath) (keptFile, bool) {
 	return kf, ok
 }
 
+// notePutBack records that the running flow put a displaced file back at
+// rel.
+func (s *originalsStore) notePutBack(rel domain.DeployPath) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.putBack == nil {
+		s.putBack = make(map[domain.DeployPath]bool)
+	}
+	s.putBack[rel] = true
+}
+
+// putBackBefore reports whether the running flow put a displaced file back
+// at rel. A nil store never did.
+func (s *originalsStore) putBackBefore(rel domain.DeployPath) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.putBack[rel]
+}
+
 // noteHandOff records that a removal handed h.path on (#633). A path the
 // flow already handed on keeps its first giver and takes the new heir.
 func (s *originalsStore) noteHandOff(h handedPath) {
@@ -422,7 +448,7 @@ func (s *originalsStore) takeKeptUser(path domain.DeployPath) bool {
 // that flow's own.
 func (s *originalsStore) forgetKept() {
 	s.mu.Lock()
-	s.kept, s.failures, s.unverified, s.handOffs = nil, nil, nil, nil
+	s.kept, s.putBack, s.failures, s.unverified, s.handOffs = nil, nil, nil, nil, nil
 	s.replaced, s.lastReplaced = nil, replacedReport{}
 	s.mu.Unlock()
 }
@@ -451,7 +477,7 @@ func (s *originalsStore) takeFailures() []string {
 		s.lastReplaced = groupKeptReplaced(s.replaced)
 		out = append(out, s.lastReplaced.lines()...)
 	}
-	s.failures, s.unverified, s.kept, s.replaced = nil, nil, nil, nil
+	s.failures, s.unverified, s.kept, s.putBack, s.replaced = nil, nil, nil, nil, nil
 	return out
 }
 

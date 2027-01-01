@@ -138,10 +138,10 @@ type Installer struct {
 	forProfile func(context.Context, *domain.Game, string) (*Installer, error)
 
 	// leaveHeld makes an Install leave each path another mod of the profile
-	// holds (anotherModHolds): set for a mod a switch deploys only for its
+	// holds (stayingMods.hold): set for a mod a switch deploys only for its
 	// leftover (SwitchPlan.moved), which must not take a shared file from
 	// the mod that wins it, as that one is not deployed again after it.
-	leaveHeld bool
+	leaveHeld *stayingMods
 
 	// baseline takes the deploy-time baseline of every directory this
 	// Installer deploys into (#689, dir_baseline.go); made on first use.
@@ -253,6 +253,7 @@ func (i *Installer) restoreReplacedOriginal(relPath domain.DeployPath, dstPath s
 		return
 	}
 	if restored {
+		i.originals.notePutBack(relPath)
 		i.log.Debug("put back the file this mod replaced", "path", dstPath)
 	}
 }
@@ -922,7 +923,7 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 		default:
 		}
 
-		if i.leaveHeld && i.anotherModHolds(ctx, game, mod, profileName, file) {
+		if i.leaveHeld.hold(ctx, i, game, mod, profileName, file) {
 			continue
 		}
 

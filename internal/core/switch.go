@@ -821,8 +821,8 @@ func (s *Service) switchReplacement(game *domain.Game, plan *SwitchPlan, key, ve
 // record, none on the common path.
 //
 // A file the replacement, next, could not take away (#705,
-// Installer.clearMovedFiles, which said so) keeps its record, and the row
-// its flag: they are what the next deploy of the mod finds it by.
+// Installer.clearMovedFiles, which said so) keeps its record: the next
+// deploy of the mod finds it by that.
 func (s *Service) releaseReplacedRow(ctx context.Context, game *domain.Game, plan *SwitchPlan, toInstaller *Installer, prior *domain.InstalledMod, next *domain.Mod) []string {
 	gameID := game.ID
 	profile := prior.ProfileName
@@ -837,10 +837,8 @@ func (s *Service) releaseReplacedRow(ctx context.Context, game *domain.Game, pla
 	if err != nil {
 		notes = append(notes, fmt.Sprintf("could not look for old files of %s: %v", prior.Name, err))
 	}
-	if len(left) == 0 {
-		if err := s.setModDeployed(ctx, prior.SourceID, prior.ID, gameID, profile, false); err != nil && !errors.Is(err, domain.ErrModNotFound) {
-			notes = append(notes, fmt.Sprintf("could not mark %s as not deployed under %s: %v", prior.Name, profile, err))
-		}
+	if err := s.setModDeployed(ctx, prior.SourceID, prior.ID, gameID, profile, false); err != nil && !errors.Is(err, domain.ErrModNotFound) {
+		notes = append(notes, fmt.Sprintf("could not mark %s as not deployed under %s: %v", prior.Name, profile, err))
 	}
 	if err := s.db.DeleteDeployedFilesExcept(ctx, gameID, profile, prior.SourceID, prior.ID, nil, pathsOf(left)); err != nil {
 		notes = append(notes, fmt.Sprintf("could not clear %s's deployed files under %s: %v", prior.Name, profile, err))
@@ -1016,6 +1014,8 @@ func (s *Service) applyProfileSwitch(ctx context.Context, game *domain.Game, pla
 		emit(ModEvent{Scope: scope, Phase: SwitchDisabled})
 	}
 
+	// #705: see Installer.leaveHeld.
+	staying := &stayingMods{moving: switchHeirExclusions(plan)}
 	totalEnable := len(plan.ToEnable)
 	for idx := range plan.ToEnable {
 		if err := ctx.Err(); err != nil {
@@ -1037,9 +1037,11 @@ func (s *Service) applyProfileSwitch(ctx context.Context, game *domain.Game, pla
 		if replacing {
 			deploy = func() error { return toInstaller.Replace(ctx, game, &prior.Mod, &im.Mod, plan.To) }
 		}
-		toInstaller.leaveHeld = plan.moved[domain.ModKey(im.SourceID, im.ID)]
+		if plan.moved[domain.ModKey(im.SourceID, im.ID)] {
+			toInstaller.leaveHeld = staying
+		}
 		err := deploy()
-		toInstaller.leaveHeld = false
+		toInstaller.leaveHeld = nil
 		if err != nil {
 			msg := fmt.Sprintf("Warning: failed to deploy %s: %v", im.Name, err)
 			result.Notes = append(result.Notes, msg)

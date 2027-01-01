@@ -54,7 +54,7 @@ func newMovedFixture(t *testing.T, method domain.LinkMethod, before func(f *move
 		before(f)
 	}
 	f.deploy(t, "default")
-	require.Equal(t, "pak 1", readFileString(t, f.old))
+	require.FileExists(t, f.old)
 	_, err := svc.DuplicateProfile(ctx, game.ID, "default", "two")
 	require.NoError(t, err)
 	f.setAdapter(t, unreal.ID)
@@ -480,6 +480,98 @@ func TestSwitch_ALeftoversModTakesNoSharedFile(t *testing.T) {
 	}
 }
 
+// It does take one whose holder is not there, or will not be: the holder's
+// record says only that it was, and nothing else would place the file.
+func TestSwitch_ALeftoversModTakesAFileItsHolderGivesUp(t *testing.T) {
+	ctx := context.Background()
+	editTwo := func(t *testing.T, f *movedFixture, edit func(*domain.Profile)) {
+		p, err := config.LoadProfile(f.svc.ConfigDir(), f.game.ID, "two")
+		require.NoError(t, err)
+		edit(p)
+		require.NoError(t, config.SaveProfile(f.svc.ConfigDir(), p))
+	}
+	for _, tc := range []struct {
+		name   string
+		holder map[string][]byte
+		change func(t *testing.T, f *movedFixture)
+	}{
+		{"its file is not on disk", map[string][]byte{movedPak: []byte("pak C")}, func(t *testing.T, f *movedFixture) {
+			_, err := f.svc.DisableMod(ctx, f.game, "default", "src", "mod1")
+			require.NoError(t, err)
+		}},
+		{"turned off", map[string][]byte{"Foo/notes.txt": []byte("C's")}, func(t *testing.T, f *movedFixture) {
+			editTwo(t, f, func(p *domain.Profile) { p.FindRef("src", "mod1").Disabled = true })
+		}},
+		{"taken out", map[string][]byte{"Foo/notes.txt": []byte("C's")}, func(t *testing.T, f *movedFixture) {
+			editTwo(t, f, func(p *domain.Profile) { p.Mods = p.Mods[:1] })
+		}},
+		{"replaced", map[string][]byte{"Foo/notes.txt": []byte("C's")}, func(t *testing.T, f *movedFixture) {
+			editTwo(t, f, func(p *domain.Profile) { r := p.FindRef("src", "mod1"); r.Version, r.FileIDs = "1.0", nil })
+		}},
+	} {
+		for _, method := range rootMethods {
+			t.Run(tc.name+"/"+method.String(), func(t *testing.T) {
+				f := newMovedFixture(t, method, func(f *movedFixture) {
+					src := newTwoVersionSource(t)
+					src.AddMod(f.game.ID, &domain.Mod{ID: "mod1", SourceID: "src", Name: "C", Version: "1.5", GameID: f.game.ID})
+					f.svc.RegisterSource(src)
+					f.game.SourceIDs = map[string]string{"src": f.game.ID}
+					require.NoError(t, f.svc.SaveGame(ctx, f.game))
+					seedNamedInstalledMod(t, f.svc, f.game, "src", "mod1", "C", "1.5", true, tc.holder)
+					seedProfileWithMod(t, f.svc, f.game.ID, "default", "src", "mod1", "1.5")
+				})
+				f.switchTo(t, "two")
+				f.switchTo(t, "default")
+				if _, pak := tc.holder[movedPak]; pak {
+					tc.change(t, f)
+				}
+				f.setAdapter(t, adapter.GenericID)
+				f.deploy(t, "default")
+				f.setAdapter(t, unreal.ID)
+				if _, pak := tc.holder[movedPak]; !pak {
+					tc.change(t, f)
+				}
+				f.switchTo(t, "two")
+				assert.Equal(t, "notes", readFileString(t, filepath.Join(f.game.ModPath, "Foo", "notes.txt")))
+				assert.Equal(t, "pak 1", readFileString(t, f.now))
+				assertAbsent(t, f.old, "moved")
+			})
+		}
+	}
+}
+
+// A record its mod's row no longer stands behind holds nothing: the file is
+// A's then, and goes with A.
+func TestSwitch_ALeftoversModTakesAFileOfAModThatIsOff(t *testing.T) {
+	ctx := context.Background()
+	for _, method := range rootMethods {
+		t.Run(method.String(), func(t *testing.T) {
+			f := newMovedFixture(t, method, func(f *movedFixture) {
+				seedNamedInstalledMod(t, f.svc, f.game, "local", "c", "C", "1.0", true, map[string][]byte{"Foo/notes.txt": []byte("C's")})
+				seedProfileWithMod(t, f.svc, f.game.ID, "default", "local", "c", "1.0")
+			})
+			f.switchTo(t, "two")
+			f.switchTo(t, "default")
+			_, err := f.svc.DisableMod(ctx, f.game, "default", "local", "c")
+			require.NoError(t, err)
+			p, err := config.LoadProfile(f.svc.ConfigDir(), f.game.ID, "two")
+			require.NoError(t, err)
+			p.FindRef("local", "c").Disabled = true
+			require.NoError(t, config.SaveProfile(f.svc.ConfigDir(), p))
+			require.NoError(t, f.svc.ExecForTest(ctx, `UPDATE installed_mods SET enabled = 0, deployed = 0 WHERE mod_id = 'c' AND profile_name = 'two'`))
+			f.setAdapter(t, adapter.GenericID)
+			f.deploy(t, "default")
+			f.setAdapter(t, unreal.ID)
+
+			f.switchTo(t, "two")
+			notes := filepath.Join(f.game.ModPath, "Foo", "notes.txt")
+			assert.Equal(t, "notes", readFileString(t, notes))
+			f.assertMoved(t, "two")
+			assertAbsent(t, notes, "uninstalled")
+		})
+	}
+}
+
 // An override of a file that moved is a game file's now, at the old place,
 // and is the profile's: another profile with the same one recorded it as the
 // mod's.
@@ -557,6 +649,86 @@ func TestSwitch_AReplacedVersionsOldFileIsTriedAgain(t *testing.T) {
 			require.NoError(t, err)
 			assert.False(t, row.Deployed)
 		})
+	}
+}
+
+// A profile whose old file could not be removed has nothing live all the
+// same: a switch back deploys the mod, whatever became of it meanwhile.
+func TestSwitch_BackToAProfileWithAnOldFileLeft(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to a read-only folder")
+	}
+	ctx := context.Background()
+	for _, replaced := range []bool{false, true} {
+		for how, leave := range map[string]func(t *testing.T, f *movedFixture){
+			"disabled": func(t *testing.T, f *movedFixture) {
+				_, err := f.svc.DisableMod(ctx, f.game, "two", "local", "a")
+				require.NoError(t, err)
+			},
+			"uninstalled": func(t *testing.T, f *movedFixture) {
+				_, err := f.svc.UninstallMod(ctx, f.game, "two", "local", "a", core.UninstallOptions{KeepCache: true})
+				require.NoError(t, err)
+			},
+			"by way of a third": func(t *testing.T, f *movedFixture) {
+				_, err := f.svc.NewProfileManager().Create(ctx, f.game.ID, "empty")
+				require.NoError(t, err)
+				f.switchTo(t, "empty")
+			},
+		} {
+			t.Run(fmt.Sprintf("%s/replaced %v", how, replaced), func(t *testing.T) {
+				f := newMovedFixture(t, domain.LinkSymlink, nil)
+				if replaced {
+					f.storeTwo(t)
+				}
+				require.NoError(t, os.Chmod(filepath.Dir(f.old), 0o555))
+				t.Cleanup(func() { _ = os.Chmod(filepath.Dir(f.old), 0o755) })
+				f.switchTo(t, "two")
+				require.NoError(t, os.Chmod(filepath.Dir(f.old), 0o755))
+				leave(t, f)
+				f.switchTo(t, "default")
+				assert.Equal(t, "pak 1", readFileString(t, f.now))
+				assert.Equal(t, "notes", readFileString(t, filepath.Join(f.game.ModPath, "Foo", "notes.txt")))
+			})
+		}
+	}
+}
+
+// A file of the game's that the deploy just put back is not one the user
+// changed, whatever another profile recorded there.
+func TestSwitch_AGamesFilePutBackIsNotReported(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		for _, method := range rootMethods {
+			t.Run(fmt.Sprintf("moved %v/%s", moved, method), func(t *testing.T) {
+				stock := filepath.Join("Foo", "notes.txt")
+				if moved {
+					stock = filepath.FromSlash(movedPak)
+				}
+				f := newMovedFixture(t, method, func(f *movedFixture) {
+					p := filepath.Join(f.game.ModPath, stock)
+					require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+					require.NoError(t, os.WriteFile(p, []byte("stock"), 0o644))
+				})
+				var warnings []string
+				if moved {
+					// Both profiles recorded the old place; a deploy moves it.
+					f.setAdapter(t, adapter.GenericID)
+					f.switchTo(t, "two")
+					f.setAdapter(t, unreal.ID)
+					res, err := f.svc.DeployProfile(context.Background(), f.game, "two", core.DeployOptions{}, nil)
+					require.NoError(t, err)
+					warnings = res.Warnings
+				} else {
+					f.storeTwo(t)
+					warnings = f.switchTo(t, "two").Warnings
+				}
+				assert.Empty(t, warnings)
+				assert.Equal(t, "stock", readFileString(t, filepath.Join(f.game.ModPath, stock)))
+				if !moved {
+					assert.Empty(t, f.switchTo(t, "default").Warnings)
+					assert.Equal(t, "notes", readFileString(t, filepath.Join(f.game.ModPath, stock)))
+				}
+			})
+		}
 	}
 }
 

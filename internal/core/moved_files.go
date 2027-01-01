@@ -28,7 +28,8 @@ import (
 //
 // The deploy it follows stands whatever happens here: a file that cannot be
 // taken away is reported and keeps its record, for the next deploy of the
-// mod to try again.
+// mod to try again. Its profile's row says not deployed all the same: what
+// is live is profile's deployment, which a switch back must make again.
 func (i *Installer) clearMovedFiles(ctx context.Context, game *domain.Game, mod *domain.Mod, profile string) {
 	if i.db == nil || i.forProfile == nil {
 		return
@@ -37,7 +38,7 @@ func (i *Installer) clearMovedFiles(ctx context.Context, game *domain.Game, mod 
 	failed := func(err error) {
 		i.noteHeld(fmt.Sprintf("could not remove old files of %s: %v", mod.Name, err))
 	}
-	profiles, err := i.db.ProfilesDeploying(ctx, mod.SourceID, mod.ID, game.ID)
+	profiles, err := i.db.ProfilesWithFilesOf(ctx, mod.SourceID, mod.ID, game.ID)
 	if err != nil {
 		failed(err)
 		return
@@ -77,13 +78,10 @@ func (i *Installer) clearMovedFilesOf(ctx context.Context, game *domain.Game, mo
 		i.noteHeld(h.removalNote())
 	}
 	cleanupRemoved(ctx, i.db, i.log, game, i.adapter, removed)
-	if err != nil {
-		return err
+	if ferr := i.db.SetModDeployed(ctx, mod.SourceID, mod.ID, game.ID, other, false); ferr != nil && !errors.Is(ferr, domain.ErrModNotFound) {
+		err = errors.Join(err, fmt.Errorf("marking it as not deployed under %s: %w", other, ferr))
 	}
-	if err := i.db.SetModDeployed(ctx, mod.SourceID, mod.ID, game.ID, other, false); err != nil && !errors.Is(err, domain.ErrModNotFound) {
-		return fmt.Errorf("marking it as not deployed under %s: %w", other, err)
-	}
-	return nil
+	return err
 }
 
 // movedFiles lists the files from's records name for mod that are on disk at
@@ -101,7 +99,8 @@ func (i *Installer) clearMovedFilesOf(ctx context.Context, game *domain.Game, mo
 //   - a file that holds what to's overrides write there, a game file's
 //     override now that the mod's file is elsewhere: from's record of it
 //     matches when from has the same override;
-//   - a file a removal in this flow already left as the user's, and said so.
+//   - a file a removal in this flow already left as the user's, and said so,
+//     or put back: the game's own, or the user's, that lmm's had replaced.
 func (i *Installer) movedFiles(ctx context.Context, game *domain.Game, mod *domain.Mod, from, to string) ([]deployItem, error) {
 	recorded, err := i.db.GetDeployedFilesForMod(ctx, game.ID, from, mod.SourceID, mod.ID)
 	if err != nil {
@@ -158,7 +157,7 @@ func (i *Installer) movedFiles(ctx context.Context, game *domain.Game, mod *doma
 		if info.Mode()&fs.ModeSymlink != 0 && !jd.linksIntoCache(dst) {
 			continue
 		}
-		if _, kept := i.keptBefore(p); kept {
+		if _, kept := i.keptBefore(p); kept || i.originals.putBackBefore(p) {
 			continue
 		}
 		if content, ok := overrides.content(p); ok && info.Mode().IsRegular() && holds(dst, content) {
@@ -219,4 +218,46 @@ func diskEntryAt(path string) (diskEntry, bool) {
 	e.dirDev, e.dirIno = dirIdentity(dir)
 	e.dev, e.ino = dirIdentity(info)
 	return e, e.dirIno != 0 && e.ino != 0
+}
+
+// stayingMods tells which files a deploy made only for a leftover leaves to
+// the mod that wins them (Installer.leaveHeld).
+type stayingMods struct {
+	// moving is every mod the running switch turns off, enables or
+	// installs, by domain.ModKey: what such a mod has now says nothing of
+	// what the switch leaves, and it deploys its own files itself.
+	moving map[string]bool
+	// live caches whether a mod's row says enabled and deployed.
+	live map[string]bool
+}
+
+// hold reports whether another mod of profileName has its file at path,
+// and still will after the switch. The record alone does not say so: the
+// other profile's deployments are what is on disk.
+func (m *stayingMods) hold(ctx context.Context, i *Installer, game *domain.Game, mod *domain.Mod, profileName string, path domain.DeployPath) bool {
+	if m == nil || i.db == nil {
+		return false
+	}
+	owner, err := i.db.GetFileOwner(ctx, game.ID, profileName, path)
+	if err != nil || owner == nil || (owner.SourceID == mod.SourceID && owner.ModID == mod.ID) {
+		return false
+	}
+	key := domain.ModKey(owner.SourceID, owner.ModID)
+	if m.moving[key] {
+		return false
+	}
+	live, known := m.live[key]
+	if !known {
+		row, err := i.db.GetInstalledMod(ctx, owner.SourceID, owner.ModID, game.ID, profileName)
+		live = err == nil && row.Enabled && row.Deployed
+		if m.live == nil {
+			m.live = make(map[string]bool)
+		}
+		m.live[key] = live
+	}
+	if !live {
+		return false
+	}
+	_, err = os.Lstat(deployTarget(game, path))
+	return err == nil
 }
