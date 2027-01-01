@@ -725,6 +725,31 @@ func (d *DB) SetModEnabled(ctx context.Context, sourceID, modID, gameID, profile
 	return nil
 }
 
+// ProfilesDeploying lists the profiles of gameID whose row of a mod says
+// lmm deployed its files, sorted by name. A row another program manages
+// (external, managed elsewhere) is not one.
+func (d *DB) ProfilesDeploying(ctx context.Context, sourceID, modID, gameID string) (profiles []string, err error) {
+	rows, err := d.QueryContext(ctx, `SELECT profile_name FROM installed_mods
+		WHERE `+modInGame+` AND deployed = 1 AND external = 0 AND managed_elsewhere = 0
+		ORDER BY profile_name`, sourceID, modID, gameID)
+	if err != nil {
+		return nil, fmt.Errorf("querying profiles deploying a mod: %w", err)
+	}
+	defer func() {
+		if cerr := rows.Close(); err == nil && cerr != nil {
+			err = fmt.Errorf("closing rows: %w", cerr)
+		}
+	}()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("scanning profile name: %w", err)
+		}
+		profiles = append(profiles, name)
+	}
+	return profiles, rows.Err()
+}
+
 // SetModDeployed sets whether a mod is currently deployed to the game directory
 func (d *DB) SetModDeployed(ctx context.Context, sourceID, modID, gameID, profileName string, deployed bool) error {
 	result, err := d.ExecContext(ctx, `

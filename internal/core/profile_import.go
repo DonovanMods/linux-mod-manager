@@ -671,8 +671,8 @@ func pickImportRow(rows []domain.InstalledMod, ref domain.ModReference, cached f
 //     and must never remove;
 //   - first match wins. In a consistent world there is at most one live
 //     deployment of a mod to find; two rows deployed at two different
-//     versions is already the mixed state this exists to resolve, and
-//     resolving one of them is strictly better than resolving neither.
+//     versions is a mixed state, whose other files the deploy takes away
+//     once it is done (Installer.clearMovedFiles, #705).
 //
 // Whether the prior's own cache entry still exists is deliberately NOT asked
 // here: Replace needs it to read what to remove, so ApplyImport re-checks it

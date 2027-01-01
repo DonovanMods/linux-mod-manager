@@ -2489,6 +2489,9 @@ func (s *Service) newInstallerWithLinker(game *domain.Game, lnk linker.Linker) *
 	// #633: and every removal that takes a mod away for good hands a
 	// shared path to the next mod in the profile's load order.
 	installer.heirs = s.pathHeirsFor("", nil, nil)
+	// #705: and every deploy takes away what another profile's deployment
+	// of the mod left at a place the mod does not use now.
+	installer.forProfile = s.getInstallerForProfile
 	installer.afterLink = s.afterDeployLink
 	// #353: and every Installer routes its deployable files through the
 	// game's adapter. A resolution failure is reported by the flow's own

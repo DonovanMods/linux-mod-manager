@@ -6,12 +6,14 @@ package core_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter"
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/bepinex"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/adapter/unreal"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/core"
 	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
@@ -211,17 +213,250 @@ func TestSwitch_AMovedFilesOldPlaceMayBeAnotherMods(t *testing.T) {
 	}
 }
 
-// A mod the switch could not deploy keeps the files it has.
-func TestSwitch_AFailedDeployLeavesTheOldPlace(t *testing.T) {
-	f := newMovedFixture(t, domain.LinkSymlink, nil)
-	require.NoError(t, os.RemoveAll(filepath.Dir(f.now)))
-	require.NoError(t, os.WriteFile(filepath.Dir(f.now), []byte("in the way"), 0o644))
-	plan, err := f.svc.PlanProfileSwitch(context.Background(), f.game, "two")
+// failSwitch is a switch to profile that cannot deploy A, whose new folder is
+// not one; the folder can be made again afterwards.
+func (f *movedFixture) failSwitch(t *testing.T, profile string) {
+	t.Helper()
+	dir := filepath.Dir(f.now)
+	require.NoError(t, os.RemoveAll(dir))
+	require.NoError(t, os.WriteFile(dir, []byte("in the way"), 0o644))
+	plan, err := f.svc.PlanProfileSwitch(context.Background(), f.game, profile)
 	require.NoError(t, err)
 	res, err := f.svc.ApplyProfileSwitch(context.Background(), f.game, plan, nil)
 	require.Error(t, err)
 	require.NotEmpty(t, res.Failed)
-	assert.Equal(t, "pak 1", readFileString(t, f.old))
+	require.NoError(t, os.Remove(dir))
+}
+
+// assertMoved checks that A's pak is at its new place only, and that
+// uninstalling A under profile leaves neither.
+func (f *movedFixture) assertMoved(t *testing.T, profile string) {
+	t.Helper()
+	assert.Equal(t, "pak 1", readFileString(t, f.now))
+	assertAbsent(t, f.old, "moved")
+	_, err := f.svc.UninstallMod(context.Background(), f.game, profile, "local", "a", core.UninstallOptions{})
+	require.NoError(t, err)
+	assertAbsent(t, f.now, "uninstalled")
+	assertAbsent(t, f.old, "uninstalled")
+}
+
+// A mod the switch could not deploy keeps the files it has, until whatever
+// deploys it under the new profile takes them away.
+func TestSwitch_AFailedDeployLeavesTheOldPlace(t *testing.T) {
+	ctx := context.Background()
+	for _, method := range rootMethods {
+		t.Run("deploy/"+method.String(), func(t *testing.T) {
+			f := newMovedFixture(t, method, nil)
+			f.failSwitch(t, "two")
+			assert.Equal(t, "pak 1", readFileString(t, f.old))
+			f.deploy(t, "two")
+			f.assertMoved(t, "two")
+		})
+		t.Run("profile apply/"+method.String(), func(t *testing.T) {
+			f := newMovedFixture(t, method, nil)
+			pm := f.svc.NewProfileManager()
+			_, err := pm.Create(ctx, f.game.ID, "three")
+			require.NoError(t, err)
+			require.NoError(t, pm.UpsertMod(ctx, f.game.ID, "three", domain.ModReference{SourceID: "local", ModID: "a", Version: "1.0"}))
+			f.failSwitch(t, "three")
+			assert.Equal(t, "pak 1", readFileString(t, f.old))
+			plan, err := f.svc.PlanProfileApply(ctx, f.game, "three")
+			require.NoError(t, err)
+			_, err = f.svc.ApplyProfileApply(ctx, f.game, plan, core.ProfileApplyOptions{}, nil)
+			require.NoError(t, err)
+			f.assertMoved(t, "three")
+		})
+	}
+}
+
+// A file at the mod's place that the switch does not record is not one that
+// moved: here the user's own link, where lmm's was.
+func TestSwitch_TheUsersLinkAtAnUnmovedPlaceStays(t *testing.T) {
+	for _, moves := range []bool{false, true} {
+		for _, method := range rootMethods {
+			t.Run(fmt.Sprintf("others move %v/%s", moves, method), func(t *testing.T) {
+				f := newMovedFixture(t, method, nil)
+				if !moves {
+					f.setAdapter(t, adapter.GenericID)
+				}
+				mine := filepath.Join(t.TempDir(), "mine.txt")
+				require.NoError(t, os.WriteFile(mine, []byte("mine"), 0o644))
+				notes := filepath.Join(f.game.ModPath, "Foo", "notes.txt")
+				require.NoError(t, os.Remove(notes))
+				require.NoError(t, os.Symlink(mine, notes))
+				res := f.switchTo(t, "two")
+				assert.Equal(t, "mine", readFileString(t, notes))
+				assert.Equal(t, 1, strings.Count(strings.Join(res.Warnings, "\n"), "notes.txt"), "%q", res.Warnings)
+			})
+		}
+	}
+}
+
+// Nor is the user's own link at the old place lmm's to take.
+func TestSwitch_TheUsersLinkAtAMovedPlaceStays(t *testing.T) {
+	for _, method := range rootMethods {
+		t.Run(method.String(), func(t *testing.T) {
+			f := newMovedFixture(t, method, nil)
+			mine := filepath.Join(t.TempDir(), "mine.pak")
+			require.NoError(t, os.WriteFile(mine, []byte("mine"), 0o644))
+			require.NoError(t, os.Remove(f.old))
+			require.NoError(t, os.Symlink(mine, f.old))
+			f.switchTo(t, "two")
+			assert.Equal(t, "mine", readFileString(t, f.old))
+			assert.Equal(t, "pak 1", readFileString(t, f.now))
+		})
+	}
+}
+
+// The adapter now only seeds the mod's config, where it is: it has not
+// moved, and with it gone the mod would have none.
+func TestSwitch_AFileThatIsOnlySeededNowStays(t *testing.T) {
+	ctx := context.Background()
+	for _, edited := range []bool{false, true} {
+		for _, method := range rootMethods {
+			t.Run(fmt.Sprintf("edited %v/%s", edited, method), func(t *testing.T) {
+				svc, _ := newOriginalsService(t)
+				svc.RegisterAdapter(bepinex.New())
+				root := t.TempDir()
+				game := &domain.Game{ID: "v", Name: "V", InstallPath: root, ModPath: root, LinkMethod: method, LinkMethodExplicit: true, Adapter: adapter.GenericID}
+				require.NoError(t, svc.SaveGame(ctx, game))
+				_, err := svc.NewProfileManager().CreateOrResetDefaultAfterGameSave(ctx, game.ID)
+				require.NoError(t, err)
+				seedNamedInstalledMod(t, svc, game, "local", "a", "A", "1.0", true, map[string][]byte{
+					"BepInEx/plugins/a.dll": []byte("dll"), "BepInEx/config/a.cfg": []byte("cfg"),
+				})
+				seedProfileWithMod(t, svc, game.ID, "default", "local", "a", "1.0")
+				_, err = svc.DeployProfile(ctx, game, "default", core.DeployOptions{}, nil)
+				require.NoError(t, err)
+				_, err = svc.DuplicateProfile(ctx, game.ID, "default", "two")
+				require.NoError(t, err)
+				cfg, want := filepath.Join(root, "BepInEx", "config", "a.cfg"), "cfg"
+				if edited {
+					want = "edited"
+					require.NoError(t, os.WriteFile(cfg, []byte(want), 0o644))
+				}
+				game.Adapter = bepinex.ID
+				require.NoError(t, svc.SaveGame(ctx, game))
+
+				plan, err := svc.PlanProfileSwitch(ctx, game, "two")
+				require.NoError(t, err)
+				_, err = svc.ApplyProfileSwitch(ctx, game, plan, nil)
+				require.NoError(t, err)
+				assert.Equal(t, want, readFileString(t, cfg))
+				assert.Equal(t, "dll", readFileString(t, filepath.Join(root, "BepInEx", "plugins", "a.dll")))
+			})
+		}
+	}
+}
+
+// The old place and the new one are two names for one file: a linked folder
+// here, and the same on a file system that ignores case.
+func TestSwitch_TheOldPlaceIsTheNewOneByAnotherName(t *testing.T) {
+	for _, method := range rootMethods {
+		t.Run(method.String(), func(t *testing.T) {
+			f := newMovedFixture(t, method, func(f *movedFixture) {
+				require.NoError(t, os.Symlink(filepath.Join(f.game.InstallPath, "SurrounDead"), filepath.Join(f.game.ModPath, "SurrounDead")))
+			})
+			require.Equal(t, "pak 1", readFileString(t, f.now), "one file")
+			f.switchTo(t, "two")
+			assert.Equal(t, "pak 1", readFileString(t, f.now))
+		})
+	}
+}
+
+// A switch between two profiles that both have the mod deployed still takes
+// away a copy at its old place: one an earlier lmm left, one it could not
+// remove before, or the only one there is.
+func TestSwitch_TakesALeftoverFromItsOldPlace(t *testing.T) {
+	ctx := context.Background()
+	t.Run("an earlier lmm's", func(t *testing.T) {
+		for _, method := range rootMethods {
+			t.Run(method.String(), func(t *testing.T) {
+				f := newMovedFixture(t, method, nil)
+				require.NoError(t, f.svc.ExecForTest(ctx, `CREATE TABLE before705 AS SELECT * FROM deployed_files`))
+				old, err := os.Readlink(f.old)
+				link := err == nil
+				f.switchTo(t, "two")
+				// The state the switch left before #705.
+				require.NoError(t, os.MkdirAll(filepath.Dir(f.old), 0o755))
+				if link {
+					require.NoError(t, os.Symlink(old, f.old))
+				} else {
+					require.NoError(t, os.WriteFile(f.old, []byte("pak 1"), 0o644))
+				}
+				require.NoError(t, f.svc.ExecForTest(ctx, `INSERT INTO deployed_files SELECT * FROM before705`))
+				require.NoError(t, f.svc.ExecForTest(ctx, `DROP TABLE before705`))
+				require.NoError(t, f.svc.ExecForTest(ctx, `UPDATE installed_mods SET deployed = 1`))
+
+				f.switchTo(t, "default")
+				res := f.switchTo(t, "two")
+				assert.Empty(t, res.Warnings)
+				f.assertMoved(t, "two")
+			})
+		}
+	})
+	t.Run("not removed before", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root writes to a read-only folder")
+		}
+		f := newMovedFixture(t, domain.LinkSymlink, nil)
+		require.NoError(t, os.Chmod(filepath.Dir(f.old), 0o555))
+		t.Cleanup(func() { _ = os.Chmod(filepath.Dir(f.old), 0o755) })
+		res := f.switchTo(t, "two")
+		assert.Contains(t, strings.Join(res.Warnings, "\n"), "could not remove old files of A")
+		assert.Equal(t, "pak 1", readFileString(t, f.now))
+		require.NoError(t, os.Chmod(filepath.Dir(f.old), 0o755))
+		f.switchTo(t, "default")
+		f.switchTo(t, "two")
+		f.assertMoved(t, "two")
+	})
+	t.Run("the only one", func(t *testing.T) {
+		for _, method := range rootMethods {
+			t.Run(method.String(), func(t *testing.T) {
+				f := newMovedFixture(t, method, nil)
+				f.switchTo(t, "two")
+				f.switchTo(t, "default") // both deployed, at the new place
+				f.setAdapter(t, adapter.GenericID)
+				f.deploy(t, "default")
+				require.Equal(t, "pak 1", readFileString(t, f.old))
+				f.setAdapter(t, unreal.ID)
+				f.switchTo(t, "two")
+				f.assertMoved(t, "two")
+			})
+		}
+	})
+}
+
+// A file the user changed that two profiles deployed at the old place is
+// named once: the deploy's own removal found it first.
+func TestDeploy_NamesAChangedFileAtTheOldPlaceOnce(t *testing.T) {
+	for _, method := range rootMethods {
+		t.Run(method.String(), func(t *testing.T) {
+			f := newMovedFixture(t, method, nil)
+			f.setAdapter(t, adapter.GenericID)
+			f.switchTo(t, "two")
+			require.NoError(t, os.Remove(f.old))
+			require.NoError(t, os.WriteFile(f.old, []byte("the user's"), 0o644))
+			f.setAdapter(t, unreal.ID)
+			res, err := f.svc.DeployProfile(context.Background(), f.game, "two", core.DeployOptions{}, nil)
+			require.NoError(t, err)
+			assert.Equal(t, "the user's", readFileString(t, f.old))
+			assert.Equal(t, "pak 1", readFileString(t, f.now))
+			said := strings.Join(append(res.Warnings, res.Notes...), "\n")
+			assert.Equal(t, 1, strings.Count(said, "A_P.pak"), said)
+		})
+	}
+}
+
+// Nothing moved, nothing to do: a switch between two profiles that have the
+// same files deployed plans nothing.
+func TestSwitch_NothingMovedPlansNothing(t *testing.T) {
+	f := newMovedFixture(t, domain.LinkSymlink, nil)
+	f.switchTo(t, "two")
+	f.switchTo(t, "default")
+	plan, err := f.svc.PlanProfileSwitch(context.Background(), f.game, "two")
+	require.NoError(t, err)
+	assert.True(t, plan.NoChanges)
 }
 
 // movedSource serves one file of mod a, 2.0's.

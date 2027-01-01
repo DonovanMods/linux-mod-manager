@@ -1,0 +1,205 @@
+// Package core: moved_files.go takes away what a deployment of a mod under
+// another profile left at a place the mod does not use any more (#705). The
+// game directory is one tree every profile shares, so once the mod's files
+// belong somewhere else - the game's adapter changed, or a folder is spelled
+// another way - a deploy under one profile puts them at the new place while
+// the old ones, which only the other profile's records name, would stay and
+// go on loading.
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"github.com/DonovanMods/linux-mod-manager/v2/internal/domain"
+)
+
+// clearMovedFiles takes away the files every other profile's deployment of
+// mod left where profile's, just made through i, does not put them. Each is
+// judged as an uninstall under its own profile judges it: one the user
+// changed stays and is reported, and an original goes back. A profile whose
+// files were taken away has no deployment of mod any more, so its records of
+// one go and its row says so; a switch to it deploys the mod again.
+//
+// The deploy it follows stands whatever happens here: a file that cannot be
+// taken away is reported and keeps its record, for the next deploy of the
+// mod to try again.
+func (i *Installer) clearMovedFiles(ctx context.Context, game *domain.Game, mod *domain.Mod, profile string) {
+	if i.db == nil || i.forProfile == nil {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	failed := func(err error) {
+		i.noteHeld(fmt.Sprintf("could not remove old files of %s: %v", mod.Name, err))
+	}
+	profiles, err := i.db.ProfilesDeploying(ctx, mod.SourceID, mod.ID, game.ID)
+	if err != nil {
+		failed(err)
+		return
+	}
+	for _, other := range profiles {
+		if other == profile {
+			continue
+		}
+		left, err := i.movedFiles(ctx, game, mod, other, profile)
+		if err != nil {
+			failed(err)
+			continue
+		}
+		if len(left) == 0 {
+			continue
+		}
+		if err := i.clearMovedFilesOf(ctx, game, mod, other, left); err != nil {
+			failed(err)
+		}
+	}
+}
+
+// clearMovedFilesOf is clearMovedFiles for other, whose files left is.
+func (i *Installer) clearMovedFilesOf(ctx context.Context, game *domain.Game, mod *domain.Mod, other string, left []deployItem) error {
+	row, err := i.db.GetInstalledMod(ctx, mod.SourceID, mod.ID, game.ID, other)
+	if err != nil {
+		return err
+	}
+	theirs, err := i.forProfile(ctx, game, other)
+	if err != nil {
+		return err
+	}
+	removed, held, err := theirs.uninstallFiles(ctx, game, &row.Mod, other, left, nil)
+	for _, h := range held {
+		// Not reportHeld: the mod's file is at its new place, so there is
+		// nothing for `lmm mod restore` to put back here.
+		i.noteHeld(h.removalNote())
+	}
+	cleanupRemoved(ctx, i.db, i.log, game, i.adapter, removed)
+	if err != nil {
+		return err
+	}
+	if err := i.db.SetModDeployed(ctx, mod.SourceID, mod.ID, game.ID, other, false); err != nil && !errors.Is(err, domain.ErrModNotFound) {
+		return fmt.Errorf("marking it as not deployed under %s: %w", other, err)
+	}
+	return nil
+}
+
+// movedFiles lists the files from's records name for mod that are on disk at
+// a place to's deployment of it does not use. That to has no record of a
+// path is not enough: a deploy records nothing for a file it left as the
+// user's, and nothing for one it only ever seeds. So each of these is left
+// out:
+//
+//   - a path the mod's entry has a file for, deployed or not;
+//   - a path that is another name for such a file's, on a file system that
+//     ignores case or through a linked folder;
+//   - a path to records for another mod, whose file it is now;
+//   - a link that is not into lmm's cache, which is the user's own: a link
+//     deployment's record cannot tell;
+//   - a file a removal in this flow already left as the user's, and said so.
+func (i *Installer) movedFiles(ctx context.Context, game *domain.Game, mod *domain.Mod, from, to string) ([]deployItem, error) {
+	recorded, err := i.db.GetDeployedFilesForMod(ctx, game.ID, from, mod.SourceID, mod.ID)
+	if err != nil {
+		return nil, fmt.Errorf("reading file tracking: %w", err)
+	}
+	current, err := i.db.GetDeployedFilesForMod(ctx, game.ID, to, mod.SourceID, mod.ID)
+	if err != nil {
+		return nil, fmt.Errorf("reading file tracking: %w", err)
+	}
+	places := make(map[domain.DeployPath]bool, len(current))
+	for _, p := range current {
+		places[p] = true
+	}
+	differ := false
+	for _, p := range recorded {
+		if p.IsPrefix() && game.PrefixRoot == nil {
+			// #636: what is there cannot be told until the prefix
+			// resolves, so from's records stay as they are.
+			return nil, nil
+		}
+		differ = differ || !places[p]
+	}
+	if !differ {
+		return nil, nil
+	}
+
+	listing, err := i.cache.ListFiles(modCacheKey(game.ID, *mod))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("listing cached files: %w", err)
+	}
+	for _, it := range deployItems(i.adapter, game, mod.ModType, listing) {
+		places[it.path] = true
+		if i.notLinkerOwned(game, it.member) {
+			places[domain.ModPathFile(it.member)] = true
+		}
+	}
+
+	jd := i.judgeFor(game, from, nil, nil)
+	var left []deployItem
+	var onDisk map[diskEntry]bool
+	for _, p := range recorded {
+		if places[p] {
+			continue
+		}
+		dst := deployTarget(game, p)
+		info, err := os.Lstat(dst)
+		if err != nil {
+			continue
+		}
+		if info.Mode()&fs.ModeSymlink != 0 && !jd.linksIntoCache(dst) {
+			continue
+		}
+		if _, kept := i.keptBefore(p); kept {
+			continue
+		}
+		if onDisk == nil {
+			onDisk = make(map[diskEntry]bool, len(places))
+			for place := range places {
+				if place.IsPrefix() && game.PrefixRoot == nil {
+					continue
+				}
+				if e, ok := diskEntryAt(deployTarget(game, place)); ok {
+					onDisk[e] = true
+				}
+			}
+		}
+		// Not known to be another file than one of the mod's: it stays.
+		if e, ok := diskEntryAt(dst); !ok || onDisk[e] {
+			continue
+		}
+		owner, err := i.db.GetFileOwner(ctx, game.ID, to, p)
+		if err != nil {
+			return nil, err
+		}
+		if owner == nil {
+			left = append(left, recordedItem(p))
+		}
+	}
+	return left, nil
+}
+
+// diskEntry identifies an entry of a directory whatever path names it: the
+// directory, and what the entry holds. The file alone would not do - two
+// hard links to one cached file are one file at two places.
+type diskEntry struct{ dirDev, dirIno, dev, ino uint64 }
+
+// diskEntryAt is the entry at path; false when there is none, or the
+// platform does not say.
+func diskEntryAt(path string) (diskEntry, bool) {
+	dir, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		return diskEntry{}, false
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return diskEntry{}, false
+	}
+	var e diskEntry
+	e.dirDev, e.dirIno = dirIdentity(dir)
+	e.dev, e.ino = dirIdentity(info)
+	return e, e.dirIno != 0 && e.ino != 0
+}

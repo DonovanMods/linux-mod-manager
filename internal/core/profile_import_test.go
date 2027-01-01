@@ -1402,25 +1402,16 @@ func TestApplyImport_CrossProfile_OneVersionOnDisk(t *testing.T) {
 	}
 }
 
-// TestApplyImport_TwoLiveOtherVersions_ConvergesTheFirstOnly pins
-// liveOtherVersion's stated limit (P1a re-review F2) rather than leaving it
-// as prose only: two OTHER profiles deployed at two DIFFERENT versions is
-// already the mixed state Replace exists to resolve, and first-match-wins
-// resolves ONE of them.
-//
-// Characterization, deliberately: the doc comment argues that resolving one
-// is strictly better than resolving neither, and the argument is sound, but
-// nothing executed it. This does. It is green before and after #404's
-// foreignFile widening - both leftovers are lmm's own files either way -
-// and it FAILS the day the behaviour changes in either direction, which is
-// what the limit needs: either the second version stops being left behind
-// (make it a loop, and say so here) or it starts being left behind
-// differently.
+// TestApplyImport_TwoLiveOtherVersions_ConvergesBoth: two OTHER profiles
+// deployed at two DIFFERENT versions is a mixed state. liveOtherVersion
+// names the first, which the import replaces; the second's files go once the
+// import's own are in place (#705, Installer.clearMovedFiles). Until #705
+// they were left behind, a limit this test pinned.
 //
 // Scanning order is config.ListProfiles' filename order, so "aaa" is met
 // before "mmm": the mod's own load order in the document decides nothing
 // here.
-func TestApplyImport_TwoLiveOtherVersions_ConvergesTheFirstOnly(t *testing.T) {
+func TestApplyImport_TwoLiveOtherVersions_ConvergesBoth(t *testing.T) {
 	svc := newFlowsTestService(t)
 	game := &domain.Game{ID: "g1", Name: "Game", ModPath: t.TempDir(), LinkMethod: domain.LinkSymlink}
 
@@ -1475,8 +1466,7 @@ func TestApplyImport_TwoLiveOtherVersions_ConvergesTheFirstOnly(t *testing.T) {
 	_, err = os.Lstat(filepath.Join(game.ModPath, "mod1.esp"))
 	assert.True(t, os.IsNotExist(err), "the FIRST live other version - aaa's 1.5 - is the one Replace converges away")
 	_, err = os.Lstat(filepath.Join(game.ModPath, "mod1-two.esp"))
-	assert.NoError(t, err,
-		"and the second, mmm's 2.0, is knowingly left behind: liveOtherVersion is first-match-wins, and resolving one of a mixed pair is better than resolving neither")
+	assert.True(t, os.IsNotExist(err), "and the second, mmm's 2.0, does not stay beside it")
 }
 
 // TestPlanImport_DisabledRefIsNeitherFetchedNorDeployed covers #431 on the

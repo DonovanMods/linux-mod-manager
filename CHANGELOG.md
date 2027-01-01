@@ -77,8 +77,10 @@ reinstall <mod-id>` puts the installed version's files back from the
   leave had put them, for instance after you changed the game's adapter, the
   switch put them at the new place and left the old ones too. The game went
   on loading them, even after you uninstalled the mod, and `lmm verify` did
-  not say so. The switch now takes them away. A file you changed there stays,
-  and a warning names it.
+  not say so. Deploying a mod, in a switch or any other way, now takes away
+  the files another profile left at a place the mod no longer uses, and a
+  switch also clears ones an earlier lmm left. A file you changed there
+  stays, and a warning names it.
 
 - **A mod with more than about 32,000 files can be installed (#703).** The
   check for files other mods own failed with "too many SQL variables", so

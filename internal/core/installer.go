@@ -132,6 +132,11 @@ type Installer struct {
 	// Service - hands nothing on.
 	heirs *heirSource
 
+	// forProfile returns the Installer that places and removes another
+	// profile's files (Service.getInstallerForProfile), for clearMovedFiles
+	// (#705). Nil - an Installer built without a Service - clears nothing.
+	forProfile func(context.Context, *domain.Game, string) (*Installer, error)
+
 	// baseline takes the deploy-time baseline of every directory this
 	// Installer deploys into (#689, dir_baseline.go); made on first use.
 	baseline *baseliner
@@ -982,6 +987,7 @@ func (i *Installer) Install(ctx context.Context, game *domain.Game, mod *domain.
 		}
 	}
 
+	i.clearMovedFiles(ctx, game, mod, profileName)
 	return nil
 }
 
@@ -1434,6 +1440,7 @@ func (i *Installer) replace(ctx context.Context, game *domain.Game, oldCache, ne
 	// and a handed-on path each keep their folder.
 	cleanupRemoved(ctx, i.db, i.log, game, i.adapter, pathsOf(removedOld))
 
+	i.clearMovedFiles(ctx, game, newMod, profileName)
 	return nil
 }
 
@@ -1761,60 +1768,6 @@ func (i *Installer) uninstall(ctx context.Context, game *domain.Game, mod *domai
 		return nil, nil, err
 	}
 	return i.uninstallFiles(ctx, game, mod, profileName, files, ho)
-}
-
-// uninstallMoved takes away what from's deployment of mod left in the game
-// once to has deployed the mod too (#705): each file from recorded at a path
-// no record of to names, because the mod's files belong somewhere else now -
-// the game's adapter changed, or a folder is spelled another way. It reports
-// whether there was any. from then has no deployment of mod, so every record
-// it kept of one goes, as an uninstall's does; the caller marks its row.
-//
-// i is from's Installer, and every file is judged as an uninstall judges it:
-// one the user changed stays and is reported, and an original goes back.
-func (i *Installer) uninstallMoved(ctx context.Context, game *domain.Game, mod *domain.Mod, from, to string) (moved bool, err error) {
-	if i.db == nil {
-		return false, nil
-	}
-	recorded, err := i.db.GetDeployedFilesForMod(ctx, game.ID, from, mod.SourceID, mod.ID)
-	if err != nil {
-		return false, fmt.Errorf("reading file tracking: %w", err)
-	}
-	current, err := i.db.GetDeployedFilesForMod(ctx, game.ID, to, mod.SourceID, mod.ID)
-	if err != nil {
-		return false, fmt.Errorf("reading file tracking: %w", err)
-	}
-	have := make(map[domain.DeployPath]bool, len(current))
-	for _, p := range current {
-		have[p] = true
-	}
-	var left []deployItem
-	for _, p := range recorded {
-		if have[p] {
-			continue
-		}
-		if _, err := os.Lstat(deployTarget(game, p)); err != nil {
-			continue
-		}
-		owner, err := i.db.GetFileOwner(ctx, game.ID, to, p)
-		if err != nil {
-			return false, err
-		}
-		if owner == nil {
-			left = append(left, recordedItem(p))
-		}
-	}
-	if len(left) == 0 {
-		return false, nil
-	}
-	removed, held, err := i.uninstallFiles(ctx, game, mod, from, left, nil)
-	for _, h := range held {
-		// Not reportHeld: to has the mod's file, so there is nothing for
-		// `lmm mod restore` to put back here.
-		i.noteHeld(h.removalNote())
-	}
-	cleanupRemoved(ctx, i.db, i.log, game, i.adapter, removed)
-	return true, err
 }
 
 // uninstallFiles is uninstall for files, the paths to take away; every record
